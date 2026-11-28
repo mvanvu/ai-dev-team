@@ -60,6 +60,10 @@
 #                           BASE (verdict gate 27): first-parent commits of the base (default: the main tree's HEAD)
 #                           missing from the worktree's HEAD, oldest first with their commit dates; empty means the
 #                           worktree starts on (or already merged) the current main branch; read only
+#   worktree-team-files <worktree> [base ref]
+#                           BASE (verdict gate 28): files under .ai-dev-team/ that the worktree's branch changed since
+#                           its merge-base with the base (default: the main tree's HEAD), plus uncommitted or untracked
+#                           (not ignored) ones in the worktree; empty means no team file rides on the branch; read only
 #   review-coverage <id> <review file>
 #                           BASE (verdict gate): changed files of task <id> that the review's "## Files read" table
 #                           does not mark read (rows marked part or grep only do not count)
@@ -567,6 +571,34 @@ worktree_base() {
   return 1
 }
 
+worktree_team_files() {
+  # Verdict gate 28, read only: team files (task notes, capabilities.md) belong to the main tree; one committed or
+  # left in a worktree collides with the main tree's copy when the branches are merged either way.
+  local wt="${1:-}" base="${2:-}" main label committed working all
+  [ -n "$wt" ] && git -C "$wt" rev-parse --git-dir >/dev/null 2>&1 ||
+    { echo "usage: $0 worktree-team-files <worktree> [base ref]" >&2; return 64; }
+  if [ -z "$base" ]; then
+    main=$(git -C "$wt" worktree list --porcelain | awk 'NR == 1 { sub(/^worktree /, ""); print; exit }')
+    base=$(git -C "$main" rev-parse HEAD) || return 64
+    label="the main tree's HEAD"
+  else
+    label="$base"
+    base=$(git -C "$wt" rev-parse --verify "$base^{commit}" 2>/dev/null) ||
+      { echo "usage: $0 worktree-team-files <worktree> [base ref]: unknown ref $label" >&2; return 64; }
+  fi
+  committed=$(git -C "$wt" diff --name-only "$(git -C "$wt" merge-base HEAD "$base")" HEAD -- .ai-dev-team |
+    sed 's/^/  committed  /')
+  working=$(git -C "$wt" status --porcelain --untracked-files=all -- .ai-dev-team | sed 's/^\(..\) /  working \1 /')
+  all=$(printf '%s\n%s\n' "$committed" "$working" | sed '/^$/d')
+  if [ -z "$all" ]; then
+    echo "BASE worktree-team-files $wt: no team file on the branch (vs $label) — ok"
+    return 0
+  fi
+  echo "BASE worktree-team-files $wt: team files on the branch (vs $label) — move them to the main tree, then reset them here:"
+  printf '%s\n' "$all"
+  return 1
+}
+
 review_coverage() {
   # A changed file is covered when the review's "## Files read" table has a row whose first cell is its path
   # (or a path suffix of it) and whose second cell starts with "read", or "skipped" for generated, lock or
@@ -612,6 +644,7 @@ case "$check" in
   agent-context) agent_context ${@+"$@"} ;;
   disk) disk_check ${@+"$@"} ;;
   worktree-base) worktree_base ${@+"$@"} ;;
+  worktree-team-files) worktree_team_files ${@+"$@"} ;;
   all)
     status=0
     check_arch || status=1
