@@ -322,8 +322,74 @@ def _command_word(text):
     return os.path.basename(words[0]) if words else ''
 
 
+def _subst_end(text, i):
+    """Index of the `)` closing the `$(` at text[i], or of the last character when it never closes."""
+    depth, j, n = 0, i + 1, len(text)
+    while j < n:
+        ch = text[j]
+        if ch == '\\':
+            j += 2
+            continue
+        if ch == "'":
+            end = text.find("'", j + 1)
+            j = n if end < 0 else end + 1
+            continue
+        if ch == '"':
+            j = _dquote_end(text, j) + 1
+            continue
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+            if depth == 0:
+                return j
+        j += 1
+    return n - 1
+
+
+def _dquote_end(text, i):
+    """Index of the `"` closing the double quote at text[i] (a `$(...)` inside may hold its own quotes); -1 if none."""
+    j, n = i + 1, len(text)
+    while j < n:
+        ch = text[j]
+        if ch == '\\':
+            j += 2
+        elif ch == '"':
+            return j
+        elif text.startswith('$(', j):
+            j = _subst_end(text, j) + 1
+        elif ch == '`':
+            end = text.find('`', j + 1)
+            j = n if end < 0 else end + 1
+        else:
+            j += 1
+    return -1
+
+
+def _substitutions(text, strip):
+    """Only the `$(...)` and backtick parts of double-quoted text: the shell runs them, the rest is plain data."""
+    kept, j, n = [], 0, len(text)
+    while j < n:
+        if text[j] == '\\':
+            j += 2
+        elif text.startswith('$(', j):
+            end = _subst_end(text, j)
+            kept.append(_quoted_args(text[j:end + 1], strip))
+            j = end + 1
+        elif text[j] == '`':
+            end = text.find('`', j + 1)
+            end = n - 1 if end < 0 else end
+            kept.append(text[j:end + 1])
+            j = end + 1
+        else:
+            j += 1
+    return ' '.join(kept)
+
+
 def _quoted_args(command, strip):
-    """`command` with single-quoted arguments of DATA_COMMANDS emptied (all of them when strip is None)."""
+    """`command` with quoted arguments of DATA_COMMANDS emptied (all of them when strip is None).
+
+    A double-quoted argument keeps its `$(...)` and backtick substitutions, which the shell runs."""
     out, scan, i, n = [], [], 0, len(command)
     while i < n:
         ch = command[i]
@@ -332,10 +398,12 @@ def _quoted_args(command, strip):
             scan.append('xx')
             i += 2
         elif ch == '"':
-            j = i + 1
-            while j < n and command[j] != '"':
-                j += 2 if command[j] == '\\' else 1
-            out.append(command[i:j + 1])
+            j = _dquote_end(command, i)
+            if j < 0:
+                out.append(command[i:])
+                break
+            data = strip is None or _command_word(''.join(scan)) in DATA_COMMANDS
+            out.append('"%s"' % _substitutions(command[i + 1:j], strip) if data else command[i:j + 1])
             scan.append('""')
             i = j + 1
         elif ch == "'":
@@ -356,8 +424,9 @@ def _quoted_args(command, strip):
 
 def strip_data(command):
     """Drop text a command only stores or searches and never runs, so the shared-tree patterns do not match words
-    inside it: the body of a quoted heredoc fed to `cat` / `tee`, and single-quoted arguments of cat, tee, grep,
-    rg, echo and printf. Nothing is dropped when that text is piped into a shell or interpreter, or eval'd."""
+    inside it: the body of a quoted heredoc fed to `cat` / `tee`, and quoted arguments of cat, tee, grep, rg, echo
+    and printf (single- or double-quoted; a double-quoted one keeps its `$(...)` / backtick parts). Nothing is
+    dropped when that text is piped into a shell or interpreter, or eval'd."""
     def heredoc(match):
         line_start = command.rfind('\n', 0, match.start()) + 1
         head = command[line_start:match.start()]

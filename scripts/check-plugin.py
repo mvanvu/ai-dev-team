@@ -146,6 +146,20 @@ GUARD_CASES = [
     ("cat <<'EOF' | bash\npkill x\nEOF", True),
     ("echo \"it's\"; git stash", True),
     ("grep -n 'x' f &", True),
+    ('grep -n "fn spawn\\|setsid\\|killpg" -r src | head', False),
+    ('rg -n "pub fn setsid\\|nohup" src; grep -c "git stash" f', False),
+    ('echo "- $(date +%H:%M) note: the guard denied greps for setsid/pkill names" >> notes.md', False),
+    ('echo "$(grep \'setsid\' f)"', False),
+    ('echo "$(setsid x)"', True),
+    ('echo "`pkill x`"', True),
+    ('echo "$(cat "f"; pkill x)"', True),
+    ('echo "git stash" | sh', True),
+    ('bash -c "setsid x"', True),
+    ('setsid -f x', True),
+    ('grep -n "a" f; setsid x', True),
+    ('grep -n "a" f && nohup x', True),
+    ('echo "x"; pkill -f y', True),
+    ('echo "x" & disown', True),
 ]
 for command, expected in GUARD_CASES:
     if guard.shared_tree_denied({"tool_input": {"command": command}}, True) != expected:
