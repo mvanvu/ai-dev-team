@@ -56,6 +56,10 @@
 #                           worktree task), and the git-ignored directories over 100 MB (build output, dependency
 #                           folders) of clean linked worktrees whose HEAD is merged into the main tree's HEAD,
 #                           printed as paths to delete once their task is done; read only, it never deletes
+#   worktree-base <worktree> [base ref]
+#                           BASE (verdict gate 27): first-parent commits of the base (default: the main tree's HEAD)
+#                           missing from the worktree's HEAD, oldest first with their commit dates; empty means the
+#                           worktree starts on (or already merged) the current main branch; read only
 #   review-coverage <id> <review file>
 #                           BASE (verdict gate): changed files of task <id> that the review's "## Files read" table
 #                           does not mark read (rows marked part or grep only do not count)
@@ -535,6 +539,34 @@ EOF_D
   [ "$shown" -eq 0 ]
 }
 
+worktree_base() {
+  # Verdict gate 27, read only: a worktree task must start on the main branch's current HEAD (a worktree made by
+  # the agent tool can start at the session's start commit). Prints the base's first-parent commits the worktree
+  # lacks, oldest first, so the leader can tell a stale start from merges made after the task began.
+  local wt="${1:-}" base="${2:-}" main label head missing n
+  [ -n "$wt" ] && git -C "$wt" rev-parse --git-dir >/dev/null 2>&1 ||
+    { echo "usage: $0 worktree-base <worktree> [base ref]" >&2; return 64; }
+  if [ -z "$base" ]; then
+    main=$(git -C "$wt" worktree list --porcelain | awk 'NR == 1 { sub(/^worktree /, ""); print; exit }')
+    base=$(git -C "$main" rev-parse HEAD) || return 64
+    label="the main tree's HEAD ($(git -C "$main" rev-parse --abbrev-ref HEAD) $(git -C "$main" rev-parse --short HEAD))"
+  else
+    label="$base"
+    base=$(git -C "$wt" rev-parse --verify "$base^{commit}" 2>/dev/null) ||
+      { echo "usage: $0 worktree-base <worktree> [base ref]: unknown ref $label" >&2; return 64; }
+  fi
+  head=$(git -C "$wt" rev-parse HEAD)
+  missing=$(git -C "$wt" log --first-parent --reverse --format='  %h %cI %s' "$head..$base")
+  if [ -z "$missing" ]; then
+    echo "BASE worktree-base $wt: contains $label — ok"
+    return 0
+  fi
+  n=$(printf '%s\n' "$missing" | wc -l | tr -d ' ')
+  echo "BASE worktree-base $wt: $n first-parent commit(s) of $label missing (merge-base $(git -C "$wt" merge-base "$head" "$base" | cut -c1-7)), oldest first:"
+  printf '%s\n' "$missing"
+  return 1
+}
+
 review_coverage() {
   # A changed file is covered when the review's "## Files read" table has a row whose first cell is its path
   # (or a path suffix of it) and whose second cell starts with "read", or "skipped" for generated, lock or
@@ -579,6 +611,7 @@ case "$check" in
   task-diff) task_diff ${@+"$@"} ;;
   agent-context) agent_context ${@+"$@"} ;;
   disk) disk_check ${@+"$@"} ;;
+  worktree-base) worktree_base ${@+"$@"} ;;
   all)
     status=0
     check_arch || status=1
