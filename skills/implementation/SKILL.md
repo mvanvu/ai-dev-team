@@ -68,8 +68,12 @@ Where a test is impractical (pure styling, config), state why in the task notes 
 ## Rule compliance
 | Rule | Status | Evidence |
 |---|---|---|
+| BASE-1 | pass | diff touches only src/orders/** |
+| BASE-3 | pass | test "keeps selection" failed first: <trimmed output>, green after |
+| COST-1 | pass | suite run through `$TEAM_BIN/run-heavy.sh` |
+n-a: BASE-7 (no commit in this task) · BASE-8, BASE-17 (no dependency change)
 ```
-One row per rule ID of `BASE`, `COST` and every assigned pack: `pass` with evidence another agent can open (test name, `file:line`, command output, artifact path), `n-a` with the reason, or `fail`. A `fail` or an unchecked rule means the task is not done — fix it or report `BLOCKED`. Rules with a script (`$TEAM_BIN/rule-checks.sh`, `$TEAM_BIN/overflow-check.mjs` — §9 of that file) are proven by the script's output. Format and rules: `ai-dev-team:dev-team` → `references/rule-packs.md` §6. The leader returns a `DONE` whose notes lack this table.
+One row per rule ID of `BASE`, `COST` and every assigned pack: `pass` with evidence another agent can open (test name, `file:line`, command output, artifact path), `n-a` with the reason, or `fail`. A `fail` or an unchecked rule means the task is not done — fix it or report `BLOCKED`. Rules with a script (`$TEAM_BIN/rule-checks.sh`, `$TEAM_BIN/overflow-check.mjs` — §9 of that file) are proven by the script's output. Format and rules: `ai-dev-team:dev-team` → `references/rule-packs.md` §6. Never one row per pack (`BASE | pass`): before `DONE`, `$TEAM_BIN/rule-checks.sh notes-table <notes> <expected IDs>` (ranges such as `BASE-1..52 COST-1..22`, plus each `AC-n`) prints `ok`. The leader runs it too and returns a `DONE` whose notes fail it or lack this table.
 
 ## Applying feedback
 Fix each listed finding; reply per finding `fixed` / `disagree: <reason>`; update the `## Rule compliance` rows the fix touches; rerun only the related tests of the files changed in this round (and rebuild once if built output changed); report `DONE T{id}` again.
