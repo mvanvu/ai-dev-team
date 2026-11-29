@@ -465,6 +465,20 @@ def stage_denied(data, root):
     return False
 
 
+MERGE_STEP = re.compile(r"\bgit\s+merge(?![-\w])(?!\s+--(?:abort|quit|continue)\b)")
+CHAINED_MERGE_REASON = (
+    "ai-dev-team leader guard: one `git merge` per command (verdict gate item 32). Merge the main branch into "
+    "the worktree first, check it exited clean (`git -C <worktree> diff --name-only --diff-filter=U` empty, "
+    "merge check green), and only then merge the branch into the main branch in a separate call; a conflict in "
+    "the worktree goes to a developer who removes the markers.")
+
+
+def chained_merge_denied(data):
+    """Two merges in one leader command: the merge into the main branch would run before the worktree merge was checked."""
+    command, _ = strip_git_globals((data.get('tool_input') or {}).get('command') or '')
+    return len(MERGE_STEP.findall(strip_data(command))) > 1
+
+
 LEADER_CD = re.compile(r'(?:^|&&|\|\||;|\n)\s*cd(?:\s|$)')
 CD_REASON = (
     "ai-dev-team leader guard: the leader never `cd`s — its shell keeps the directory between calls and the "
@@ -958,6 +972,9 @@ def main():
         return
     if tool == 'Bash' and cd_denied(data):
         deny(CD_REASON)
+        return
+    if tool == 'Bash' and chained_merge_denied(data):
+        deny(CHAINED_MERGE_REASON)
         return
     if tool in ('Bash', 'Edit', 'Write'):
         clock = future_note_time(data)

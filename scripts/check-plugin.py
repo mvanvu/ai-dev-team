@@ -168,6 +168,18 @@ for command, expected in GUARD_CASES:
     if guard.shared_tree_denied({"tool_input": {"command": command}}, True) != expected:
         problem(ROOT / "hooks" / "leader-guard.py", f"shared-tree guard should {'deny' if expected else 'allow'}: {command!r}")
 
+MERGE_CASES = [
+    ("git -C /w/t1 merge main && git merge --no-ff t1", True),
+    ("git -C /w/t1 merge main; git -C /r merge --no-ff t1", True),
+    ("git -C /w/t1 merge main", False),
+    ("git merge --no-ff t1 || git merge --abort", False),
+    ("git merge-base main t1; git merge main", False),
+    ("echo '- merge route: git merge main, then git merge t1' >> notes.md; git merge main", False),
+]
+for command, expected in MERGE_CASES:
+    if guard.chained_merge_denied({"tool_input": {"command": command}}) != expected:
+        problem(ROOT / "hooks" / "leader-guard.py", f"chained-merge guard should {'deny' if expected else 'allow'}: {command!r}")
+
 # 8: leader guard — a new board note line may not start with a time ahead of the clock
 NOW = time.mktime(  # local clock 19:06
 (2026, 1, 1, 19, 6, 0, 0, 0, -1))
