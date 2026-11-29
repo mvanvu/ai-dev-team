@@ -44,6 +44,7 @@ Where a test is impractical (pure styling, config), state why in the task notes 
 - UI: use design tokens and existing components; implement every state in the UI spec; meet the accessibility checklist.
 - Comments in English, explaining *why*; never describe bug history.
 - Commits only when the user asked. Message: English, imperative, concise, no AI/Claude attribution.
+- Resolved conflict files are staged by the leader, never by you, also in a task worktree: report `DONE merge: <files>` (`BASE-24`). After a guard or permission denial, stop that step and report it; an equivalent command for the same effect (`git update-index --add` for a denied `git add`) is a workaround (`BASE-34`).
 
 ## Bug fixes
 1. Reproduce with a failing test (or exact command) first. A defect seen on the running app is also replayed there with the reporter's exact steps before and after the fix, and the test exercises the component the screen really renders (`BASE-37`). Formatters and auto-fixers run only on the files you changed (`BASE-38`).

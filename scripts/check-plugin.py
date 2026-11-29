@@ -163,6 +163,9 @@ GUARD_CASES = [
     ('grep -n "a" f && nohup x', True),
     ('echo "x"; pkill -f y', True),
     ('echo "x" & disown', True),
+    ('git update-index --add src/a.rs', True),
+    ('git -C /tmp/wt update-index --add src/a.rs', True),
+    ('grep -n "git update-index" notes.md', False),
 ]
 for command, expected in GUARD_CASES:
     if guard.shared_tree_denied({"tool_input": {"command": command}}, True) != expected:

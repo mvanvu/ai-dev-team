@@ -52,12 +52,15 @@ WAIT_REASON = (
     "(a `pgrep -f` loop can match its own command line and never end). Run the command itself through "
     "$TEAM_BIN/run-heavy.sh (it applies a timeout) in the foreground, or with run_in_background and end your turn: "
     "you are resumed when it finishes. The leader waits with one ScheduleWakeup or Monitor checkpoint.")
-AGENT_GIT = re.compile(r"\bgit\s+(switch|checkout\b|branch\s+-[dD]|commit|add|rm\b|mv\b|reset\b|restore\b)")
+AGENT_GIT = re.compile(r"\bgit\s+(switch|checkout\b|branch\s+-[dD]|commit|add|rm\b|mv\b|reset\b|restore\b"
+                       r"|update-index\b|read-tree\b|write-tree\b|commit-tree\b|update-ref\b)")
 SHARED_REASON = (
     "ai-dev-team guard: this command can discard or hide other people's work on the shared tree or bypass the "
     "harness (BASE-11, BASE-14, BASE-15, BASE-24). Copy a file to $TEAM_WS/ and back instead of checkout/restore/"
     "stash (a branch switch is `git switch`); stop only your own background task with TaskStop <id>; run long commands with run_in_background "
-    "(through run-heavy.sh), never nohup or a trailing &. Only the leader commits, at commit time."
+    "(through run-heavy.sh), never nohup or a trailing &. Only the leader stages and commits, at commit time: after "
+    "resolving a conflict, report `DONE merge: <files>` and the leader stages them. After this denial stop that step "
+    "and report it; never reach the same effect with another command such as `git update-index` (BASE-34)."
 )
 TEAM_WRITE = re.compile(r"(>>?|\btee\b)[^;&|\n]*(\.ai-dev-team|TEAM_WS|TEAM_STATE)|\.ai-dev-team[^;&|\n]*&&[^;|\n]*(>>?|\btee\b)")
 QUOTED_HEREDOC = re.compile(r"<<-?\s*(['\"])(\w+)\1.*?\n\2[ \t]*(\n|$)", re.S)
