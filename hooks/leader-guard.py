@@ -40,12 +40,21 @@ RETYPE_REASON = (
     "Use the Edit tool (all changes to one file in one pass), `perl -pi -e` for one substitution across many files, "
     "or `git apply` with a unified diff; a python script only for real logic, saved as a file under $TEAM_WS.")
 SHARED_TREE = re.compile(
-    r"\bgit\s+(checkout\s+(--|-p\b|\S+\s+--|[^-\s]\S*[./])|restore\s+(?!--staged)|stash\b|clean\b|reset\s+--(hard|keep|merge)\b)"
-    r"|\bgit\s+(rebase|pull|merge)\b[^;&|\n]*--autostash"
-    r"|\bpkill\b|\bkillall\b|\bnohup\b"
-    r"|(^|[^&|>])&\s*($|;|\n|\))"
-    r"|\bsetsid\b|\bdisown\b"
+    r"(?P<BASE_11>\bgit\s+(checkout\s+(--|-p\b|\S+\s+--|[^-\s]\S*[./])|restore\s+(?!--staged)"
+    r"|stash\b(?!\s+(list|show)\b)|clean\b|reset\s+--(hard|keep|merge)\b)"
+    r"|\bgit\s+(rebase|pull|merge)\b[^;&|\n]*--autostash)"
+    r"|(?P<BASE_15>\bpkill\b|\bkillall\b)"
+    r"|(?P<BASE_14>\bnohup\b|(^|[^&|>])&\s*($|;|\n|\))|\bsetsid\b|\bdisown\b)"
 )
+SHARED_ADVICE = {
+    'BASE-11': "it can discard or hide other people's work on the shared tree. Copy a file to $TEAM_WS/ and back "
+               "instead of checkout/restore/stash (a branch switch is `git switch`; `git stash list` / `show` are allowed).",
+    'BASE-14': "it detaches a process from the harness. Run a long command with run_in_background (through "
+               "run-heavy.sh) and end your turn; never nohup, setsid, disown or a trailing &.",
+    'BASE-15': "it stops processes by name or pattern. Stop only your own background task with TaskStop <id>.",
+    'BASE-24': "only the leader stages and commits, at commit time. After resolving a conflict, report "
+               "`DONE merge: <files>` and the leader stages them.",
+}
 WAIT_LOOP = re.compile(r"\b(while|until|for)\b[^;\n]*[;\n]?\s*do\b(?:(?!\bdone\b).)*?\bsleep\b", re.S)
 WAIT_REASON = (
     "ai-dev-team guard (BASE-14, COST-3): a loop with `sleep` that waits on another process or a file is not allowed "
@@ -55,12 +64,10 @@ WAIT_REASON = (
 AGENT_GIT = re.compile(r"\bgit\s+(switch|checkout\b|branch\s+-[dD]|commit|add|rm\b|mv\b|reset\b|restore\b"
                        r"|update-index\b|read-tree\b|write-tree\b|commit-tree\b|update-ref\b)")
 SHARED_REASON = (
-    "ai-dev-team guard: this command can discard or hide other people's work on the shared tree or bypass the "
-    "harness (BASE-11, BASE-14, BASE-15, BASE-24). Copy a file to $TEAM_WS/ and back instead of checkout/restore/"
-    "stash (a branch switch is `git switch`); stop only your own background task with TaskStop <id>; run long commands with run_in_background "
-    "(through run-heavy.sh), never nohup or a trailing &. Only the leader stages and commits, at commit time: after "
-    "resolving a conflict, report `DONE merge: <files>` and the leader stages them. After this denial stop that step "
-    "and report it; never reach the same effect with another command such as `git update-index` (BASE-34)."
+    "ai-dev-team guard ({rule}): denied at `{fragment}` - {advice} Words only searched, listed or stored (a grep "
+    "pattern, `command -v` / `which` names, a `for` list, a note heredoc, a python string) are not matched. After "
+    "this denial stop that step and report it; never reach the same effect with another command such as "
+    "`git update-index` (BASE-34)."
 )
 TEAM_WRITE = re.compile(r"(>>?|\btee\b)[^;&|\n]*(\.ai-dev-team|TEAM_WS|TEAM_STATE)|\.ai-dev-team[^;&|\n]*&&[^;|\n]*(>>?|\btee\b)")
 QUOTED_HEREDOC = re.compile(r"<<-?\s*(['\"])(\w+)\1.*?\n\2[ \t]*(\n|$)", re.S)
@@ -310,6 +317,14 @@ def edit_denied(data, root):
 
 
 DATA_HEREDOC = re.compile(r"<<-?[ \t]*(['\"])(\w+)\1([^\n]*)\n(.*?)^[ \t]*\2[ \t]*$", re.S | re.M)
+PLAIN_HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(\w+)([^\n]*)\n(.*?)^[ \t]*\1[ \t]*$", re.S | re.M)
+ANY_HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1[^\n]*\n.*?^[ \t]*\2[ \t]*$", re.S | re.M)
+# Names a lookup only prints (`command -v`, `which`, `type`, `whereis`) and the words of a `for` list are data.
+LOOKUP_ARGS = re.compile(r"((?:^|[;&|(\n])\s*(?:(?:if|elif|while|until|do|then|else|!)\s+)*(?:command\s+-[vV]|which|type|whereis)\b)"
+                         r"([^;&|\n)`]*)")
+FOR_LIST = re.compile(r"((?:^|[;&|(\n])\s*for\s+\w+\s+in\b)([^;\n]*)")
+PY_RUNS = re.compile(r"\b(subprocess|Popen|pty|pexpect|commands)\b|\bos\.(system|popen|exec|spawn|posix_spawn|fork)")
+PY_STRING = re.compile(r"'''.*?'''|\"\"\".*?\"\"\"|'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"", re.S)
 DATA_SINKS = ('cat', 'tee')
 DATA_COMMANDS = DATA_SINKS + ('grep', 'egrep', 'fgrep', 'rg', 'echo', 'printf')
 RUNS_TEXT = re.compile(
@@ -427,28 +442,80 @@ def _quoted_args(command, strip):
 
 def strip_data(command):
     """Drop text a command only stores or searches and never runs, so the shared-tree patterns do not match words
-    inside it: the body of a quoted heredoc fed to `cat` / `tee`, and quoted arguments of cat, tee, grep, rg, echo
-    and printf (single- or double-quoted; a double-quoted one keeps its `$(...)` / backtick parts). Nothing is
-    dropped when that text is piped into a shell or interpreter, or eval'd."""
+    inside it: the body of a heredoc fed to `cat` / `tee` (an unquoted one keeps its `$(...)` / backtick parts),
+    the string literals of a `python3 -` heredoc that starts no process, quoted arguments of cat, tee, grep, rg,
+    echo and printf (single- or double-quoted; a double-quoted one keeps its `$(...)` / backtick parts), the names
+    after `command -v` / `which` / `type` / `whereis` and the words of a `for` list. Nothing is dropped when that
+    text is piped into a shell or interpreter, or eval'd."""
+    def head_of(match):
+        return command[command.rfind('\n', 0, match.start()) + 1:match.start()]
+
     def heredoc(match):
-        line_start = command.rfind('\n', 0, match.start()) + 1
-        head = command[line_start:match.start()]
-        if _command_word(head) not in DATA_SINKS or RUNS_TEXT.search(head + match.group(3)):
+        head = head_of(match)
+        word = _command_word(head)
+        if RUNS_TEXT.search(head + match.group(3)):
+            return match.group(0)
+        body = PY_STRING.sub("''", match.group(4))
+        if word in ('python', 'python3') and not PY_RUNS.search(body):
+            return "<<'%s'%s\n%s%s" % (match.group(2), match.group(3), body, match.group(2))
+        if word not in DATA_SINKS:
             return match.group(0)
         return "<<'%s'%s\n%s" % (match.group(2), match.group(3), match.group(2))
 
+    def plain_heredoc(match):
+        head = head_of(match)
+        if _command_word(head) not in DATA_SINKS or RUNS_TEXT.search(head + match.group(2)):
+            return match.group(0)
+        return "<<%s%s\n%s\n%s" % (match.group(1), match.group(2), _substitutions(match.group(3), True), match.group(1))
+
     command = DATA_HEREDOC.sub(heredoc, command)
+    command = PLAIN_HEREDOC.sub(plain_heredoc, command)
     if RUNS_TEXT.search(_quoted_args(command, None)):
         return command
-    return _quoted_args(command, True)
+    return _strip_lists(_quoted_args(command, True))
+
+
+def _strip_lists(command):
+    """Empty the names of a lookup and the words of a `for` list outside heredoc bodies; substitutions stay."""
+    def lists(text):
+        keep = lambda m: m.group(1) + ' ' + _substitutions(m.group(2), True)
+        return FOR_LIST.sub(keep, LOOKUP_ARGS.sub(keep, text))
+
+    out, last = [], 0
+    for match in ANY_HEREDOC.finditer(command):
+        out.append(lists(command[last:match.start()]))
+        out.append(match.group(0))
+        last = match.end()
+    out.append(lists(command[last:]))
+    return ''.join(out)
+
+
+def shared_tree_match(data, agent):
+    """(rule, fragment) of the first shared-tree pattern the command matches once its data text is dropped."""
+    command, _ = strip_git_globals((data.get('tool_input') or {}).get('command') or '')
+    command = strip_data(command)
+    match = SHARED_TREE.search(command)
+    if match:
+        rule = next(name for name, text in match.groupdict().items() if text is not None).replace('_', '-')
+        raw = match.group(0)
+        if raw.rstrip(' \t\n;)').endswith('&'):  # a trailing &: quote the end of its command line
+            line = command[:match.start() + raw.rindex('&') + 1]
+            return rule, line[line.rfind('\n') + 1:][-60:].strip()
+        end = match.end()
+        while end < len(command) and command[end] not in ' \t\n;&|)':
+            end += 1  # finish the word the pattern stopped in
+        return rule, command[match.start():end].strip(' \t\n;)')
+    match = agent and AGENT_GIT.search(command)
+    return ('BASE-24', match.group(0)) if match else None
 
 
 def shared_tree_denied(data, agent):
-    command, _ = strip_git_globals((data.get('tool_input') or {}).get('command') or '')
-    command = strip_data(command)
-    if SHARED_TREE.search(command):
-        return True
-    return bool(agent and AGENT_GIT.search(command))
+    return bool(shared_tree_match(data, agent))
+
+
+def shared_reason(found):
+    rule, fragment = found
+    return SHARED_REASON.format(rule=rule, fragment=fragment.replace('`', "'"), advice=SHARED_ADVICE[rule])
 
 
 def stage_denied(data, root):
@@ -941,8 +1008,9 @@ def main():
     if marker_touched(data):
         deny(MARKER_REASON)
         return
-    if tool == 'Bash' and shared_tree_denied(data, agent):
-        deny(SHARED_REASON)
+    found = shared_tree_match(data, agent) if tool == 'Bash' else None
+    if found:
+        deny(shared_reason(found))
         return
     if tool == 'Bash' and WAIT_LOOP.search((data.get('tool_input') or {}).get('command') or ''):
         deny(WAIT_REASON)

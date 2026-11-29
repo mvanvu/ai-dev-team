@@ -8,7 +8,8 @@ Verifies that cross-references between agents, skills and reference files still 
   4. every rule pack in rule-packs.md has existing must-read files and numbered checks
   5. rule IDs (COMPACT-3, ...) used anywhere exist in their pack
   6. the plugin version has a change log row; frontmatter names match file names
-  7. the leader guard's shared-tree check allows words inside searched or stored text and denies run text
+  7. the leader guard's shared-tree check allows words inside searched, listed or stored text and denies run text;
+     its denial quotes the matched fragment and names the one rule behind it
   8. the leader guard denies a new board or decision note line whose time is ahead of the clock, and allows `date`
   9. the leader guard counts only a real dev-team skill load (not the skill listing or a quote), and a user hotfix
      prompt sets / ends the session's hotfix marker, which lets leader project edits through
@@ -166,10 +167,43 @@ GUARD_CASES = [
     ('git update-index --add src/a.rs', True),
     ('git -C /tmp/wt update-index --add src/a.rs', True),
     ('grep -n "git update-index" notes.md', False),
+    # names a lookup prints, `for` list words, unquoted note heredocs and python string literals are data
+    ('echo "D=$DISPLAY"; command -v Xvfb xvfb-run script setsid; grep -rn "x" src | head', False),
+    ('which setsid sha256sum openssl; ls -ld target', False),
+    ("for t in 'setsid' sha256sum; do command -v \"$t\"; done", False),
+    ('if command -v setsid >/dev/null; then echo y; fi', False),
+    ('cat > run.sh <<EOF\ncd $S; bash r.sh \\$B > o.txt 2>&1 &\nwait; echo "done \\$(date +%T)"\nEOF\ndate', False),
+    ('cat >> notes.md <<EOF\n| BASE-15 | pass | no pkill; no git stash |\nEOF', False),
+    ("python3 -I - <<'E'\nimport json\nfor l in open('t.jsonl'):\n    if 'xvfb script setsid' in l: print(l)\nE", False),
+    ("python3 - <<'EOF'\nrows={'BASE-15': 'no pkill, pty driven'}\nprint(rows)\nEOF", False),
+    ('git stash list | head -1; git stash show -p', False),
+    # the same words at command position, or text that runs, still count
+    ('command -v x && setsid y', True),
+    ('which x; nohup y', True),
+    ('for t in a b; do pkill -f "$t"; done', True),
+    ('for t in $(pkill x); do :; done', True),
+    ('cat > run.sh <<EOF\n$(git stash)\nEOF', True),
+    ('cat > run.sh <<EOF\nx\nEOF\n./run.sh > o.txt 2>&1 &', True),
+    ('cat <<EOF | bash\npkill x\nEOF', True),
+    ("python3 - <<'EOF'\nimport subprocess\nsubprocess.run('git stash', shell=True)\nEOF", True),
+    ("python3 - <<'EOF'\nimport os\nos.setsid()\nEOF", True),
+    ('git stash push -m wip', True),
 ]
 for command, expected in GUARD_CASES:
     if guard.shared_tree_denied({"tool_input": {"command": command}}, True) != expected:
         problem(ROOT / "hooks" / "leader-guard.py", f"shared-tree guard should {'deny' if expected else 'allow'}: {command!r}")
+# the denial quotes the fragment it matched and names the one rule behind it
+REASON_CASES = [
+    ("cd x && git checkout mod.rs && ls", 'BASE-11', 'git checkout mod.rs'),
+    ("ls; pkill -f y", 'BASE-15', 'pkill'),
+    ("./run.sh > o.txt 2>&1 &\necho started", 'BASE-14', './run.sh > o.txt 2>&1 &'),
+    ("git -C /w commit -m x", 'BASE-24', 'git commit'),
+]
+for command, rule, fragment in REASON_CASES:
+    found = guard.shared_tree_match({"tool_input": {"command": command}}, True)
+    reason = guard.shared_reason(found) if found else ''
+    if found != (rule, fragment) or f"({rule})" not in reason or f"`{fragment}`" not in reason:
+        problem(ROOT / "hooks" / "leader-guard.py", f"shared-tree denial for {command!r}: got {found}, want {(rule, fragment)}")
 
 MERGE_CASES = [
     ("git -C /w/t1 merge main && git merge --no-ff t1", True),
