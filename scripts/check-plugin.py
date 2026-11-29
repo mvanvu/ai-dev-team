@@ -12,6 +12,8 @@ Verifies that cross-references between agents, skills and reference files still 
   8. the leader guard denies a new board or decision note line whose time is ahead of the clock, and allows `date`
   9. the leader guard counts only a real dev-team skill load (not the skill listing or a quote), and a user hotfix
      prompt sets / ends the session's hotfix marker, which lets leader project edits through
+  11. rule-checks.sh notes-table accepts one rule ID per row (PACK-n or PACK-<letter>n such as AC-R11) and
+     rejects a pack name, a bare prefix, a duplicate or a missing expected ID
 
 Usage: python3 scripts/check-plugin.py   (exit 0 clean, 1 problems)
 """
@@ -19,6 +21,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -245,6 +248,28 @@ with tempfile.TemporaryDirectory() as tmp:
         path.write_text("".join(json.dumps(e, separators=(",", ":")) + "\n" for e in entries))
         if guard.monitor_scan_due(str(path), metas, NOW10) != expected:
             problem(GUARD, f"monitor scan due should be {expected} for case {n}")
+
+# 11: rule-checks.sh notes-table — one row per rule ID (PACK-n or PACK-<letter>n), never a pack; expected IDs checked
+RULE_CHECKS = SKILLS / "project-profiling" / "references" / "rule-checks.sh"
+NOTES_HEAD = "## Rule compliance\n| Rule | Status | Evidence |\n|---|---|---|\n"
+NOTES_CASES = [
+    (NOTES_HEAD + "| AC-R1 | pass | t1 |\n| SEC-R2 | pass | t2 |\n| BASE-1 | pass | t3 |\n\nn-a: BASE-2 (x), COST-1 not run\n",
+     ["BASE-1..2", "COST-1", "AC-R1", "SEC-R2"], 0),
+    (NOTES_HEAD + "| AC-R1 | pass | t1 |\n", ["AC-R1..2"], 1),
+    (NOTES_HEAD + "| BASE | pass | all |\n", [], 1),
+    (NOTES_HEAD + "| AC-R | pass | t1 |\n", [], 1),
+    (NOTES_HEAD + "| SEC-R2 | pass | t1 |\n\nn-a: SEC-R2\n", [], 1),
+    (NOTES_HEAD + "| AC-1 | pass | t1 |\n", ["BASE"], 64),
+    (NOTES_HEAD + "| AC-1 | pass | t1 |\n", ["AC-"], 64),
+]
+with tempfile.TemporaryDirectory() as tmp:
+    for n, (text, args, expected) in enumerate(NOTES_CASES):
+        path = Path(tmp) / f"n{n}.md"
+        path.write_text(text)
+        code = subprocess.run(["bash", str(RULE_CHECKS), "notes-table", str(path), *args],
+                              capture_output=True).returncode
+        if code != expected:
+            problem(RULE_CHECKS, f"notes-table case {n} should exit {expected}, got {code}")
 
 if problems:
     print("\n".join(problems))

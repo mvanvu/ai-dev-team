@@ -70,8 +70,8 @@
 #   notes-table <notes> [ID | PACK-m..n ...]
 #                           BASE (rule-packs.md §6, verdict gate 18): "## Rule compliance" rows whose first cell is not
 #                           exactly one rule ID (a pack name, a list), a status other than pass / n-a, or no evidence;
-#                           IDs that appear twice across rows and "n-a:" lines; each expected ID given (AC-3, or a
-#                           range such as BASE-1..52) that is missing
+#                           IDs that appear twice across rows and "n-a:" lines; each expected ID given (AC-3, AC-R11, or
+#                           a range such as BASE-1..52) that is missing; a rule ID is PACK-n or PACK-<letter>n
 # Exit: 0 no violation (or the check does not apply here), 1 violations found, 64 usage error.
 # Portable to bash 3.2 (macOS): no mapfile, empty arrays expanded with ${a[@]+"${a[@]}"}.
 set -u
@@ -632,19 +632,20 @@ notes_table() {
   # The task notes' "## Rule compliance" section as rule-packs.md §6 writes it: each table row's first cell is
   # exactly one rule ID (never a pack name or a list), its status is pass / n-a / fail with evidence, every ID
   # appears once across the rows and the "n-a:" lines, and every expected ID given as an argument (an ID such as
-  # AC-3, or a range such as BASE-1..52) is present. Reasons in parentheses on n-a lines are not read as IDs.
+  # AC-3 or AC-R11, or a range such as BASE-1..52) is present. Reasons in parentheses on n-a lines are not read as IDs.
+  # A rule ID is PACK-n or PACK-<letter>n (task boards write criteria such as AC-R11, SEC-R10); a bare pack never is.
   local notes="${1:-}" want="" a pack lo hi i
   [ -f "$notes" ] || { echo "usage: $0 notes-table <notes> [ID | PACK-m..n ...]" >&2; return 64; }
   shift
   for a in ${@+"$@"}; do
-    case "$a" in
-      *-*..*)
-        pack="${a%%-*}"; lo="${a#*-}"; hi="${lo#*..}"; lo="${lo%%..*}"
-        case "$lo$hi" in *[!0-9]*|"") echo "usage: bad range $a" >&2; return 64 ;; esac
-        i="$lo"; while [ "$i" -le "$hi" ]; do want="$want $pack-$i"; i=$((i + 1)); done ;;
-      [A-Z]*-[0-9]*) want="$want $a" ;;
-      *) echo "usage: expected IDs are rule IDs or PACK-m..n ranges, not '$a'" >&2; return 64 ;;
-    esac
+    if [[ "$a" =~ ^([A-Z][A-Z0-9]*-[A-Z]?)([0-9]+)\.\.([0-9]+)$ ]]; then
+      pack="${BASH_REMATCH[1]}"; lo="${BASH_REMATCH[2]}"; hi="${BASH_REMATCH[3]}"
+      i="$lo"; while [ "$i" -le "$hi" ]; do want="$want $pack$i"; i=$((i + 1)); done
+    elif [[ "$a" =~ ^[A-Z][A-Z0-9]*-[A-Z]?[0-9]+$ ]]; then
+      want="$want $a"
+    else
+      echo "usage: expected IDs are rule IDs (AC-3, AC-R11) or PACK-m..n ranges, not '$a'" >&2; return 64
+    fi
   done
   awk -v want="$want" -v file="$notes" '
     function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
@@ -657,7 +658,7 @@ notes_table() {
       n = split($0, c, "|"); id = trim(c[2]); gsub(/[`*]/, "", id)
       if (id == "Rule" || id ~ /^:?-+:?$/) next
       st = tolower(trim(c[3])); gsub(/[`*]/, "", st); ev = (n >= 5) ? trim(c[4]) : ""
-      if (id !~ /^[A-Z][A-Z0-9]*-[0-9]+$/) { bad("row \"" id "\" is not one rule ID: one row per rule ID, never one per pack or a list"); next }
+      if (id !~ /^[A-Z][A-Z0-9]*-[A-Z]?[0-9]+$/) { bad("row \"" id "\" is not one rule ID: one row per rule ID, never one per pack or a list"); next }
       count(id)
       if (st !~ /^(pass|n-a|fail)$/) bad(id " status \"" st "\" is not pass, n-a or fail")
       else if (st == "fail") bad(id " is fail: the task is not done")
@@ -667,7 +668,7 @@ notes_table() {
     /^[[:space:]]*(- )?n-a:/ {
       s = $0; sub(/^[^:]*:/, "", s)
       while (gsub(/\([^()]*\)/, "", s)) {}
-      while (match(s, /[A-Z][A-Z0-9]*-[0-9]+/)) { count(substr(s, RSTART, RLENGTH)); s = substr(s, RSTART + RLENGTH) }
+      while (match(s, /[A-Z][A-Z0-9]*-[A-Z]?[0-9]+/)) { count(substr(s, RSTART, RLENGTH)); s = substr(s, RSTART + RLENGTH) }
     }
     END {
       if (!found) { print "BASE notes-table " file ": no ## Rule compliance section"; exit 1 }
