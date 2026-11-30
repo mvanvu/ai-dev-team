@@ -6,10 +6,9 @@ change the project's files. This hook denies a leader tool call that would chang
 files, but commands that discard or move other people's work on the shared tree, kill processes by name or
 detach a process from the harness are denied for everyone, a leader spawn of a team agent without an explicit `model` is denied, as are shell writes into the team files that still
 expand a backtick. Agents may not write project files through inline node / python scripts or run `sed -i` over
-several files (COST-8). A monitor agent may not write project files (MON-1), nor a qc agent while a reviewer or developer of the session runs (BASE-50). A leader note line in the board or decisions whose
+several files (COST-8). A qc agent may not write project files while a reviewer or developer of the session runs (BASE-50). A leader note line in the board or decisions whose
 leading time is ahead of the clock is denied (note times come from `date`). Agents may not add a third browser script to a task's `qa-artifacts/` folder within 90 minutes.
-Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed, or with `monitor: on` in local.md and
-no monitor agent spawned for over 40 minutes. Any error lets the call through, except inside the native-mode rules.
+Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed. Any error lets the call through, except inside the native-mode rules.
 
 Team sessions only: repositories without a team workspace, and every session that is not a team session, are left
 alone - nothing is denied and no note is added. A team session is the leader that loaded the dev-team skill (a Skill
@@ -1474,22 +1473,6 @@ def extra_script_denied(data):
     return recent >= 2
 
 
-MONITOR_REASON = (
-    "ai-dev-team guard (MON-1): the monitor never changes the watched project. Report the finding to the leader as a "
-    "`run-fix`; plugin changes go only into the worktree from `$TEAM_BIN/monitor-integrate.sh start`.")
-
-
-def monitor_write_denied(data, root):
-    """A monitor agent writing a project file outside the team folder."""
-    if not str(data.get('agent_type') or '').endswith('monitor'):
-        return False
-    target = (data.get('tool_input') or {}).get('file_path') or (data.get('tool_input') or {}).get('notebook_path')
-    if not target:
-        return False
-    target = os.path.abspath(os.path.join(data.get('cwd') or root, target))
-    return inside(target, root) and os.path.relpath(target, root).split(os.sep, 1)[0] != '.ai-dev-team'
-
-
 QC_WRITE_REASON = (
     "ai-dev-team guard (BASE-50): a verifier adds, edits or removes no project file while another team agent works "
     "on the tree ({others}). Put the harness under $TEAM_WS/qa-artifacts/<task>/, run a check that needs code inside "
@@ -1647,56 +1630,8 @@ def checkpoint_armed(transcript):
     return armed
 
 
-MONITOR_DUE = 40 * 60
-MONITOR_SCAN_REASON = (
-    "ai-dev-team leader guard (ai-dev-team:monitor skill, Leader procedure, Cadence): `monitor: on` in "
-    ".ai-dev-team/local.md, agents are running and no monitor scan has started for over 40 minutes. Before ending "
-    "the turn spawn `ai-dev-team:monitor` with model `sonnet`, mode `scan`, in the background (brief: the four team "
-    "paths, repo root, plugin_src, this transcript path, \"report findings per references/monitor-checks.md §2\"), "
-    "and write `monitor-last: <HH:MM> (<n> findings)` in the board notes when it reports.")
-
-
-def monitor_on(root):
-    try:
-        with open(os.path.join(root, '.ai-dev-team', 'local.md'), encoding='utf-8') as fh:
-            return re.search(r'^monitor:\s*on\b', fh.read(), re.M) is not None
-    except OSError:
-        return False
-
-
-def monitor_scan_due(transcript, metas, now=None):
-    """True when no monitor agent runs and none was spawned for MONITOR_DUE seconds.
-
-    The clock starts at the last monitor spawn, else at the session's first team-agent spawn."""
-    if any(str(m.get('agentType') or '').endswith('monitor') for m in metas):
-        return False
-    first = last_monitor = None
-    with open(transcript, encoding='utf-8', errors='ignore') as fh:
-        for line in fh:
-            if '"tool_use"' not in line or 'ai-dev-team:' not in line or '"subagent_type"' not in line:
-                continue
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            if entry.get('type') != 'assistant':
-                continue
-            started = _ts(entry.get('timestamp'))
-            for block in (entry.get('message') or {}).get('content') or []:
-                if not isinstance(block, dict) or block.get('type') != 'tool_use' or block.get('name') not in ('Agent', 'Task'):
-                    continue
-                kind = str((block.get('input') or {}).get('subagent_type') or '')
-                if not kind.startswith('ai-dev-team:') or not started:
-                    continue
-                first = first or started
-                if kind == 'ai-dev-team:monitor':
-                    last_monitor = started
-    since = last_monitor or first
-    return bool(since) and (now or time.time()) - since > MONITOR_DUE
-
-
 def stop_check(data):
-    """Stop hook: the leader may not end a turn with agents running and no checkpoint armed, nor skip a due monitor scan."""
+    """Stop hook: the leader may not end a turn with agents running and no checkpoint armed."""
     transcript = data.get('transcript_path') or ''
     if data.get('stop_hook_active') or not transcript.endswith('.jsonl') or not leading_run(data):
         return
@@ -1710,8 +1645,6 @@ def stop_check(data):
     reasons = []
     if not checkpoint_armed(transcript):
         reasons.append(CHECKPOINT_REASON + ' Running: ' + ', '.join(agents[:6]) + '.')
-    if monitor_on(root) and monitor_scan_due(transcript, metas):
-        reasons.append(MONITOR_SCAN_REASON)
     if reasons:
         print(json.dumps({'decision': 'block', 'reason': ' '.join(reasons)}))
 
@@ -1782,9 +1715,6 @@ def main():
         return
     if agent and tool == 'Bash' and inline_write_denied(data):
         deny(WRITE_REASON)
-        return
-    if agent and tool in ('Edit', 'Write', 'MultiEdit', 'NotebookEdit') and monitor_write_denied(data, root):
-        deny(MONITOR_REASON)
         return
     if agent and tool in ('Edit', 'Write', 'MultiEdit', 'NotebookEdit'):
         others = qc_write_denied(data, root)

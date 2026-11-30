@@ -286,27 +286,6 @@ if os.path.exists(marker):
 if not guard.marker_touched({"tool_input": {"command": f"touch /tmp/{guard.HOTFIX_PREFIX}x"}}):
     problem(GUARD, "a tool call that writes the hotfix marker should be denied")
 
-# 10: leader guard — a monitor scan overdue while agents run blocks the end of a leader turn
-def _spawn(kind, minutes_ago, now):
-    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - minutes_ago * 60))
-    return {"type": "assistant", "timestamp": stamp, "message": {"content": [
-        {"type": "tool_use", "name": "Agent", "input": {"subagent_type": kind, "model": "sonnet"}}]}}
-NOW10 = time.time()
-SCAN_CASES = [
-    ([_spawn("ai-dev-team:developer", 90, NOW10)], [], True),
-    ([_spawn("ai-dev-team:developer", 20, NOW10)], [], False),
-    ([_spawn("ai-dev-team:developer", 90, NOW10), _spawn("ai-dev-team:monitor", 10, NOW10)], [], False),
-    ([_spawn("ai-dev-team:developer", 90, NOW10), _spawn("ai-dev-team:monitor", 60, NOW10)], [], True),
-    ([_spawn("ai-dev-team:developer", 90, NOW10)], [{"agentType": "ai-dev-team:monitor"}], False),
-    ([_spawn("general-purpose", 90, NOW10)], [], False),
-]
-with tempfile.TemporaryDirectory() as tmp:
-    for n, (entries, metas, expected) in enumerate(SCAN_CASES):
-        path = Path(tmp) / f"s{n}.jsonl"
-        path.write_text("".join(json.dumps(e, separators=(",", ":")) + "\n" for e in entries))
-        if guard.monitor_scan_due(str(path), metas, NOW10) != expected:
-            problem(GUARD, f"monitor scan due should be {expected} for case {n}")
-
 # 11: rule-checks.sh notes-table — one row per rule ID (PACK-n or PACK-<letter>n), never a pack; expected IDs checked
 RULE_CHECKS = SKILLS / "project-profiling" / "references" / "rule-checks.sh"
 NOTES_HEAD = "## Rule compliance\n| Rule | Status | Evidence |\n|---|---|---|\n"
@@ -636,6 +615,20 @@ for role in ("developer", "reviewer", "qc"):
     tools = re.search(r"^tools: (.+)$", text, flags=re.M)
     if tools and "mcp__vr-ide-team__report_done" not in tools.group(1):
         problem(agent_md, "a tools allowlist should list the mcp__vr-ide-team__ worker tools")
+
+# 17: the run monitor lives only in vr-ide — no file, agent, skill, script or reference of it may return
+for gone in ("skills/monitor", "agents/monitor.md", "skills/project-profiling/references/monitor-scan.py",
+             "skills/project-profiling/references/monitor-integrate.sh"):
+    if (ROOT / gone).exists():
+        problem(ROOT / gone, "the plugin run monitor was removed and must not return")
+MONITOR_REFS = re.compile(r"monitor-scan|monitor-integrate|ai-dev-team:monitor|/ai-dev-team:monitor|\bMON-\d|`MON`")
+for tracked in subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True).stdout.split():
+    tracked_path = ROOT / tracked
+    if tracked_path == Path(__file__).resolve() or not tracked_path.is_file() or tracked_path.suffix in (".png", ".svg"):
+        continue
+    if MONITOR_REFS.search(tracked_path.read_text(encoding="utf-8", errors="ignore")):
+        problem(tracked_path, "refers to the removed plugin run monitor")
+
 
 if problems:
     print("\n".join(problems))
