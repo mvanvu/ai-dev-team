@@ -634,6 +634,7 @@ notes_table() {
   # appears once across the rows and the "n-a:" lines, and every expected ID given as an argument (an ID such as
   # AC-3 or AC-R11, or a range such as BASE-1..52) is present. Reasons in parentheses on n-a lines are not read as IDs.
   # A rule ID is PACK-n or PACK-<letter>n (task boards write criteria such as AC-R11, SEC-R10); a bare pack never is.
+  # A row's ID may be followed by the rule's text in double quotes; a USER-n row must carry it.
   local notes="${1:-}" want="" a pack lo hi i
   [ -f "$notes" ] || { echo "usage: $0 notes-table <notes> [ID | PACK-m..n ...]" >&2; return 64; }
   shift
@@ -658,7 +659,10 @@ notes_table() {
       n = split($0, c, "|"); id = trim(c[2]); gsub(/[`*]/, "", id)
       if (id == "Rule" || id ~ /^:?-+:?$/) next
       st = tolower(trim(c[3])); gsub(/[`*]/, "", st); ev = (n >= 5) ? trim(c[4]) : ""
+      quoted = (id ~ /^[A-Z][A-Z0-9]*-[A-Z]?[0-9]+[[:space:]]+".+"$/)
+      if (quoted) sub(/[[:space:]]+".*$/, "", id)
       if (id !~ /^[A-Z][A-Z0-9]*-[A-Z]?[0-9]+$/) { bad("row \"" id "\" is not one rule ID: one row per rule ID, never one per pack or a list"); next }
+      if (id ~ /^USER-/ && !quoted) bad(id " row does not repeat the rule text from user-rules.md: " id " \"<text>\"")
       count(id)
       if (st !~ /^(pass|n-a|fail)$/) bad(id " status \"" st "\" is not pass, n-a or fail")
       else if (st == "fail") bad(id " is fail: the task is not done")
