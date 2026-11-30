@@ -207,12 +207,18 @@ REASON_CASES = [
     ("ls; pkill -f y", 'BASE-15', 'pkill'),
     ("./run.sh > o.txt 2>&1 &\necho started", 'BASE-14', './run.sh > o.txt 2>&1 &'),
     ("git -C /w commit -m x", 'BASE-24', 'git commit'),
+    ("git rm old.txt", 'BASE-24', 'git rm'),
+    ("git -C /w mv a.txt b.txt", 'BASE-24', 'git mv'),
 ]
 for command, rule, fragment in REASON_CASES:
     found = guard.shared_tree_match({"tool_input": {"command": command}}, True)
     reason = guard.shared_reason(found) if found else ''
     if found != (rule, fragment) or f"({rule})" not in reason or f"`{fragment}`" not in reason:
         problem(ROOT / "hooks" / "leader-guard.py", f"shared-tree denial for {command!r}: got {found}, want {(rule, fragment)}")
+    # an agent's file move / delete / add points to plain mv / rm; other denials do not
+    plain = "use plain mv/rm with an explicit file list (BASE-11)" in reason
+    if plain != (fragment.split()[-1] in ("add", "rm", "mv")):
+        problem(ROOT / "hooks" / "leader-guard.py", f"shared-tree denial for {command!r}: plain mv/rm advice {'missing' if not plain else 'unexpected'}")
 
 MERGE_CASES = [
     ("git -C /w/t1 merge main && git merge --no-ff t1", True),

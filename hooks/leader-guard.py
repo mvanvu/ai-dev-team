@@ -83,6 +83,7 @@ WAIT_REASON = (
     "you are resumed when it finishes. The leader waits with one ScheduleWakeup or Monitor checkpoint.")
 AGENT_GIT = re.compile(r"\bgit\s+(switch|checkout\b|branch\s+-[dD]|commit|add|rm\b|mv\b|reset\b|restore\b"
                        r"|update-index\b|read-tree\b|write-tree\b|commit-tree\b|update-ref\b)")
+FILE_GIT = re.compile(r"git\s+(add|rm|mv)\b")  # an agent's file move / delete / add: point to plain mv / rm
 SHARED_REASON = (
     "ai-dev-team guard ({rule}): denied at `{fragment}` - {advice} Words only searched, listed or stored (a grep "
     "pattern, `command -v` / `which` names, a `for` list, a note heredoc, a python string) are not matched. After "
@@ -1247,7 +1248,10 @@ def shared_tree_denied(data, agent):
 
 def shared_reason(found):
     rule, fragment = found
-    return SHARED_REASON.format(rule=rule, fragment=fragment.replace('`', "'"), advice=SHARED_ADVICE[rule])
+    advice = SHARED_ADVICE[rule]
+    if rule == 'BASE-24' and FILE_GIT.match(fragment):
+        advice += " To move, delete or add files, use plain mv/rm with an explicit file list (BASE-11)."
+    return SHARED_REASON.format(rule=rule, fragment=fragment.replace('`', "'"), advice=advice)
 
 
 def stage_denied(data, root):
