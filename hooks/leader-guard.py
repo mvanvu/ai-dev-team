@@ -27,11 +27,15 @@ vr-ide headless worker): an Edit / Write, or a Bash write or removal of a known 
 Edit a board markdown vr-ide does not own yet (no `board-<feature>.json` beside it, no link in the path: the first
 board, or one whose first import failed), and `notes-<feature>.md` is never judged. Writes to Claude settings and hooks
 files, and any Bash command naming a `.claude` folder (other than `.claude/worktrees/<id>`), a settings file or the
-config folder, are denied too. A worker is judged as an agent, never as the leader, and gets no Stop or prompt check.
+config folder, are denied too, as is any tool call that adds or changes a `leader_guard` line of local.md or
+changes local.md through Bash (only the user switches the guard off), and an interpreter run that names a board
+file. A worker is judged as an agent, never as the leader, and gets no Stop or prompt check.
 Names are compared case folded; an error inside these rules denies. Without either env nothing of it applies, and the
 prose path is unchanged.
 
 Turned off for one machine by the user with `leader_guard: off` in `.ai-dev-team/local.md` (not the native-mode rules).
+A native session ignores that line entirely: vr-ide decides whether the guard runs there, so no write to local.md can
+switch it off.
 """
 import calendar
 import fnmatch
@@ -170,6 +174,10 @@ def find_run_root(data):
 
 
 def guard_off(root):
+    """The user's `leader_guard: off` switch in local.md. A native session ignores it (D123): vr-ide decides whether
+    the guard runs there, so no write to local.md, however an interpreter builds it, can switch the guard off."""
+    if native_session():
+        return False
     try:
         with open(os.path.join(root, '.ai-dev-team', 'local.md'), encoding='utf-8') as fh:
             return re.search(r'^leader_guard:\s*off\b', fh.read(), re.M) is not None
@@ -570,7 +578,7 @@ def settings_write_denied(data):
         if data.get('tool_name') == 'Bash':
             command = (data.get('tool_input') or {}).get('command') or ''
             return _bash_names_claude(command, data.get('cwd') or os.getcwd())
-    except (ValueError, OSError, TypeError):
+    except Exception:  # fail closed: any error inside a native rule denies
         return True
     return False
 
@@ -711,8 +719,9 @@ def _native_board_unowned(data, target):
 def native_board_denied(data):
     """Native mode only (AI_DEV_TEAM_NATIVE=1, set by vr-ide for the team leader session): an Edit / Write (or a
     Bash write by a known form) of a rendered board file, by the leader or any agent of its process (they share its
-    env). The leader alone may write a board markdown vr-ide does not own yet (`_native_board_unowned`). Without
-    the env nothing changes; an error inside denies (it runs ahead of the leader allowlist)."""
+    env). The leader alone may write a board markdown vr-ide does not own yet (`_native_board_unowned`). An
+    interpreter run (python, node, perl, ruby, ...) whose command names a board file is denied too, since its writes
+    cannot be read. Without the env nothing changes; any error inside denies (it runs ahead of the leader rules)."""
     if os.environ.get(NATIVE_ENV) != '1' and not worker_session():
         return False
     try:
@@ -733,6 +742,8 @@ def native_board_denied(data):
                 cwd = where if where.startswith('$') else os.path.abspath(os.path.join(cwd, os.path.expanduser(where)))
             if _native_find_denied(command):
                 return True
+            if INTERPRETER_WORD.search(command) and BOARD_NAME_WORD.search(command):
+                return True
             targets, _ = bash_write_targets(command)
             for t in targets:
                 if _native_board_path(_native_resolve(cwd, t)):
@@ -741,7 +752,98 @@ def native_board_denied(data):
                 if _native_board_source(_native_resolve(cwd, t)):
                     return True
         return False
-    except (ValueError, OSError, TypeError):
+    except Exception:  # fail closed: any error inside a native rule denies
+        return True
+
+
+# A program that runs code given on its command line or stdin; its file writes cannot be read from the command.
+INTERPRETER_WORD = re.compile(
+    r"(?:^|[\s;&|(`])(?:[^\s;&|()<>`'\"]*/)?(?:python[\d.]*|pypy[\d.]*|node(?:js)?|perl|ruby|php|deno|bun|lua|tclsh|"
+    r"osascript)(?=[\s;&|)<>`'\"]|$)")
+BOARD_NAME_WORD = re.compile(r"(?<![\w-])(?:02_tasks[\w.-]*\.md|board-[\w.-]*\.json)(?![\w-])", re.I)
+
+GUARD_LINE = re.compile(r'^[ \t]*leader_guard\b.*$', re.M)
+GUARD_LINE_REASON = (
+    "ai-dev-team guard (native mode): only the user turns the guard off - no tool call adds or changes a "
+    "`leader_guard` line, and `.ai-dev-team/local.md` is changed only with Edit or Write (never a Bash redirect, tee, "
+    "cp, mv, sed -i or a script), so the guard can read the change. Report the need to the leader instead.")
+
+
+def _edited_text(data, current):
+    """The file text an Edit / Write / MultiEdit call would leave, from the current text."""
+    tool_input = data.get('tool_input') or {}
+    tool = data.get('tool_name')
+    if tool == 'Write':
+        return str(tool_input.get('content') or '')
+    edits = tool_input.get('edits') if tool == 'MultiEdit' else [tool_input]
+    text = current
+    for edit in edits or []:
+        if not isinstance(edit, dict):
+            continue
+        old, new = str(edit.get('old_string') or ''), str(edit.get('new_string') or '')
+        text = text.replace(old, new) if edit.get('replace_all') else text.replace(old, new, 1)
+    return text
+
+
+BRACE = re.compile(r"\{([^{}]*)\}")
+
+
+def _brace_words(word, limit=64):
+    """The words a shell brace expansion makes of `word` (`{a,b}` lists and single-character `{a..c}` ranges)."""
+    for match in BRACE.finditer(word):
+        body = match.group(1)
+        if ',' in body:
+            alts = body.split(',')
+        elif re.fullmatch(r"(.)\.\.(.)", body) and ord(body[3]) - ord(body[0]) < limit:
+            alts = [chr(c) for c in range(ord(body[0]), ord(body[3]) + 1)]
+        else:
+            continue
+        out = []
+        for alt in alts:
+            out += _brace_words(word[:match.start()] + alt + word[match.end():], limit)
+            if len(out) > limit:
+                break
+        return out[:limit + 1]
+    return [word]
+
+
+def _matches_name(target, name):
+    base = target.rstrip('/').rsplit('/', 1)[-1]
+    return any(fnmatch.fnmatchcase(name, w) for w in _brace_words(base)) if base else False
+
+
+def guard_line_denied(data):
+    """Native mode only (the caller checks native_session), ahead of the `leader_guard: off` switch: a tool call that
+    would add or change a `leader_guard` line of local.md, or change local.md through Bash, where the result cannot be
+    read. Only the user turns the guard off; a worker or agent never can. Any error inside denies."""
+    try:
+        tool = data.get('tool_name')
+        if tool in EDIT_TOOLS:
+            target = _tool_target(data)
+            # resolved first, so a link elsewhere that points at local.md is judged as local.md
+            target = os.path.realpath(target) if target else None
+            if not target or os.path.basename(target) != 'local.md':
+                return False
+            if tool == 'NotebookEdit':
+                return True
+            try:
+                with open(target, encoding='utf-8', errors='replace') as fh:
+                    current = fh.read()
+            except FileNotFoundError:
+                current = ''
+            before = set(GUARD_LINE.findall(current))
+            return bool(set(GUARD_LINE.findall(_edited_text(data, current))) - before)
+        if tool != 'Bash':
+            return False
+        command = (data.get('tool_input') or {}).get('command') or ''
+        targets, unread = bash_write_targets(command)
+        if any(_matches_name(t, 'local.md') for t in targets) or (unread and 'local.md' in command):
+            return True
+        if 'leader_guard' in command:
+            writes = [t for t in targets if t not in ('/dev/null', '/dev/stdout', '/dev/stderr')]
+            return bool(writes or unread or re.search(r"\b(python3?|perl|node|ruby|sh|bash|zsh|eval)\b", command))
+        return False
+    except Exception:  # fail closed
         return True
 
 
@@ -1648,6 +1750,11 @@ def main():
         return
     if native_session() and settings_write_denied(data):
         deny(SETTINGS_REASON)
+        return
+    # guard_off ignores local.md in a native session (D123); this rule still keeps a native session from planting an
+    # off line that a later prose run on this machine would honour
+    if native_session() and guard_line_denied(data):
+        deny(GUARD_LINE_REASON)
         return
     root = find_run_root(data)
     if not root or guard_off(root):

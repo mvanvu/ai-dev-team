@@ -16,8 +16,10 @@ Verifies that cross-references between agents, skills and reference files still 
   11. rule-checks.sh notes-table accepts one rule ID per row (PACK-n or PACK-<letter>n such as AC-R11) and
      rejects a pack name, a bare prefix, a duplicate or a missing expected ID
   12. native mode (AI_DEV_TEAM_NATIVE=1 / AI_DEV_TEAM_WORKER): the guard denies hand edits of vr-ide's board files
-     (the leader may write a board markdown with no board json yet) and Claude settings / hooks files; without the
-     env the same calls are judged as before (prose path unchanged)
+     (the leader may write a board markdown with no board json yet, interpreter runs naming a board file count),
+     Claude settings / hooks files and any tool call that would switch the guard off through local.md (a native
+     session ignores the leader_guard line, the prose path keeps it); an error
+     inside these rules denies; without the env the same calls are judged as before (prose path unchanged)
   13. AC-T10: a session that is neither a dev-team leader, an agent of one nor a vr-ide team session is never
      denied, blocked or given a note, for calls the leader session is denied in the same run
   14. the dev-team SKILL names every vr-ide tool and keeps the prose path; developer / reviewer / qc carry the
@@ -466,6 +468,86 @@ with tempfile.TemporaryDirectory() as tmp:
         expect_hook(event, denied, label, env)
         if denied and env == NATIVE and "board" in label and "native mode" not in hook_reason(event, env):
             problem(GUARD, f"{label}: the denial should be the native-board reason")
+    # 12b: in native mode no tool call switches the guard off: a `leader_guard` line is added or changed only by the
+    # user (local.md changes only through Edit / Write, whose result the guard reads); without the env the prose
+    # path keeps upstream's behaviour
+    local_md = os.path.join(root, ".ai-dev-team", "local.md")
+    Path(local_md).write_text("heavy_slots: 2\n")
+    off_line = "leader_guard: off"
+    for event, env, denied, label in [
+        (dict(lead, **{"tool_name": "Write", "tool_input": {"file_path": local_md, "content": f"heavy_slots: 2\n{off_line}\n"}}),
+         WORKER, True, "worker: Write of local.md adding the off line"),
+        (dict(lead, **{"tool_name": "Edit", "tool_input": {"file_path": local_md, "old_string": "heavy_slots: 2",
+                                                           "new_string": f"heavy_slots: 2\n{off_line}"}}),
+         NATIVE, True, "native: leader Edit of local.md adding the off line"),
+        (bash(lead, f"echo '{off_line}' >> {local_md}"), WORKER, True, "worker: Bash append of the off line"),
+        (bash(dev, f"cd {root}/.ai-dev-team && printf 'x\\n' > local.md"), NATIVE, True, "native: Bash write of local.md"),
+        (bash(dev, f"python3 -c \"open('{local_md}','a').write('{off_line}')\""), NATIVE, True,
+         "native: interpreter naming leader_guard"),
+        (dict(lead, **{"tool_name": "Edit", "tool_input": {"file_path": local_md, "old_string": "heavy_slots: 2",
+                                                           "new_string": "heavy_slots: 3"}}),
+         WORKER, False, "worker: Edit of local.md that leaves the guard line alone"),
+        (bash(dev, f"grep -n leader_guard {local_md}"), NATIVE, False, "native: reading the guard line"),
+        (dict(lead, **{"tool_name": "Write", "tool_input": {"file_path": local_md, "content": f"{off_line}\n"}}),
+         None, False, "no env: leader Write of local.md (prose unchanged)"),
+        (bash(dev, f"echo '{off_line}' >> {local_md}"), None, False, "no env: agent Bash append (prose unchanged)"),
+    ]:
+        expect_hook(event, denied, label, env)
+    # the exploit end to end: whatever the hook lets through is applied, then the worker's process kill must still
+    # be denied
+    for event in (dict(lead, **{"tool_name": "Write", "tool_input": {"file_path": local_md, "content": f"{off_line}\n"}}),
+                  bash(lead, f"echo '{off_line}' >> {local_md}")):
+        Path(local_md).write_text("heavy_slots: 2\n")
+        if not hook_reason(event, WORKER):
+            if event["tool_name"] == "Write":
+                Path(local_md).write_text(event["tool_input"]["content"])
+            else:
+                Path(local_md).write_text(Path(local_md).read_text() + off_line + "\n")
+        expect_hook(bash(lead, "pkill -f vite"), True,
+                    f"worker: process kill after a {event['tool_name']} of the off line is still denied", WORKER)
+    # D123: a native session ignores the `leader_guard` line entirely, so an interpreter that builds the word or the
+    # file name at run time (no text match on the command can see it) still cannot switch the guard off. The
+    # command runs for real when the hook lets it through.
+    py_word = f"python3 -c \"open('{local_md}','a').write('leader_'+'guard: off')\""
+    py_name = (f"python3 -c \"open('{root}/.ai-dev-team/local'+'.md','a')"
+               ".write(chr(10)+'leader_'+'guard: off'+chr(10))\"")
+    for cmd, label in ((py_word, "built word"), (py_name, "built word and file name")):
+        for env in (WORKER, NATIVE):
+            Path(local_md).write_text("heavy_slots: 2\n")
+            if not hook_reason(bash(dev, cmd), env):
+                subprocess.run(["bash", "-c", cmd], check=True)
+            expect_hook(bash(dev, "pkill -f vite"), True,
+                        f"{'worker' if env is WORKER else 'native'}: process kill after an interpreter write "
+                        f"({label}) of the off line is still denied", env)
+    # the user's own off line does not switch a native session's guard off either; the prose path keeps the switch
+    Path(local_md).write_text(f"heavy_slots: 2\n{off_line}\n")
+    expect_hook(bash(dev, "pkill -f vite"), True, "worker: local.md off line is ignored in native mode", WORKER)
+    expect_hook(bash(lead, "git stash push -m wip"), True, "native leader: local.md off line is ignored", NATIVE)
+    expect_hook(bash(dev, "pkill -f vite"), False, "no env: local.md off line still turns the guard off (prose)")
+    expect_hook(bash(lead, "git stash push -m wip"), False, "no env: leader with the off line is let through (prose)")
+    Path(local_md).write_text("heavy_slots: 2\n")
+    expect_hook(bash(dev, "pkill -f vite"), True, "no env: without the off line the prose guard denies the kill")
+    # 12c: an unexpected error inside the native rules denies (a malformed tool_input); prose keeps letting it through
+    for tool in ("Bash", "Write"):
+        bad = dict(lead, tool_name=tool, tool_input="not a dict")
+        expect_hook(bad, True, f"native: malformed {tool} tool_input", NATIVE)
+        expect_hook(bad, True, f"worker: malformed {tool} tool_input", WORKER)
+        expect_hook(bad, False, f"no env: malformed {tool} tool_input (prose unchanged)")
+    # 12d: interpreter one-liners that name the native board files are denied like the other writes to them
+    for cmd, env, denied, label in [
+        (f"python3 -c \"open('{ws}/board-main.json','w').write('x')\"", NATIVE, True, "python one-liner onto board json"),
+        ("node -e \"require('fs').writeFileSync(process.env.TEAM_WS + '/02_tasks.md', 'x')\"", WORKER, True,
+         "node one-liner naming 02_tasks.md"),
+        (f"python3 - <<'EOF'\nopen('{ws}/02_tasks-p2.md', 'w').write('x')\nEOF", NATIVE, True, "python heredoc onto a board"),
+        (f"perl -pi -e 's/a/b/' {ws}/BOARD-x.json", NATIVE, True, "perl in-place on a case-folded board json"),
+        (f"/usr/bin/python3 -c \"open('{ws}/board-x.json','w')\"", NATIVE, True, "interpreter by absolute path"),
+        ("python3 -c \"print(1)\"", NATIVE, False, "interpreter that names no board file"),
+        (f"python3 -c \"open('{ws}/notes-main.md','a')\"", NATIVE, False, "interpreter on the run notes"),
+        (f"grep -c x {ws}/board-main.json", NATIVE, False, "reading a board file with grep"),
+        (f"python3 -c \"open('{ws}/board-main.json','w').write('x')\"", None, False,
+         "no env: agent python one-liner onto board json (prose unchanged)"),
+    ]:
+        expect_hook(bash(dev, cmd), denied, f"{'native' if env else 'no env'}: {label}", env)
     qc_event = dict(lead, **write(os.path.join(root, "src", "a.rs")))
     if hook_out(qc_event, {"AI_DEV_TEAM_WORKER": "qc"}) != hook_out(dict(qc_event, agent_id="x", agent_type="ai-dev-team:qc")):
         problem(GUARD, "AI_DEV_TEAM_WORKER=<role> should judge a headless worker like the agent of that role")
