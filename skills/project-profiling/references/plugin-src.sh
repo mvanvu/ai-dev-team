@@ -19,11 +19,6 @@
 #                                                                skipped when ~/.local/state/ai-dev-team/plugin-update says
 #                                                                off or the plugin runs from a checkout. The running session
 #                                                                loads it only after /reload-plugins or a restart.
-#        $TEAM_BIN/plugin-src.sh permissions <repo root>         let the monitor work unattended: merge into
-#                                                                <repo root>/.claude/settings.local.json the plugin
-#                                                                source and ~/.local/state/ai-dev-team as additional
-#                                                                directories, read access to this config dir's
-#                                                                transcripts, and allow rules for the monitor scripts
 #        $TEAM_BIN/plugin-src.sh auto-update [on|off|status]     Claude Code's own auto-update for this plugin's marketplace
 #                                                                (the `autoUpdate` field the /plugin toggle writes in
 #                                                                known_marketplaces.json); prints on / off / n-a
@@ -128,7 +123,7 @@ version)
   line="plugin: installed $installed"
   upstream=""
   if [ "$src" != none ]; then
-    git -C "$src" fetch -q 2>/dev/null  # fetch only: the checkout itself is fast-forwarded by monitor-integrate.sh start
+    git -C "$src" fetch -q 2>/dev/null  # fetch only: the checkout itself is left as it is
     line="$line · source $(version_of "$src/.claude-plugin/plugin.json") at $src"
     if git -C "$src" rev-parse '@{u}' >/dev/null 2>&1; then
       upstream="$(git -C "$src" show '@{u}:.claude-plugin/plugin.json' 2>/dev/null | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' | head -1)"
@@ -165,28 +160,6 @@ update)
     "$cfg/plugins/installed_plugins.json" "ai-dev-team@$m" 2>/dev/null)"
   if [ -n "$new" ] && [ "$new" != "$old" ]; then echo "plugin update: downloaded $old → $new · /reload-plugins (or a restart) loads it"
   else echo "plugin update: $old is the newest"; fi
-  ;;
-permissions)
-  root="${2:?repo root}"
-  read -r src how <<<"$(resolve "$root" --no-clone)"
-  [ "$src" = none ] && src=""
-  python3 - "$root/.claude/settings.local.json" "$src" "$state" "$cfg" <<'PY'
-import json, os, sys
-path, src, state, cfg = sys.argv[1:]
-d = json.load(open(path)) if os.path.exists(path) else {}
-p = d.setdefault("permissions", {})
-dirs = p.setdefault("additionalDirectories", [])
-allow = p.setdefault("allow", [])
-added = []
-for x in [src, state]:
-    if x and x not in dirs: dirs.append(x); added.append(x)
-for r in [f"Read(/{cfg}/projects/**)", "Bash(*/monitor-integrate.sh *)", "Bash(*/plugin-src.sh *)",
-          "Bash(*/monitor-scan.py *)"]:
-    if r not in allow: allow.append(r); added.append(r)
-os.makedirs(os.path.dirname(path), exist_ok=True)
-json.dump(d, open(path, "w"), indent=2); open(path, "a").write("\n")
-print("permissions: " + (", ".join(added) if added else "already set") + f" ({path})")
-PY
   ;;
 auto-update)
   m="$(marketplace)"; [ -n "$m" ] || { echo n-a; exit 0; }
