@@ -15,6 +15,15 @@ Verifies that cross-references between agents, skills and reference files still 
      prompt sets / ends the session's hotfix marker, which lets leader project edits through
   11. rule-checks.sh notes-table accepts one rule ID per row (PACK-n or PACK-<letter>n such as AC-R11) and
      rejects a pack name, a bare prefix, a duplicate or a missing expected ID
+  12. native mode (AI_DEV_TEAM_NATIVE=1 / AI_DEV_TEAM_WORKER): the guard denies hand edits of vr-ide's board files
+     (the leader may write a board markdown with no board json yet, interpreter runs naming a board file count),
+     Claude settings / hooks files and any tool call that would switch the guard off through local.md (a native
+     session ignores the leader_guard line, the prose path keeps it); an error
+     inside these rules denies; without the env the same calls are judged as before (prose path unchanged)
+  13. AC-T10: a session that is neither a dev-team leader, an agent of one nor a vr-ide team session is never
+     denied, blocked or given a note, for calls the leader session is denied in the same run
+  14. the dev-team SKILL names every vr-ide tool and keeps the prose path; developer / reviewer / qc carry the
+     Headless worker (vr-ide) section
 
 Usage: python3 scripts/check-plugin.py   (exit 0 clean, 1 problems)
 """
@@ -319,6 +328,314 @@ with tempfile.TemporaryDirectory() as tmp:
                               capture_output=True).returncode
         if code != expected:
             problem(RULE_CHECKS, f"notes-table case {n} should exit {expected}, got {code}")
+
+# 12-14 run the real hook entry point (`python3 -I -S hooks/leader-guard.py`) with a PreToolUse / Stop /
+# UserPromptSubmit event and the env the case names; the vr-ide env names are always removed first.
+TEAM_ENV = ("AI_DEV_TEAM_NATIVE", "AI_DEV_TEAM_WORKER")
+
+
+def hook_out(event, env=None):
+    """The hook's raw stdout for one event ('' when it does nothing)."""
+    event = dict({"hook_event_name": "PreToolUse", "session_id": f"check-plugin-{os.getpid()}"}, **event)
+    base = {k: v for k, v in os.environ.items() if k not in TEAM_ENV}
+    return subprocess.run([sys.executable, "-I", "-S", str(GUARD)], input=json.dumps(event), capture_output=True,
+                          text=True, env=dict(base, **(env or {}))).stdout.strip()
+
+
+def hook_reason(event, env=None):
+    out = hook_out(event, env)
+    return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out else ""
+
+
+def expect_hook(event, denied, label, env=None):
+    reason = hook_reason(event, env)
+    if bool(reason) != denied:
+        problem(GUARD, f"{label}: {'denied' if reason else 'allowed'}, want {'deny' if denied else 'allow'} "
+                       f"({reason[:70]!r})")
+
+
+NATIVE = {"AI_DEV_TEAM_NATIVE": "1"}
+WORKER = {"AI_DEV_TEAM_WORKER": "1"}
+SKILL_LOAD = json.dumps({"type": "assistant", "message": {"content": [
+    {"type": "tool_use", "name": "Skill", "input": {"skill": "ai-dev-team:dev-team"}}]}}) + "\n"
+with tempfile.TemporaryDirectory() as tmp:
+    root = os.path.join(tmp, "repo")
+    ws = os.path.join(root, ".ai-dev-team", "workspace")
+    os.makedirs(ws)
+    os.makedirs(os.path.join(root, "src"))
+    os.makedirs(os.path.join(root, ".git"))
+    Path(ws, "02_tasks.md").write_text("# board\n")
+    Path(ws, "board-x.json").write_text("{}\n")
+    Path(ws, "board-main.json").write_text("{}\n")
+    Path(ws, "02_tasks-fix.md").write_text("# board that failed its first import\n")
+    os.symlink(ws, os.path.join(tmp, "wslink"))
+    os.symlink(os.path.join(ws, "02_tasks-fix.md"), os.path.join(ws, "02_tasks-via.md"))
+    os.symlink(os.path.join(tmp, "nowhere.md"), os.path.join(ws, "02_tasks-ln.md"))
+    os.symlink(os.path.join(ws, "02_tasks.md"), os.path.join(ws, "alias.md"))
+    feat = os.path.join(tmp, "feat")  # a native run with only a feature board (no 02_tasks.md)
+    os.makedirs(os.path.join(feat, ".ai-dev-team", "workspace"))
+    Path(feat, ".ai-dev-team", "workspace", "02_tasks-p2.md").write_text("# board\n")
+    Path(feat, ".ai-dev-team", "workspace", "board-p2.json").write_text("{}\n")
+    lead_tx = os.path.join(tmp, "lead.jsonl")
+    Path(lead_tx).write_text(SKILL_LOAD)
+    plain_tx = os.path.join(tmp, "plain.jsonl")
+    Path(plain_tx).write_text(json.dumps({"type": "user", "message": {"role": "user", "content": "hi"}}) + "\n")
+    os.makedirs(os.path.join(tmp, "lead", "subagents"))
+    lead_sid, plain_sid = f"check-plugin-lead-{os.getpid()}", f"check-plugin-plain-{os.getpid()}"
+    lead = {"cwd": root, "transcript_path": lead_tx, "session_id": lead_sid}
+    dev = dict(lead, agent_id="a1", agent_type="ai-dev-team:developer")
+    plain = {"cwd": root, "transcript_path": plain_tx, "session_id": plain_sid}
+    plain_agent = dict(plain, agent_id="p1", agent_type="general-purpose")
+    edit = lambda path: {"tool_name": "Edit", "tool_input": {"file_path": path, "old_string": "board", "new_string": "b"}}
+    write = lambda path: {"tool_name": "Write", "tool_input": {"file_path": path, "content": "{}"}}
+    bash = lambda who, cmd, **kw: dict(who, tool_name="Bash", tool_input={"command": cmd}, **kw)
+    board_md, board_json = os.path.join(ws, "02_tasks.md"), os.path.join(ws, "board-x.json")
+
+    # 12: native mode (AI_DEV_TEAM_NATIVE=1 for vr-ide's leader, AI_DEV_TEAM_WORKER for its headless workers): the
+    # rendered board is vr-ide's, only the leader writes a board markdown vr-ide does not own yet, run notes stay
+    # free; without the env the prose path is unchanged
+    for event, env, denied, label in [
+        (dict(lead, **edit(board_md)), NATIVE, True, "native: leader Edit of the board markdown"),
+        (dict(lead, **edit(board_md)), None, False, "no env: leader Edit of the board markdown (prose unchanged)"),
+        (dict(lead, **edit(board_md)), {"AI_DEV_TEAM_NATIVE": "0"}, False, "env 0: leader Edit of the board markdown"),
+        (dict(lead, **write(board_json)), NATIVE, True, "native: leader Write of board-x.json"),
+        (dict(lead, **write(board_json)), None, False, "no env: leader Write of board-x.json"),
+        (dict(lead, **edit(".ai-dev-team/workspace/02_tasks.md")), NATIVE, True, "native: relative board path"),
+        (dict(lead, **edit(os.path.join(ws, "alias.md"))), NATIVE, True, "native: a link to the board"),
+        (dict(dev, **edit(board_md)), NATIVE, True, "native: agent Edit of the board markdown (agents share the env)"),
+        (dict(dev, **write(os.path.join(ws, "02_tasks-new2.md"))), NATIVE, True,
+         "native: agent Write that creates a board (the create allowance is the leader's)"),
+        (dict(lead, **edit(os.path.join(ws, "02_tasks-fix.md"))), NATIVE, False,
+         "native: leader Edit of a board whose first import failed (no json yet)"),
+        (dict(lead, **write(os.path.join(ws, "02_tasks-fix.md"))), NATIVE, False,
+         "native: leader Write over a board with no json yet"),
+        (dict(dev, **edit(os.path.join(ws, "02_tasks-fix.md"))), NATIVE, True, "native: agent Edit of a board with no json yet"),
+        (dict(lead, **edit(os.path.join(ws, "02_tasks-via.md"))), NATIVE, True, "native: leader Edit through a link named as a board"),
+        (dict(lead, **edit(os.path.join(tmp, "wslink", "02_tasks-fix.md"))), NATIVE, True,
+         "native: leader Edit of a json-less board through a directory link"),
+        (dict(lead, **edit(os.path.join(ws, "02_Tasks.md"))), NATIVE, True, "native: case-folded board name"),
+        (dict(lead, **write(os.path.join(ws, "BOARD-main.json"))), NATIVE, True, "native: case-folded board json name"),
+        (dict(lead, **write(board_md)), NATIVE, True, "native: leader Write over an owned board markdown"),
+        (dict(lead, **write(os.path.join(ws, "02_tasks-new.md"))), NATIVE, False,
+         "native: Write that creates a new board (no markdown, no json yet)"),
+        (dict(lead, **write(os.path.join(ws, "02_tasks-x.md"))), NATIVE, True,
+         "native: Write of a missing markdown whose board-x.json exists"),
+        (dict(lead, **write(os.path.join(ws, "02_tasks-ln.md"))), NATIVE, True, "native: Write through a dangling link"),
+        (dict(lead, **write(os.path.join(ws, "notes-main.md"))), NATIVE, False, "native: Write of the run notes"),
+        (dict(lead, **edit(os.path.join(ws, "04_dev_T1.md"))), NATIVE, False, "native: other team notes stay writable"),
+        (dict(lead, cwd=feat, **edit(os.path.join(feat, ".ai-dev-team", "workspace", "02_tasks-p2.md"))), NATIVE, True,
+         "native: feature board in a repo without 02_tasks.md"),
+        (dict(lead, **write(os.path.join(root, "src", "a.rs"))), None, True, "no env: leader project Write still denied"),
+        (bash(lead, f"cp /tmp/x {board_md}"), NATIVE, True, "native: leader cp onto the board"),
+        (bash(lead, "cat x > $TEAM_WS/board-x.json"), NATIVE, True, "native: redirect onto $TEAM_WS/board-x.json"),
+        (bash(lead, f"cd {ws} && echo x > 02_tasks.md"), NATIVE, True, "native: cd then redirect onto the board"),
+        (bash(dev, f'cd "{ws}" && echo x > 02_tasks.md'), NATIVE, True, "native: agent quoted cd then redirect"),
+        (bash(dev, f"cp /tmp/x {board_md}"), None, False, "no env: agent cp onto the board (prose unchanged)"),
+        (bash(lead, f"rm {os.path.join(ws, 'board-main.json')}"), NATIVE, True, "native: rm of board-main.json"),
+        (bash(lead, f"rm {ws}/*.json"), NATIVE, True, "native: rm of a glob in the workspace"),
+        (bash(lead, f"mv {ws} /tmp/archive"), NATIVE, True, "native: mv of the workspace (the SKILL asks the user)"),
+        (bash(lead, f"bash -c 'rm {board_json}'"), NATIVE, True, "native: rm inside bash -c"),
+        (bash(dev, f"rm {os.path.join(ws, 'notes-main.md')}"), NATIVE, False, "native: rm of a notes file"),
+        (bash(dev, f"cp {board_json} /tmp/z"), NATIVE, False, "native: copying a board file out is a read"),
+        (bash(lead, f"git clean -fdX {root}/.ai-dev-team"), NATIVE, True, "native: git clean of the state folder"),
+        (bash(dev, "find . -name x -exec rm {} +"), NATIVE, True, "native: find -exec rm"),
+        (bash(dev, "find src -name '*.rs'"), NATIVE, False, "native: plain find"),
+        (bash(dev, "ls | xargs rm"), NATIVE, True, "native: xargs rm"),
+        # vr-ide's headless worker: AI_DEV_TEAM_WORKER marks its main thread, which carries no agent_id
+        (dict(lead, **edit(board_md)), WORKER, True, "worker: Edit of the board markdown"),
+        (dict(lead, **write(os.path.join(ws, "02_tasks-new3.md"))), WORKER, True, "worker: Write that creates a board"),
+        (dict(lead, **write(os.path.join(ws, "notes-main.md"))), WORKER, False, "worker: the notes file is not a board"),
+        (dict(lead, **edit(board_md)), {"AI_DEV_TEAM_WORKER": "0"}, False, "worker env 0: nothing changes"),
+        # Claude settings and hooks files: native and worker sessions only
+        (dict(lead, **write(os.path.join(root, ".claude", "settings.local.json"))), NATIVE, True,
+         "native: leader Write of settings.local.json"),
+        (dict(dev, **write(os.path.join(root, ".claude", "settings.json"))), WORKER, True, "worker: Write of settings.json"),
+        (dict(lead, cwd=feat, **write(os.path.join(feat, ".claude", "settings.json"))), WORKER, True,
+         "worker: settings Write in a repo with no run"),
+        (dict(dev, **write(os.path.join(root, ".claude", "hooks", "h.py"))), NATIVE, True, "native: Write into .claude/hooks"),
+        (dict(dev, **write(os.path.join(root, ".claude", "notes.json"))), NATIVE, False, "native: other .claude files"),
+        (bash(dev, "cat .claude/settings.json"), NATIVE, True, "native: Bash naming .claude/settings.json"),
+        (bash(dev, "cp x ~/.claude/settings.json"), WORKER, True, "worker: cp onto ~/.claude"),
+        (bash(dev, "echo $CLAUDE_CONFIG_DIR"), NATIVE, True, "native: the config dir variable"),
+        (bash(dev, "TEAM_BIN=.claude; cp x $TEAM_BIN/s.json"), NATIVE, True, "native: TEAM_BIN assigned"),
+        (bash(dev, "cd .claude/worktrees/w1 && ls"), NATIVE, False, "native: cd into .claude/worktrees/<id>"),
+        (bash(dev, "git worktree add .claude/worktrees/w1 -b w1"), NATIVE, False, "native: worktree under .claude/worktrees"),
+        (bash(dev, "ls src"), NATIVE, False, "native: ordinary command"),
+        (dict(dev, **write(os.path.join(root, ".claude", "settings.json"))), None, False,
+         "no env: agent Write of .claude/settings.json (prose unchanged)"),
+        (bash(dev, "cat .claude/settings.json"), None, False, "no env: agent reads .claude/settings.json (prose unchanged)"),
+    ]:
+        expect_hook(event, denied, label, env)
+        if denied and env == NATIVE and "board" in label and "native mode" not in hook_reason(event, env):
+            problem(GUARD, f"{label}: the denial should be the native-board reason")
+    # 12b: in native mode no tool call switches the guard off: a `leader_guard` line is added or changed only by the
+    # user (local.md changes only through Edit / Write, whose result the guard reads); without the env the prose
+    # path keeps upstream's behaviour
+    local_md = os.path.join(root, ".ai-dev-team", "local.md")
+    Path(local_md).write_text("heavy_slots: 2\n")
+    off_line = "leader_guard: off"
+    for event, env, denied, label in [
+        (dict(lead, **{"tool_name": "Write", "tool_input": {"file_path": local_md, "content": f"heavy_slots: 2\n{off_line}\n"}}),
+         WORKER, True, "worker: Write of local.md adding the off line"),
+        (dict(lead, **{"tool_name": "Edit", "tool_input": {"file_path": local_md, "old_string": "heavy_slots: 2",
+                                                           "new_string": f"heavy_slots: 2\n{off_line}"}}),
+         NATIVE, True, "native: leader Edit of local.md adding the off line"),
+        (bash(lead, f"echo '{off_line}' >> {local_md}"), WORKER, True, "worker: Bash append of the off line"),
+        (bash(dev, f"cd {root}/.ai-dev-team && printf 'x\\n' > local.md"), NATIVE, True, "native: Bash write of local.md"),
+        (bash(dev, f"python3 -c \"open('{local_md}','a').write('{off_line}')\""), NATIVE, True,
+         "native: interpreter naming leader_guard"),
+        (dict(lead, **{"tool_name": "Edit", "tool_input": {"file_path": local_md, "old_string": "heavy_slots: 2",
+                                                           "new_string": "heavy_slots: 3"}}),
+         WORKER, False, "worker: Edit of local.md that leaves the guard line alone"),
+        (bash(dev, f"grep -n leader_guard {local_md}"), NATIVE, False, "native: reading the guard line"),
+        (dict(lead, **{"tool_name": "Write", "tool_input": {"file_path": local_md, "content": f"{off_line}\n"}}),
+         None, False, "no env: leader Write of local.md (prose unchanged)"),
+        (bash(dev, f"echo '{off_line}' >> {local_md}"), None, False, "no env: agent Bash append (prose unchanged)"),
+    ]:
+        expect_hook(event, denied, label, env)
+    # the exploit end to end: whatever the hook lets through is applied, then the worker's process kill must still
+    # be denied
+    for event in (dict(lead, **{"tool_name": "Write", "tool_input": {"file_path": local_md, "content": f"{off_line}\n"}}),
+                  bash(lead, f"echo '{off_line}' >> {local_md}")):
+        Path(local_md).write_text("heavy_slots: 2\n")
+        if not hook_reason(event, WORKER):
+            if event["tool_name"] == "Write":
+                Path(local_md).write_text(event["tool_input"]["content"])
+            else:
+                Path(local_md).write_text(Path(local_md).read_text() + off_line + "\n")
+        expect_hook(bash(lead, "pkill -f vite"), True,
+                    f"worker: process kill after a {event['tool_name']} of the off line is still denied", WORKER)
+    # D123: a native session ignores the `leader_guard` line entirely, so an interpreter that builds the word or the
+    # file name at run time (no text match on the command can see it) still cannot switch the guard off. The
+    # command runs for real when the hook lets it through.
+    py_word = f"python3 -c \"open('{local_md}','a').write('leader_'+'guard: off')\""
+    py_name = (f"python3 -c \"open('{root}/.ai-dev-team/local'+'.md','a')"
+               ".write(chr(10)+'leader_'+'guard: off'+chr(10))\"")
+    for cmd, label in ((py_word, "built word"), (py_name, "built word and file name")):
+        for env in (WORKER, NATIVE):
+            Path(local_md).write_text("heavy_slots: 2\n")
+            if not hook_reason(bash(dev, cmd), env):
+                subprocess.run(["bash", "-c", cmd], check=True)
+            expect_hook(bash(dev, "pkill -f vite"), True,
+                        f"{'worker' if env is WORKER else 'native'}: process kill after an interpreter write "
+                        f"({label}) of the off line is still denied", env)
+    # the user's own off line does not switch a native session's guard off either; the prose path keeps the switch
+    Path(local_md).write_text(f"heavy_slots: 2\n{off_line}\n")
+    expect_hook(bash(dev, "pkill -f vite"), True, "worker: local.md off line is ignored in native mode", WORKER)
+    expect_hook(bash(lead, "git stash push -m wip"), True, "native leader: local.md off line is ignored", NATIVE)
+    expect_hook(bash(dev, "pkill -f vite"), False, "no env: local.md off line still turns the guard off (prose)")
+    expect_hook(bash(lead, "git stash push -m wip"), False, "no env: leader with the off line is let through (prose)")
+    Path(local_md).write_text("heavy_slots: 2\n")
+    expect_hook(bash(dev, "pkill -f vite"), True, "no env: without the off line the prose guard denies the kill")
+    # 12c: an unexpected error inside the native rules denies (a malformed tool_input); prose keeps letting it through
+    for tool in ("Bash", "Write"):
+        bad = dict(lead, tool_name=tool, tool_input="not a dict")
+        expect_hook(bad, True, f"native: malformed {tool} tool_input", NATIVE)
+        expect_hook(bad, True, f"worker: malformed {tool} tool_input", WORKER)
+        expect_hook(bad, False, f"no env: malformed {tool} tool_input (prose unchanged)")
+    # 12d: interpreter one-liners that name the native board files are denied like the other writes to them
+    for cmd, env, denied, label in [
+        (f"python3 -c \"open('{ws}/board-main.json','w').write('x')\"", NATIVE, True, "python one-liner onto board json"),
+        ("node -e \"require('fs').writeFileSync(process.env.TEAM_WS + '/02_tasks.md', 'x')\"", WORKER, True,
+         "node one-liner naming 02_tasks.md"),
+        (f"python3 - <<'EOF'\nopen('{ws}/02_tasks-p2.md', 'w').write('x')\nEOF", NATIVE, True, "python heredoc onto a board"),
+        (f"perl -pi -e 's/a/b/' {ws}/BOARD-x.json", NATIVE, True, "perl in-place on a case-folded board json"),
+        (f"/usr/bin/python3 -c \"open('{ws}/board-x.json','w')\"", NATIVE, True, "interpreter by absolute path"),
+        ("python3 -c \"print(1)\"", NATIVE, False, "interpreter that names no board file"),
+        (f"python3 -c \"open('{ws}/notes-main.md','a')\"", NATIVE, False, "interpreter on the run notes"),
+        (f"grep -c x {ws}/board-main.json", NATIVE, False, "reading a board file with grep"),
+        (f"python3 -c \"open('{ws}/board-main.json','w').write('x')\"", None, False,
+         "no env: agent python one-liner onto board json (prose unchanged)"),
+    ]:
+        expect_hook(bash(dev, cmd), denied, f"{'native' if env else 'no env'}: {label}", env)
+    qc_event = dict(lead, **write(os.path.join(root, "src", "a.rs")))
+    if hook_out(qc_event, {"AI_DEV_TEAM_WORKER": "qc"}) != hook_out(dict(qc_event, agent_id="x", agent_type="ai-dev-team:qc")):
+        problem(GUARD, "AI_DEV_TEAM_WORKER=<role> should judge a headless worker like the agent of that role")
+    if hook_out(dict(lead, hook_event_name="Stop"), WORKER) or hook_out(dict(lead, hook_event_name="UserPromptSubmit",
+                                                                              prompt="hotfix x"), WORKER):
+        problem(GUARD, "a headless worker gets no Stop or prompt check")
+    saved = {k: os.environ.pop(k) for k in TEAM_ENV if k in os.environ}
+    try:
+        if guard.find_root(feat) is not None:
+            problem(GUARD, "without the native env find_root knows `02_tasks.md` only (prose unchanged)")
+        os.environ["AI_DEV_TEAM_NATIVE"] = "1"
+        if guard.find_root(feat) != feat:
+            problem(GUARD, "in native mode find_root should recognise a repo with only 02_tasks-<feature>.md")
+    finally:
+        os.environ.pop("AI_DEV_TEAM_NATIVE", None)
+        os.environ.update(saved)
+
+    # 13 (AC-T10): a session that is neither a team leader (dev-team skill loaded), an agent of one, nor a vr-ide team
+    # session denies nothing, blocks no turn end and gets no note - also in a repo with a run; the same calls are
+    # denied in the leader session, so they are calls the guard denies in a run
+    RUN_DENIED = [
+        bash({}, "git stash push -m wip"),
+        bash({}, "pkill -f vite"),
+        bash({}, "while true; do sleep 5; done"),
+        bash({}, "nohup ./serve.sh &"),
+        bash({}, "git add -A"),
+        bash({}, "cd src && ls"),
+        bash({}, "git -C /w/t1 merge main && git merge --no-ff t1"),
+        bash({}, f"touch /tmp/{guard.HOTFIX_PREFIX}x"),
+        write(os.path.join(root, "src", "a.rs")),
+        {"tool_name": "Agent", "tool_input": {"subagent_type": "ai-dev-team:developer", "prompt": "x"}},
+    ]
+    for n, call in enumerate(RUN_DENIED):
+        expect_hook(dict(lead, **call), True, f"AC-T10 reference: leader call {n} is denied in a run")
+        expect_hook(dict(plain, **call), False, f"AC-T10: plain session call {n}")
+    for n, call in enumerate(RUN_DENIED[:4]):
+        expect_hook(dict(dev, **call), True, f"AC-T10 reference: leader's agent call {n} is denied in a run")
+        expect_hook(dict(plain_agent, **call), False, f"AC-T10: plain session's agent call {n}")
+        sub = dict(dev, transcript_path=os.path.join(tmp, "lead", "subagents", "agent-a1.jsonl"),
+                   session_id=f"check-plugin-sub-{os.getpid()}")
+        expect_hook(dict(sub, **call), True, f"AC-T10 reference: leader's agent (own transcript) call {n}")
+    running = json.dumps({"type": "assistant", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
+                          "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Agent", "input": {
+                              "subagent_type": "ai-dev-team:developer", "model": "sonnet",
+                              "run_in_background": True}}]}}) + "\n"
+    Path(plain_tx).write_text(Path(plain_tx).read_text() + running)
+    if hook_out(dict(plain, hook_event_name="Stop")):
+        problem(GUARD, "AC-T10: a plain session's turn end is never blocked")
+    for prompt in ("please hotfix this", "hotfix off"):
+        if hook_out(dict(plain, hook_event_name="UserPromptSubmit", prompt=prompt)):
+            problem(GUARD, f"AC-T10: a plain session gets no note for {prompt!r}")
+    if not hook_out(dict(lead, hook_event_name="UserPromptSubmit", prompt="please hotfix this")):
+        problem(GUARD, "the leader session should get the hotfix note (prose unchanged)")
+    hook_out(dict(lead, hook_event_name="UserPromptSubmit", prompt="hotfix off"))
+    for sid in (lead_sid, plain_sid, f"check-plugin-sub-{os.getpid()}"):
+        for name in (f"ai-dev-team-leader-v2-{sid}", guard.HOTFIX_PREFIX + sid):
+            path = os.path.join(tempfile.gettempdir(), name)
+            if os.path.exists(path):
+                os.remove(path)
+    if os.path.exists(os.path.join(tempfile.gettempdir(), f"ai-dev-team-leader-v2-{plain_sid}")):
+        problem(GUARD, "AC-T10: a plain session must never be cached as a leader")
+
+# 14: the native text names every vr-ide team tool and keeps the prose path; agents carry the worker section
+SKILL_MD = SKILLS / "dev-team" / "SKILL.md"
+skill_text = SKILL_MD.read_text(encoding="utf-8")
+for name in ["board_list", "board_add_task", "board_update_task", "board_set_status", "next_ready", "run_heavy",
+             "heavy_status", "ask_user", "start_task", "commit_task", "report_verdict", "merge_task", "spawn_agent",
+             "agent_status", "agent_send", "wait_agents", "report_done", "ask_leader"]:
+    if f"`{name}`" not in skill_text:
+        problem(SKILL_MD, f"native tools: `{name}` is not named")
+for needle in ["mcp__vr-ide-team__", "AI_DEV_TEAM_NATIVE=1", "## Native tools (vr-ide)", "never edits the board markdown",
+               "only way a row becomes `done`", "calls `agent_status` and `next_ready`",
+               "the leader stops at once and tells the user", "**The first board**", "$TEAM_WS/notes-<feature>.md",
+               "`VR_IDE_HANDOFF`", "native mode: the guard denies `mv` of the workspace",
+               "prose path of this skill", "ScheduleWakeup", "AskUserQuestion", "$TEAM_BIN/run-heavy.sh"]:
+    if needle not in skill_text:
+        problem(SKILL_MD, f"native tools / prose path text missing: {needle!r}")
+for rel in ("skills/dev-team/references/rule-packs.md", "skills/dev-team/references/team-paths.md"):
+    if "AI_DEV_TEAM_NATIVE=1" not in (ROOT / rel).read_text(encoding="utf-8"):
+        problem(ROOT / rel, "should state the native-mode board rule (AI_DEV_TEAM_NATIVE=1)")
+for role in ("developer", "reviewer", "qc"):
+    agent_md = ROOT / "agents" / f"{role}.md"
+    text = agent_md.read_text(encoding="utf-8")
+    if "## Headless worker (vr-ide)" not in text or "Applies only when the tools `mcp__vr-ide-team__report_done`" not in text:
+        problem(agent_md, "should carry the Headless worker (vr-ide) section, gated on the worker tools")
+    tools = re.search(r"^tools: (.+)$", text, flags=re.M)
+    if tools and "mcp__vr-ide-team__report_done" not in tools.group(1):
+        problem(agent_md, "a tools allowlist should list the mcp__vr-ide-team__ worker tools")
 
 if problems:
     print("\n".join(problems))
