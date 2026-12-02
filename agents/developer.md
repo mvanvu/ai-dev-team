@@ -2,7 +2,7 @@
 name: developer
 description: "Builds every implementation task of the team — backend, data, infrastructure, web frontend (any framework; Vue 3 / React PWAs on a headless core-component architecture), mobile apps (Flutter, Capacitor, native) — test-first, and writes the UI spec for screens before building them. Applies fixes from reviewer and qc feedback, including bug fixes (reproduce first). Use for 'implement T{id}', 'design the UI for …', 'fix …', 'add a screen/component/template', 'make it a PWA', 'build the mobile app'."
 # tools: all — needs full editing, shell (package managers, builds, emulators), Skill and messaging.
-# model: opus — production code and UI design decisions need strong reasoning and correctness. The leader spawns light-tier tasks on sonnet and uses fable only under the user's Fable policy for the run (dev-team → Model per role).
+# model: opus — production code and UI design decisions need strong reasoning and correctness. The leader spawns client screen tasks on a fake adapter, light-tier, content and env tasks on sonnet and uses fable only under the user's Fable policy for the run (dev-team → Model per role).
 model: opus
 ---
 

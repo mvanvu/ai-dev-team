@@ -41,17 +41,19 @@ const slot = async run => {
   try { return await run() } finally { active--; waiting.shift()?.() }
 }
 
+const verifierModel = f => (f.severity === 'major' && f.dimension !== 'security' ? 'sonnet' : 'opus')
+
 const results = await pipeline(
   args.dimensions,
   d => slot(() => agent(
     `Final ${d} review of the feature. Follow the ${SKILL[d]} skill.\n${ctx}\nReturn findings JSON only; empty array if none.`,
-    { agentType: REVIEWER, label: `review:${d}`, phase: 'Review', schema: FINDINGS }))
+    { agentType: REVIEWER, model: 'opus', label: `review:${d}`, phase: 'Review', schema: FINDINGS }))
     .then(r => (r ? r.findings.map(f => ({ ...f, dimension: d })) : null)),
   findings => findings === null ? null : parallel(findings.map(f => () =>
     SERIOUS.includes(f.severity)
       ? slot(() => agent(
           `Adversarially verify this finding. Try to refute it by reading the code, callers, guards and tests. confirmed = reachable failure; refuted = prevented; uncertain = cannot decide.\n${JSON.stringify(f)}\n${ctx}`,
-          { agentType: REVIEWER, label: `verify:${f.file}`, phase: 'Verify', schema: VERDICT, effort: 'high' }))
+          { agentType: REVIEWER, model: verifierModel(f), label: `verify:${f.file}`, phase: 'Verify', schema: VERDICT, effort: 'high' }))
           .then(v => ({ ...f, verdict: v ?? { status: 'uncertain', reason: 'verifier failed' } }))
       : Promise.resolve({ ...f, verdict: { status: 'unverified', reason: 'minor severity' } })))
 )

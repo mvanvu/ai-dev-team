@@ -40,6 +40,7 @@ When the request is a new product, template or app (not a change to one screen),
 ## 4. Showing, revising and approving
 - The leader gives the user the Artifact link (and `Artifact` `action: "open"` when the page should open now), then asks: approve, or say what to change — on the page with comments, or in the chat.
 - **Revisions**: the leader reads the page's comments with `ArtifactComments` and the user's messages, briefs the developer with the changes, and republishes the edited file. Tone and colour changes are token edits, not a new design. A change of direction is a revision of the same artifact unless the user asks for a separate one.
+- **Second rejection**: when the user rejects a design a second time, the next revision runs on `fable` under the run's Fable policy (`ai-dev-team:dev-team` → Model per role, case 5), briefed with both rejections in the user's words.
 - **Approval**: build tasks start only after the user approves. The board records `design <name> approved by user <time>: <url>`; the UI spec and every build task's notes carry that URL and the path of its source in `$TEAM_WS/design/<name>/`, so later changes and `REAL-12` compare against it.
 - **Unattended**: a design is settled while the user is present; the build of its screens waits for the approval.
 
