@@ -12,7 +12,7 @@ Expected behavior of the `ai-dev-team:dev-team` skill, used when changing or eva
 ## Normal flow — small change
 1. User: "Quick fix: the CSV export date is off by one." Profile exists.
 2. Leader writes a one-row board (Rules: `QUERY` not needed; `BASE` implied) and briefs a developer; the developer adds a failing test, fixes, reports `DONE` with `BASE-1/2/3/4/9` rows.
-3. One reviewer `APPROVED`; no qc, no Phase 5. Report in a few lines.
+3. One qc in Verify mode `QC_PASS` (diff read with the code-review checklist, related tests run); no reviewer, no Phase 5. Report in a few lines.
 
 ## Normal flow — new template pack
 1. User: "Add a 'corporate' template." Profile: Vue 3 + reka-ui, PWA, Capacitor.

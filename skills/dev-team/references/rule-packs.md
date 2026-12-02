@@ -21,25 +21,25 @@ Rules are followed when two things are true: the agent doing the work was handed
 - The leader accepts a task only when every rule ID is `pass` (or a justified `n-a`) from the developer and, for observable rules, confirmed by the reviewer or qc. Process rules nobody else can observe are **self-attested** (§2): the developer's evidence plus the leader's spot-check.
 
 ## 2. Rule packs
-Paths are relative to the plugin's `skills/` directory. "Verified by" names the agent that must return a rule check for the pack (`reviewer` or `qc`); other agents may still raise findings against it. **Self-attested** rules describe how the developer worked (tests seen failing, commands used, processes stopped); no other agent can observe them, so they need the developer's evidence and the leader's spot-check of it, and they are excluded from verifier coverage (§8).
+Paths are relative to the plugin's `skills/` directory. "Verified by" names the one agent that returns the rule check for each rule (`reviewer` or `qc`; a split names the rules each takes); the other agent does not re-check or re-file those rules — it raises one only for a blocker it sees by chance. On a task verified by one agent (qc in Verify mode), that agent returns every rule. **Self-attested** rules describe how the developer worked (tests seen failing, commands used, processes stopped); no other agent can observe them, so they need the developer's evidence and the leader's spot-check of it, and they are excluded from verifier coverage (§8).
 
 | Pack | Applies when the task… | Must read | Numbered checks | Verified by |
 |---|---|---|---|---|
 | `BASE` | always (implied, not written in the `Rules` column) | this file §3 | §3 | reviewer; `BASE-3`, `BASE-4`, `BASE-5`, `BASE-10`, `BASE-11`, `BASE-13`, `BASE-14`, `BASE-15`, `BASE-17`, `BASE-18`, `BASE-19`, `BASE-24`, `BASE-29`, `BASE-31`, `BASE-34`, `BASE-40`, `BASE-41`, `BASE-43`, `BASE-49`, `BASE-50`, `BASE-51`, `BASE-54` self-attested; qc too for `BASE-23`, `BASE-26` and `BASE-53` |
 | `COST` | always (implied, not written) — how tests, builds and other heavy commands are run | `dev-team/references/resource-budget.md` | §7 | self-attested; qc for its own runs |
-| `SWEEP` | builds or changes a web-rendered screen (web app, PWA, Capacitor WebView) — not Flutter or native, which qc covers with widget/golden tests | `dev-team/references/resource-budget.md` | `resource-budget.md` §8 | qc, reviewer (design QA) |
+| `SWEEP` | builds or changes a web-rendered screen (web app, PWA, Capacitor WebView) — not Flutter or native, which qc covers with widget/golden tests | `dev-team/references/resource-budget.md` | `resource-budget.md` §8 | qc |
 | `TOOL` | scaffolds a new project, app or package | `technical-design/SKILL.md` → Latest-stable toolchain | this file §4 | reviewer |
 | `ARCH` | adds or changes web frontend code in a project that uses the headless core-component architecture (profile or plan says so) | `pwa-headless-ui/SKILL.md`, `pwa-headless-ui/references/architecture.md` | `architecture.md` §9 | reviewer |
-| `COMPACT` | builds or changes a phone-sized screen (mobile web, PWA, Capacitor, Flutter, native) | `pwa-headless-ui/references/compact-layout.md` | §7 | qc, reviewer |
-| `LIST` | builds or changes a paginated resource list or a record picker | `pwa-headless-ui/references/list-page.md` | §9 | reviewer, qc |
-| `LIFE` | creates or changes a CRUD entity (active flag, trash, restore, purge, bulk actions) — backend and UI tasks alike | `technical-design/references/record-lifecycle.md` | §10 | reviewer, qc |
-| `QUERY` | reads or writes the database for a list, a detail with children, an export, a bulk action, a background job or a GraphQL resolver — or a client screen that loads data per row | `code-review-checklist/references/query-performance.md` | §4 | reviewer, qc |
-| `PTR` | builds or changes a phone screen that shows server data in a vertically scrolling list or feed (mobile web, PWA, Capacitor, Flutter, native) | `pwa-headless-ui/references/pull-to-refresh.md` | §8 | qc, reviewer |
+| `COMPACT` | builds or changes a phone-sized screen (mobile web, PWA, Capacitor, Flutter, native) | `pwa-headless-ui/references/compact-layout.md` | §7 | qc; `COMPACT-13` reviewer |
+| `LIST` | builds or changes a paginated resource list or a record picker | `pwa-headless-ui/references/list-page.md` | §9 | reviewer |
+| `LIFE` | creates or changes a CRUD entity (active flag, trash, restore, purge, bulk actions) — backend and UI tasks alike | `technical-design/references/record-lifecycle.md` | §10 | reviewer |
+| `QUERY` | reads or writes the database for a list, a detail with children, an export, a bulk action, a background job or a GraphQL resolver — or a client screen that loads data per row | `code-review-checklist/references/query-performance.md` | §4 | reviewer |
+| `PTR` | builds or changes a phone screen that shows server data in a vertically scrolling list or feed (mobile web, PWA, Capacitor, Flutter, native) | `pwa-headless-ui/references/pull-to-refresh.md` | §8 | qc |
 | `DESIGN` | is a UI design task (developer in UI design mode: UI spec, the design Artifact, layout options) | `ui-ux-design/references/design-gate.md` | §6 | leader (the user approves the design on the Artifact) |
-| `REAL` | builds or changes any user-facing screen, template pack or marketing page, or draws a design | `ui-ux-design/references/authentic-design.md` | §5 | reviewer (design QA), qc for `REAL-10`, `REAL-11` and `REAL-13` on the build |
-| `EASE` | builds, changes or designs any user-facing screen (always together with `REAL`) | `ui-ux-design/references/ease-of-use.md` | §3 | reviewer (design QA), qc for `EASE-5` on the build |
+| `REAL` | builds or changes any user-facing screen, template pack or marketing page, or draws a design | `ui-ux-design/references/authentic-design.md` | §5 | reviewer (design QA); `REAL-10`, `REAL-11`, `REAL-13` qc |
+| `EASE` | builds, changes or designs any user-facing screen (always together with `REAL`) | `ui-ux-design/references/ease-of-use.md` | §3 | reviewer (design QA); `EASE-5` qc |
 | `CONN` | touches a mobile app or installed PWA that uses online data | `pwa-headless-ui/references/connectivity.md` | §10 | qc |
-| `FEEL` | touches navigation, page transitions, gestures, sheets/overlays or long lists | `pwa-headless-ui/references/native-feel.md` | §11 | reviewer, qc |
+| `FEEL` | touches navigation, page transitions, gestures, sheets/overlays or long lists | `pwa-headless-ui/references/native-feel.md` | §11 | qc |
 | `PWA` | touches the manifest, service worker, caching, offline fallback or update flow | `pwa-headless-ui/references/pwa.md` | Checks section | qc |
 | `CAP` | touches Capacitor config, plugins or the native shell (always together with `CAPFEEL`) | `pwa-headless-ui/references/capacitor.md` | Checks section | qc |
 | `CAPFEEL` | same as `CAP` | `pwa-headless-ui/references/capacitor-native-feel.md` | §10 | qc |

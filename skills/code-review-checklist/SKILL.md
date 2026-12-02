@@ -18,7 +18,7 @@ The brief lists the task's rule packs. For `BASE` (except its self-attested rule
 ## Checklist (in priority order)
 1. **Correctness** — does the code do what the spec/acceptance criteria say? Trace one realistic input end to end.
 2. **Edge cases** — empty, null, boundaries, duplicates, concurrency, partial failure, time zones.
-3. **Contract conformance** — request/response shapes, types, nullability and error codes match the design exactly.
+3. **Contract conformance** — request/response shapes, types, nullability and error codes match the design exactly. When the task has a qc, the contract comparison is qc's (it compares both sides against real answers and fixtures); the reviewer reports a contract defect only when it reads one in the diff while checking something else, and checks contracts fully only on a task verified without qc.
 4. **Error handling** — errors are not swallowed; user-facing errors are meaningful; resources are released.
 5. **Tests** — critical logic has tests; tests assert behavior, not implementation; failure paths covered; a test on a shared or demo database asserts on the field it means (name and value), never on a bare auto-increment id or substring in page output that another row can share.
 6. **Maintainability** — follows repo conventions; no dead code, no needless abstraction or duplication of existing utilities.

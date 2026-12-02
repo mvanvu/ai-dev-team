@@ -18,8 +18,9 @@ Each check runs once, by the agent that owns it. Later agents read the earlier e
 | Agent | Tests | UI |
 |---|---|---|
 | developer | related tests of the changed files + mapped guards (`BASE-10`) — the test files that cover the changed source files, never whole test directories; when a changed file is imported almost everywhere (an API client, a language file, a shared model), the guard map's tests for it instead of every importer — type-check, build once | web screens: the sweep (§3) of the final build over the screens and **states the task changed** (every renderer of a changed shared component included), every contact sheet looked at and fixed before `DONE`; no audit of screens the task does not change; Flutter/native: widget/golden tests at the size tiers |
-| reviewer | none (one test via the wrapper to prove a finding; the dependency audit when a manifest changed) | design QA on the contact sheets of the build; captures only a state no sheet shows |
-| qc (per task) | the integration/e2e tests it adds | acceptance criteria in the DOM or widget tree; judges the developer's sheets; one sweep of the final build over **every state** of the changed screens (the developer covered only the changed ones); again only when the build id changed |
+| reviewer | none (one test via the wrapper to prove a finding; the dependency audit when a manifest changed) | design QA: the build against the approved design, finish and ease of use, from the sheets; captures only a state no sheet shows; never re-files qc's measured checks |
+| qc (per task) | the integration/e2e tests it adds | acceptance criteria in the DOM or widget tree; judges the developer's sheets for the measured checks (overflow, clipping, touch, empty space, scrollbars); one sweep of the final build over **every state** of the changed screens (the developer covered only the changed ones); again only when the build id changed |
+| qc (Verify T{id}, single verifier) | related tests and the checks its criteria need | the reviewer's and qc's UI parts together, light sweep |
 | qc (sign-off) | full suite once | cross-task flows, plus one sweep over every screen the feature touched (§5) |
 
 ## 2. Heavy commands and browsers
