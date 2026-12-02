@@ -59,7 +59,7 @@ Projects used with an older version get their `.claude/team/`, `_workspace/` or 
 ### Talking to the leader
 - Every progress message opens with one board line (`done · running · waiting with reasons`), and a short update comes about every 5 minutes while agents run; nothing waits without a written reason.
 - Questions block only when nothing else can run. Otherwise the leader asks in plain text and keeps working. A tool call cut off by your new message is treated as an interruption, not a refusal.
-- Say you are leaving and the leader asks everything up front, settles the UI design (Artifact approval) first, then decides with the recommended options and logs them in `decisions.md`; commits, pushes and changes to other repositories wait for you.
+- Type `/hangs-up` to leave the machine running: the leader asks everything it still needs in one round, settles the UI design (Artifact approval), then says you can leave. From then on no question, dialog or permission prompt waits for you — choices take the recommended option and are logged in `decisions.md`, project-scope permissions are granted, and outward steps (push, pull requests, deploys, writes outside the project) are held. Anything you type meanwhile is handled without ending the mode; only `/iam-back` ends it and brings the summary of what was decided and held.
 - A new decision that makes running or queued tasks obsolete cancels or trims them. Small requests in the same area arriving together become one task. A queued task that blocks what you are trying gets offered to move up.
 - After about 5 finished tasks without commits, the leader asks once whether to commit locally, one commit per task (never a push without you).
 

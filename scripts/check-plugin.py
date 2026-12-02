@@ -12,7 +12,9 @@ Verifies that cross-references between agents, skills and reference files still 
      its denial quotes the matched fragment and names the one rule behind it
   8. the leader guard denies a new board or decision note line whose time is ahead of the clock, and allows `date`
   9. the leader guard counts only a real dev-team skill load (not the skill listing or a quote), and a user hotfix
-     prompt sets / ends the session's hotfix marker, which lets leader project edits through
+     prompt sets / ends the session's hotfix marker, which lets leader project edits through; hang-up mode starts
+     only with /hangs-up, turns on with a ✅ message, survives typed messages, blocks questions, answers permission
+     prompts (project scope allowed, outward held) and ends only with /iam-back
   11. rule-checks.sh notes-table accepts one rule ID per row (PACK-n or PACK-<letter>n such as AC-R11) and
      rejects a pack name, a bare prefix, a duplicate or a missing expected ID
   12. native mode (AI_DEV_TEAM_NATIVE=1 / AI_DEV_TEAM_WORKER): the guard denies hand edits of vr-ide's board files
@@ -297,6 +299,61 @@ if os.path.exists(marker):
     os.remove(marker)
 if not guard.marker_touched({"tool_input": {"command": f"touch /tmp/{guard.HOTFIX_PREFIX}x"}}):
     problem(GUARD, "a tool call that writes the hotfix marker should be denied")
+
+# 9b: hang-up mode — /hangs-up starts the hand-off, a ✅ message turns it on, only /iam-back ends it
+import contextlib, io
+hang = {"session_id": f"check-plugin-hang-{os.getpid()}", "cwd": str(ROOT)}
+def hang_stop(text, **extra):
+    with tempfile.TemporaryDirectory() as tmp:
+        tr = Path(tmp) / "t.jsonl"
+        tr.write_text(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}) + "\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            guard.hangup_stop(dict(hang, transcript_path=str(tr), **extra))
+        return out.getvalue()
+def hang_perm(tool, tool_input):
+    return (guard.hangup_permission(dict(hang, tool_name=tool, tool_input=tool_input)) or (None,))[0]
+try:
+    if guard.hangup_prompt(dict(hang, prompt="I'm going away for the night")) or guard.hangup_state(hang):
+        problem(GUARD, "hang-up: plain words must not start hang-up mode")
+    guard.hangup_prompt(dict(hang, prompt="/hangs-up"))
+    if guard.hangup_state(hang) != "handoff":
+        problem(GUARD, "hang-up: /hangs-up should start the hand-off")
+    if hang_stop("⏳ Not ready yet: which branch?") or guard.hangup_state(hang) != "handoff":
+        problem(GUARD, "hang-up: questions are allowed during the hand-off and a ⏳ message keeps it")
+    hang_stop("✅ You can leave now. Only /iam-back ends it.")
+    if guard.hangup_state(hang) != "active":
+        problem(GUARD, "hang-up: a message opening with ✅ should turn the mode on")
+    if guard.hangup_prompt(dict(hang, prompt="I'm back, what happened?")) != guard.HANGUP_NOTE_STILL or guard.hangup_state(hang) != "active":
+        problem(GUARD, "hang-up: a typed message must keep the mode on")
+    if '"block"' not in hang_stop("Which option do you prefer?"):
+        problem(GUARD, "hang-up: a turn ending with a question should be sent back")
+    if hang_stop("Which option?", stop_hook_active=True):
+        problem(GUARD, "hang-up: a second stop in a row must pass (no loop)")
+    if hang_stop("🏁 Run complete. Anything else?"):
+        problem(GUARD, "hang-up: the final 🏁 report may end the turn")
+    for tool, inp, want in [
+        ("AskUserQuestion", {}, "deny"),
+        ("Bash", {"command": "npm test -- --run src/x.test.ts"}, "allow"),
+        ("Bash", {"command": "git push origin HEAD"}, "deny"),
+        ("Bash", {"command": "sudo apt install jq"}, "deny"),
+        ("Bash", {"command": "echo x > /etc/hosts"}, "deny"),
+        ("Edit", {"file_path": str(ROOT / "README.md")}, "allow"),
+        ("Write", {"file_path": "/etc/x.conf"}, "deny"),
+        ("mcp__claude_ai_Linear__list_issues", {}, "allow"),
+        ("mcp__claude_ai_Linear__save_comment", {}, "deny"),
+    ]:
+        if hang_perm(tool, inp) != want:
+            problem(GUARD, f"hang-up permission for {tool} {inp}: expected {want}, got {hang_perm(tool, inp)}")
+    if not guard.hangup_marker_touched({"tool_input": {"command": f"rm ~/.local/state/ai-dev-team/hang-up/{guard.HANGUP_PREFIX}x"}}):
+        problem(GUARD, "hang-up: a tool call that touches the hang-up marker should be denied")
+    if guard.hangup_prompt(dict(hang, prompt="/ai-dev-team:iam-back")) != guard.HANGUP_NOTE_OFF or guard.hangup_state(hang):
+        problem(GUARD, "hang-up: /iam-back should end the mode")
+    if hang_perm("Bash", {"command": "git push"}) is not None:
+        problem(GUARD, "hang-up: no permission decision once the mode is off")
+finally:
+    with contextlib.suppress(OSError):
+        os.remove(guard.hangup_marker(hang))
 
 # 11: rule-checks.sh notes-table — one row per rule ID (PACK-n or PACK-<letter>n), never a pack; expected IDs checked
 RULE_CHECKS = SKILLS / "project-profiling" / "references" / "rule-checks.sh"

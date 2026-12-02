@@ -11,7 +11,7 @@ When the user agrees, a short research step turns the request into concrete, sou
 
 ## 1. When it is offered
 - Only for a new feature, a new product, a greenfield project, or a request whose plan will likely have 4 or more tasks. Never on the bug route, light tier (small change, layout complaint) or review-only route.
-- The leader asks once, in the first AskUserQuestion it makes anyway (with `Presence` and the Fable policy), header `Research`: `Research first (≈5–8 min, runs while I profile)` / `No, plan as usual`. No → Phase 2 runs as before. A user who says "research it" or "look at how others do it" has answered yes.
+- The leader asks once, in the first AskUserQuestion it makes anyway (with the Fable policy), header `Research`: `Research first (≈5–8 min, runs while I profile)` / `No, plan as usual`. No → Phase 2 runs as before. A user who says "research it" or "look at how others do it" has answered yes.
 - An ambiguous word that would send the research to two different targets ("the app" = web or mobile) is asked before research starts; any other ambiguity is researched both ways and shown as two options.
 
 ## 2. Running it

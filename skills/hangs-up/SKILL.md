@@ -1,0 +1,24 @@
+---
+name: hangs-up
+description: "Hang-up mode: the user leaves the machine running. Asks every open requirement in one round, then announces that the user can leave; from then on no question, dialog or permission prompt reaches the user until /iam-back. Typed by the user only."
+disable-model-invocation: true
+---
+
+# /hangs-up — leave the machine running
+
+The user typed `/hangs-up`. The leader guard (`hooks/leader-guard.py`) recorded it for this session as **hand-off**; only the user's own `/hangs-up` and `/iam-back` prompts set or clear that state, and no tool call may touch it.
+
+## 1. Hand-off: ask everything once
+In this turn, before anything else:
+1. Collect every open point the rest of the work needs from the user — open scope and acceptance points, product decisions (data deletion, lifecycle, public-API changes, writes to another repository, access trade-offs), visible UI assumptions, designs still waiting for approval (`ai-dev-team:ui-ux-design` → `references/design-gate.md` §4), the Fable policy, the full suite, commit / push when done, logins or keys the user must provide, tools to install (`ai-dev-team:dev-team` → Unattended runs, step 1).
+2. Ask them **in one round**, one after another, with AskUserQuestion (up to 4 questions per call, the Recommended option first). Do not split them over several turns of work, and do not start long work before they are answered.
+3. Check every step the user had to do themselves with a command (`gh auth status`, `command -v <tool>`, `env-drift`).
+4. Outward or out-of-project steps the rest of the run needs (a push, a pull request, a deploy, a write to another repository or system) are approved now or listed as held for the user's return — once hang-up mode is on, the guard refuses any of them that would show a permission prompt.
+
+When nothing is left, send the ready message. It **must open with `✅`** — that first character is what switches hang-up mode on — followed by "you can leave now" in the user's language, what runs unattended, the estimated finish time, what waits for the user's return, and the reminder that only `/iam-back` ends the mode. While anything still blocks, the message opens with `⏳` and lists what is missing; it never opens with `✅` early. In a dev-team run, write `presence: away (/hangs-up, <time>)` and `hand-off: ready (<time>)` in the board notes.
+
+## 2. While hung up
+- **No questions at all**: AskUserQuestion and plan-mode dialogs are denied by the guard; a turn that ends with a question or a wait for the user is sent back. Take the Recommended option, log it in `decisions.md` (`confirm-on-return` when it narrows access or is hard to undo) and continue.
+- **Permissions**: permission prompts are answered by the guard — granted for work inside the project (Bash commands, edits under the project or the temp folder, read-only MCP calls), refused with a hold note for outward or out-of-project steps (push, pull requests, releases, deploys, `sudo`, writes outside the project, MCP writes). A refused step goes once into `held for user:` on the board; never retry it another way (`BASE-34`).
+- **Never interrupted**: whatever the user types while hung up is a request relayed to an away session — act on it with the Recommended reading, never answer with a question; the mode stays on. Only `/iam-back` ends it.
+- **Keep working**: never end a turn idle while work remains — start the next ready task, or keep a checkpoint armed while agents run (`ai-dev-team:dev-team` → Unattended runs, step 6). The final report, when everything is done, opens with `🏁`.

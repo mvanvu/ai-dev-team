@@ -19,6 +19,12 @@ Hotfix (UserPromptSubmit): a user prompt naming a hotfix writes a per-session ma
 project files directly and the Stop watchdog check is skipped. Only the user's prompt sets it (no tool call may touch the
 marker); `hotfix off` / `hotfix done` / `end hotfix`, a typed `/ai-dev-team:dev-team`, or 6 hours without a hotfix prompt end it.
 
+Hang-up mode (UserPromptSubmit, Stop, PermissionRequest, PreToolUse): the user's typed `/hangs-up` starts a hand-off for
+the session, the leader's message opening with `✅` turns the mode on, and only a typed `/iam-back` ends it. While on, it
+applies to the session whether or not a run is open: AskUserQuestion and plan-mode dialogs are denied, a turn that ends
+with a question or idle is sent back once, and permission prompts are answered — project scope allowed, outward steps
+refused with a hold note. No tool call may touch the state file.
+
 Native mode (`AI_DEV_TEAM_NATIVE=1`, which vr-ide sets for its team leader session only, or `AI_DEV_TEAM_WORKER` in a
 vr-ide headless worker): an Edit / Write, or a Bash write or removal of a known form, of a rendered board file
 (`.ai-dev-team/workspace/02_tasks*.md`, `board-*.json`) is denied, before the run-root return and whatever
@@ -1603,6 +1609,183 @@ def running_agents(transcript, metas=None):
     return names
 
 
+HANGUP_DIR = os.path.join(os.path.expanduser('~'), '.local', 'state', 'ai-dev-team', 'hang-up')
+HANGUP_PREFIX = 'ai-dev-team-hang-up-'
+HANGUP_ON = re.compile(r'^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?hangs-up\b')
+HANGUP_OFF = re.compile(r'^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?iam-back\b')
+HANGUP_NOTE_HANDOFF = (
+    "ai-dev-team: the user typed /hangs-up. Follow the `ai-dev-team:hangs-up` skill now: ask every open requirement "
+    "in one round (AskUserQuestion is still allowed during this hand-off), settle approvals and designs, then send the "
+    "ready message, which opens with `✅`. That message switches hang-up mode on: from then on no question, dialog or "
+    "permission prompt reaches the user until they type /iam-back.")
+HANGUP_NOTE_STILL = (
+    "ai-dev-team: hang-up mode is ON and stays on — this message does not end it; only /iam-back does. Treat the "
+    "message as a request relayed while the user is away: act on it with the Recommended reading, log the choice in "
+    "decisions.md, and never answer with a question or a wait for the user.")
+HANGUP_NOTE_OFF = (
+    "ai-dev-team: the user typed /iam-back — hang-up mode is OFF. Follow the `ai-dev-team:iam-back` skill: the "
+    "return message (board line, decisions taken while away, held items) before anything else.")
+HANGUP_ASK_REASON = (
+    "ai-dev-team hang-up: the user is away and no question may reach them until /iam-back. Take the Recommended "
+    "option yourself, log it in decisions.md (`confirm-on-return` when it narrows access or is hard to undo) and go on; "
+    "an outward or irreversible step is added to `held for user:` on the board instead.")
+HANGUP_STOP_QUESTION = (
+    "ai-dev-team hang-up: this turn ends with a question or a wait for the user, who is away until /iam-back. Do not "
+    "ask: take the Recommended option, log it in decisions.md, and continue the work in this turn.")
+HANGUP_STOP_IDLE = (
+    "ai-dev-team hang-up: the turn ends with nothing running and no checkpoint armed. Start the next ready task, or arm "
+    "a checkpoint (ScheduleWakeup) while agents work; end idle only with the final report, which opens with `🏁`.")
+HANGUP_HOLD = (
+    "ai-dev-team hang-up: an outward or out-of-project step is never approved for the user while they are away. "
+    "Add it once to `held for user:` on the board and continue with other work.")
+OUTWARD_BASH = re.compile(
+    r'\bgit\s+(?:-C\s+\S+\s+)?push\b|\bgh\s+(?:pr\s+(?:create|merge|close|comment|edit|review)|release|repo\s+(?:create|delete)'
+    r'|issue\s+(?:create|close|comment|edit)|api\b[^|;&]*-X\s*(?:POST|PUT|PATCH|DELETE))|\bsudo\b|\b(?:npm|pnpm|yarn)\s+publish\b'
+    r'|\bcargo\s+publish\b|\bkubectl\s+(?:apply|delete|edit|patch|scale|rollout)\b|\bhelm\s+(?:install|upgrade|uninstall)\b'
+    r'|\bterraform\s+(?:apply|destroy)\b|\bdocker\s+push\b|\brm\s+-[a-zA-Z]*[rR][a-zA-Z]*\s+(?:-\S+\s+)*(?:/|~|\$HOME)\s*(?:$|[;&|])')
+MCP_READ = re.compile(r'__(?:get|list|search|read|query|find|fetch|whoami|view|describe|extract|browser_snapshot|browser_take_screenshot)', re.I)
+
+
+def hangup_marker(data):
+    session = _session(data)
+    return os.path.join(HANGUP_DIR, HANGUP_PREFIX + session) if session else None
+
+
+def hangup_state(data):
+    """'handoff' between /hangs-up and the ready message, 'active' after it, else None. No expiry: only /iam-back ends it."""
+    marker = hangup_marker(data)
+    try:
+        with open(marker, encoding='utf-8') as fh:
+            state = json.load(fh).get('state')
+        return state if state in ('handoff', 'active') else None
+    except (OSError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def _write_hangup(data, state):
+    marker = hangup_marker(data)
+    os.makedirs(HANGUP_DIR, exist_ok=True)
+    with open(marker, 'w', encoding='utf-8') as fh:
+        json.dump({'state': state, 'since': int(time.time()), 'cwd': data.get('cwd') or ''}, fh)
+
+
+def hangup_prompt(data):
+    """UserPromptSubmit: a typed /hangs-up starts the hand-off, a typed /iam-back ends hang-up mode; any other prompt
+    leaves an active hang-up on. Returns the note to add, or None."""
+    if not hangup_marker(data):
+        return None
+    prompt = str(data.get('prompt') or '')
+    if HANGUP_OFF.search(prompt):
+        try:
+            os.remove(hangup_marker(data))
+        except OSError:
+            pass
+        return HANGUP_NOTE_OFF
+    if HANGUP_ON.search(prompt):
+        if hangup_state(data) != 'active':
+            _write_hangup(data, 'handoff')
+            return HANGUP_NOTE_HANDOFF
+        return HANGUP_NOTE_STILL
+    if hangup_state(data) == 'active':
+        return HANGUP_NOTE_STILL
+    return None
+
+
+def last_assistant_text(transcript):
+    """The text of the last assistant message of the main session in the transcript, or ''."""
+    text = ''
+    try:
+        with open(transcript, encoding='utf-8', errors='ignore') as fh:
+            for line in fh:
+                if '"assistant"' not in line or '"text"' not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if entry.get('type') != 'assistant' or entry.get('isSidechain'):
+                    continue
+                parts = [b.get('text') or '' for b in (entry.get('message') or {}).get('content') or []
+                         if isinstance(b, dict) and b.get('type') == 'text']
+                if any(p.strip() for p in parts):
+                    text = '\n'.join(parts)
+    except OSError:
+        return ''
+    return text
+
+
+ASKS_USER = re.compile(r'\?\s*(?:\*+|`+|\)+)?\s*$|^\s*(?:\*\*)?(?:needs your decision|cần (?:anh|bạn|chị|em) (?:quyết|chọn|xác nhận|trả lời))',
+                       re.I | re.M)
+
+
+def hangup_stop(data):
+    """Stop hook in hang-up mode. Hand-off: a final message opening with ✅ switches the mode on. Active: a turn that ends
+    with a question, or idle with nothing running and no checkpoint, is sent back once."""
+    state = hangup_state(data)
+    transcript = data.get('transcript_path') or ''
+    if not state or not transcript.endswith('.jsonl'):
+        return False
+    text = str(data.get('last_assistant_message') or '') or last_assistant_text(transcript)
+    if state == 'handoff':
+        if text.lstrip().startswith('✅'):
+            _write_hangup(data, 'active')
+        return False
+    if data.get('stop_hook_active'):
+        return False
+    tail = text.strip()[-600:]
+    if tail and ASKS_USER.search(tail) and not text.lstrip().startswith('🏁'):
+        print(json.dumps({'decision': 'block', 'reason': HANGUP_STOP_QUESTION}))
+        return True
+    if text.lstrip().startswith('🏁'):
+        return False
+    if not running_agents(transcript) and not checkpoint_armed(transcript):
+        print(json.dumps({'decision': 'block', 'reason': HANGUP_STOP_IDLE}))
+        return True
+    return False
+
+
+def _project_root(data):
+    cwd = os.path.abspath(data.get('cwd') or os.getcwd())
+    return git_toplevel(os.path.join(cwd, '.')) or cwd
+
+
+def hangup_permission(data):
+    """PermissionRequest in active hang-up mode: allow what stays inside the project (any Bash command but outward or
+    destructive ones, edits under the project or the temp folder, read-only MCP calls); deny the rest with a hold
+    note so no prompt waits for the away user."""
+    if hangup_state(data) != 'active':
+        return None
+    tool = str(data.get('tool_name') or '')
+    tool_input = data.get('tool_input') if isinstance(data.get('tool_input'), dict) else {}
+    root = _project_root(data)
+    if tool in ('AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'):
+        return ('deny', HANGUP_ASK_REASON)
+    if tool == 'Bash':
+        command = str(tool_input.get('command') or '')
+        if OUTWARD_BASH.search(command):
+            return ('deny', HANGUP_HOLD)
+        targets, _ = bash_write_targets(command)
+        cwd = os.path.abspath(data.get('cwd') or root)
+        outside = [t for t in targets if not (inside(os.path.join(cwd, t), root) or inside(os.path.join(cwd, t), tempfile.gettempdir()))]
+        return ('deny', HANGUP_HOLD) if outside else ('allow', None)
+    if tool in ('Edit', 'Write', 'MultiEdit', 'NotebookEdit'):
+        target = str(tool_input.get('file_path') or tool_input.get('notebook_path') or '')
+        ok = target and (inside(target, root) or inside(target, tempfile.gettempdir()))
+        return ('allow', None) if ok else ('deny', HANGUP_HOLD)
+    if tool.startswith('mcp__'):
+        return ('allow', None) if MCP_READ.search(tool) else ('deny', HANGUP_HOLD)
+    return ('allow', None)
+
+
+def hangup_marker_touched(data):
+    tool_input = data.get('tool_input')
+    if not isinstance(tool_input, dict):
+        return False  # malformed input is judged by the rules below (the native rules deny it)
+    text = ' '.join(str(tool_input.get(k) or '') for k in ('command', 'file_path', 'notebook_path'))
+    return HANGUP_PREFIX in text or 'ai-dev-team/hang-up' in text
+
+
+
 def checkpoint_armed(transcript):
     """True when a ScheduleWakeup, Monitor or cron armed by this session has not fired or expired yet."""
     now = time.time()
@@ -1668,10 +1851,25 @@ def main():
         data['agent_id'] = data.get('agent_id') or 'headless-worker'
         if not data.get('agent_type') and worker_role():
             data['agent_type'] = worker_role()
-    if data.get('hook_event_name') == 'Stop':
+    event = data.get('hook_event_name')
+    if event == 'PermissionRequest':
+        decision = hangup_permission(data)
+        if decision:
+            behavior = {'behavior': decision[0]}
+            if decision[1]:
+                behavior['message'] = decision[1]
+            print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PermissionRequest', 'decision': behavior}}))
+        return
+    if event == 'Stop':
+        if hangup_stop(data):
+            return
         stop_check(data)  # leader sessions only (leading_run)
         return
-    if data.get('hook_event_name') == 'UserPromptSubmit':
+    if event == 'UserPromptSubmit':
+        note = hangup_prompt(data)
+        if note:
+            print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': note}}))
+            return
         state = prompt_check(data)
         # the note goes only to a team session, or to one the prompt itself makes a leader (AC-T10)
         if state and find_root(data.get('cwd')) and (
@@ -1679,6 +1877,14 @@ def main():
             print(json.dumps({'hookSpecificOutput': {
                 'hookEventName': 'UserPromptSubmit',
                 'additionalContext': HOTFIX_NOTE_ON if state == 'on' else HOTFIX_NOTE_OFF}}))
+        return
+    # Hang-up mode: the user opted in with /hangs-up, so it applies to this session whether or not a run is open.
+    if hangup_marker_touched(data):
+        deny("ai-dev-team guard: the hang-up marker is set only by the user's /hangs-up and cleared only by /iam-back; "
+             "no tool call may create, change or remove it.")
+        return
+    if hangup_state(data) == 'active' and data.get('tool_name') in ('AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'):
+        deny(HANGUP_ASK_REASON)
         return
     # Native mode: before the run-root return, since a native board may be only `02_tasks-<feature>.md`; the path
     # test itself names the board files. Neither rule applies without the vr-ide env.
