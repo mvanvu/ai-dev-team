@@ -40,7 +40,7 @@ Describe the work in a project. The `ai-dev-team:dev-team` skill triggers on req
 
 The team keeps its state in one repo folder, `.ai-dev-team/`, so specs, plans and decisions travel with the repo to every machine (details: `skills/dev-team/references/team-paths.md`):
 - `.ai-dev-team/project-profile.md`: detected stack, verified commands and the resource budget, kept across runs.
-- `.ai-dev-team/workspace/`: spec, plan, UI spec, threat model, task board, task notes, QC reports and mockups of the current run; finished runs are archived beside it. Commit it with the work; screenshots, contact sheets and recordings are ignored by `.ai-dev-team/.gitignore`.
+- `.ai-dev-team/workspace/`: spec, plan, UI spec, threat model, task board, task notes, QC reports and design page sources of the current run; finished runs are archived beside it. Commit it with the work; screenshots, contact sheets and recordings are ignored by `.ai-dev-team/.gitignore`.
 - `~/.local/state/ai-dev-team/qa-tools/`: a Playwright install shared by all projects on this machine, used only when a project has none.
 - Scripts run straight from the installed plugin (`skills/project-profiling/references/`), so a plugin update takes effect without touching any repo: `run-heavy.sh` runs heavy commands (tests, builds, audits) a few at a time at low CPU priority; `rule-checks.sh` and `overflow-check.mjs` decide the rules a machine can check (`rule-checks.sh task-base` / `task-diff` give each task its own diff); `device-preview.mjs` puts the app on your phone with a QR code; `golden-diff.py` compares changed golden images with their base in contact sheets; `plugin-src.sh` finds the plugin source and compares versions; `overflow-check.mjs --touch 44 --empty 24 --scrollbars` also catches small tap targets, wasted space (empty bands, spacer blocks) and default browser scrollbars.
 - Each run's Phase 0 compares the installed plugin version with your local plugin source and its upstream (or the public repository's `plugin.json`) and, when an update is available and no agent runs, downloads it itself (`plugin-src.sh update`) and tells you to run `/reload-plugins` or restart, since the running session keeps the loaded version until then. It also asks once per machine whether to turn on Claude Code's own auto-update for the plugin's marketplace (third-party marketplaces have it off, and a plugin cannot turn it on at install); you can also turn it on yourself in `/plugin` → Marketplaces. Writing `off` in `~/.local/state/ai-dev-team/plugin-update` stops both.
@@ -59,18 +59,18 @@ Projects used with an older version get their `.claude/team/`, `_workspace/` or 
 ### Talking to the leader
 - Every progress message opens with one board line (`done · running · waiting with reasons`), and a short update comes about every 5 minutes while agents run; nothing waits without a written reason.
 - Questions block only when nothing else can run. Otherwise the leader asks in plain text and keeps working. A tool call cut off by your new message is treated as an interruption, not a refusal.
-- Say you are leaving and the leader asks everything up front, settles the UI design first, then decides with the recommended options and logs them in `decisions.md`; commits, pushes and changes to other repositories wait for you.
+- Say you are leaving and the leader asks everything up front, settles the UI design (Artifact approval) first, then decides with the recommended options and logs them in `decisions.md`; commits, pushes and changes to other repositories wait for you.
 - A new decision that makes running or queued tasks obsolete cancels or trims them. Small requests in the same area arriving together become one task. A queued task that blocks what you are trying gets offered to move up.
 - After about 5 finished tasks without commits, the leader asks once whether to commit locally, one commit per task (never a push without you).
 
 ### UI design
-Designs are settled with cheap steps before any mockup is coded (`skills/ui-ux-design/references/design-gate.md`):
-1. **References first**: a gallery of real screenshots the designer studies, or your own references — the leader asks how to use them (mood only, follow one, or listed elements) and never splices two together or copies one.
-2. **Overview boards**: three static boards (palette, type, one phone frame, one card, the main button), built in parallel in minutes and different in shape language and layout, not only colour; a 3×3 calibration matrix pins vague words like "modern" or "old" to a position.
-3. **HTML mockup** of the approved direction only, with a page comparing it to the references; tone and colour changes are token edits, not a new round.
-4. After two rejected rounds nothing new is drawn until a rejection review, the matrix and the references are done; after three, a fresh designer studies market-grade examples of the product type and designs from that study — you approve the result, you never have to pick among templates.
+Designs are claude.ai Artifacts (`skills/ui-ux-design/references/design-gate.md`); a session without the `Artifact` tool stops the design step and says so:
+1. **Inventory first**: the screens, chrome, real content, main tasks and visible assumptions; for a new product you confirm the list.
+2. **Design as an Artifact**: the developer draws the page from the Artifact quickstart (type, design systems, page contract) and self-checks it against `REAL`, `EASE` and `COMPACT`; the leader publishes it and gives you a private link.
+3. **Revise in place**: comment on the page or reply in the chat; each revision is republished to the same link.
+4. **Build after approval**: screens are built in the project's frontend on a fake data adapter, then wired to the API.
 
-Mockups pass design QA (every screen × width × theme opened) before you see them; approved ones are kept in the repo. Designs favour ease of use over looks and avoid the generated look.
+Designs favour ease of use over looks and avoid the generated look.
 
 ### Research, reuse and phone preview
 - Before planning a new feature or product, the leader asks whether to research it first. On a yes, short time-boxed agents look at what the project already has and at comparable products and practices on the web, and you pick from 3–5 sourced options (core / expected / optional) before the spec questions (`skills/dev-team/references/request-research.md`).
@@ -106,7 +106,6 @@ The plugin installs nothing besides itself. When one of these is already install
 | Companion | Used by | For |
 |---|---|---|
 | `superpowers` | leader, developer | `brainstorming` (spec with the user) and `writing-plans` (plan) in planning; `systematic-debugging` on hard bugs |
-| `ui-ux-pro-max` | developer (UI design) | palettes, font pairings, stack-specific UX data |
 
 ### Third-party material
 The full-audit procedure and attack-class catalog in `skills/security-review-checklist/references/` are condensed and adapted from Cloudflare's [`security-audit`](https://github.com/cloudflare/security-audit-skill) skill (MIT) — see `THIRD-PARTY-NOTICES.md`.

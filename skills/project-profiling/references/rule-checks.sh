@@ -15,7 +15,7 @@
 #   ai-look [dir...]        REAL-2/4  placeholder copy (lorem ipsum, John Doe, Acme) and gradient text (candidates)
 #   all [base]              every check above except flutter-overflow
 #   staged-media            BASE-7    images or video staged under .ai-dev-team/ (they must stay git-ignored), and staged
-#                                     media over ~200 KB elsewhere (a kept mockup);
+#                                     media over ~200 KB elsewhere (sample data);
 #                                     run before every commit that includes team files
 #   tracked-media           BASE-7    images or video already tracked under .ai-dev-team/ (committed by an older
 #                                     ignore file); `--fix` removes them from the index, the files stay on disk
@@ -26,7 +26,7 @@
 #   build-id                not a check: prints one id of the working tree (HEAD + uncommitted changes +
 #                           untracked files), equal for every agent on the same tree; screenshots record it
 #   stray-team-files        not a check: team or third-party skill files left outside .ai-dev-team/ (.superpowers/,
-#                           _workspace*/, .claude/team/, mockup folders in the source tree); move them to $TEAM_WS
+#                           _workspace*/, .claude/team/, design drafts in the source tree); move them to $TEAM_WS
 #   task-base <id>          not a check: records the tree as it is now (tracked + untracked, ignored files and
 #                           .ai-dev-team/ left out) as the start of task <id>, in .ai-dev-team/workspace/.task-base/;
 #                           uses a copy of the index, so the real index and the working tree are untouched
@@ -261,7 +261,7 @@ check_staged_media() {
   local hits
   hits=$(git diff --cached --name-only --diff-filter=AM -- .ai-dev-team \
     | grep -iE '\.(png|jpe?g|webp|gif|mp4|webm)$' | sed 's|$|: staged image or video (git rm --cached it, fix .ai-dev-team/.gitignore)|')
-  # Elsewhere (a kept mockup, sample data), staged images and video over ~200 KB are reported for recompression.
+  # Elsewhere (sample data, assets), staged images and video over ~200 KB are reported for recompression.
   local f size big=""
   while IFS= read -r f; do
     [ -f "$f" ] || continue
@@ -308,8 +308,8 @@ stray_team_files() {
   local hits="" d
   for d in .superpowers _workspace .claude/team; do [ -e "$d" ] && hits="$hits$d/: move to \$TEAM_WS (team-paths.md §4)"$'\n'; done
   for d in _workspace_*; do [ -e "$d" ] && hits="$hits$d/: move to \$TEAM_STATE"$'\n'; done
-  # Mockup code inside a source tree (lib/mockup*, src/mockup*, apps/*/lib/mockup*): stage-1 drafts belong in $TEAM_WS/mockups.
-  while IFS= read -r d; do [ -n "$d" ] && hits="$hits$d: mockup code in the source tree (DESIGN-14)"$'\n'; done \
+  # Mockup code inside a source tree (lib/mockup*, src/mockup*, apps/*/lib/mockup*): design drafts belong in $TEAM_WS/design.
+  while IFS= read -r d; do [ -n "$d" ] && hits="$hits$d: design draft in the source tree (DESIGN-3)"$'\n'; done \
     < <(find . -path ./node_modules -prune -o -path ./.git -prune -o -path ./.ai-dev-team -prune -o -type d \
         \( -path '*/lib/mockup*' -o -path '*/src/mockup*' \) -print 2>/dev/null | head -20)
   if [ -z "$hits" ]; then echo "stray-team-files ok"; return 0; fi

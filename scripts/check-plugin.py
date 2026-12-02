@@ -47,6 +47,12 @@ def problem(path, message):
     problems.append(f"{path.relative_to(ROOT)}: {message}")
 
 
+def current_text(path):
+    """A doc's text without CLAUDE.md's change log: its rows record rules and sections as they were."""
+    text = path.read_text()
+    return text.split("\n## Change log", 1)[0] if path.name == "CLAUDE.md" and path.parent == ROOT else text
+
+
 docs = sorted(list((ROOT / "agents").glob("*.md")) + list(SKILLS.rglob("*.md")))
 all_docs = docs + [ROOT / "README.md", ROOT / "CLAUDE.md"]
 reference_files = {}
@@ -82,7 +88,7 @@ def resolve_reference(name, source):
 
 # 1 + 2: file and section references
 for path in all_docs:
-    text = path.read_text()
+    text = current_text(path)
     for name in set(re.findall(r"references/([\w.-]+\.(?:md|sh|mjs|js|py))", text)):
         if name not in reference_files:
             problem(path, f"references/{name} does not exist")
@@ -127,7 +133,7 @@ for row in re.findall(r"^\| `([A-Z]+)` \|(.*)\|$", registry_text, flags=re.M):
 
 # 5: rule IDs
 for path in all_docs:
-    for pack, number in set(re.findall(r"\b([A-Z]{3,8})-(\d+)\b", path.read_text())):
+    for pack, number in set(re.findall(r"\b([A-Z]{3,8})-(\d+)\b", current_text(path))):
         if pack in packs and not 1 <= int(number) <= packs[pack]:
             problem(path, f"rule {pack}-{number} does not exist (pack has {packs[pack]} checks)")
 

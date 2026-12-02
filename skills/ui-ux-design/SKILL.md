@@ -8,13 +8,13 @@ description: "Produces a web/mobile UI spec: user flows, screen inventory, wiref
 The UI spec removes visual guesswork from implementation. A developer should be able to build every screen state from it without asking.
 
 ## Procedure
-In UI design mode follow `references/design-gate.md` (pack `DESIGN`) around these steps: inventory first, options built kit-first as small files in `$TEAM_WS/mockups/<name>/`, design QA before the user sees it.
+In UI design mode follow `references/design-gate.md` (pack `DESIGN`) around these steps: inventory first, the design drawn as a claude.ai Artifact the leader publishes, approved by the user on that Artifact.
 
 1. Read the spec (`has_ui`, `platforms`), project profile (`ui:` field) and existing UI code: components, theme/tokens, CSS/Tailwind config, navigation.
 2. **Flows**: map each acceptance criterion to the screens and steps the user goes through.
 3. **Screen inventory**: one entry per screen/modal/sheet.
-4. **Wireframes** per screen (ASCII by default; static HTML prototype in `$TEAM_WS/` for complex layouts). Always include loading, empty, error, success and disabled states; for mobile apps using online data also `offline` (banner over cached content, or a full offline screen with Retry when nothing is cached) and `reconnecting`.
-5. **Tokens**: reuse existing tokens; only add new ones with a reason. For new palettes/typography, consult the `ui-ux-pro-max` skill when it is installed.
+4. **Wireframes** per screen (ASCII by default; visual layouts go into the design Artifact, `references/design-gate.md` §3). Always include loading, empty, error, success and disabled states; for mobile apps using online data also `offline` (banner over cached content, or a full offline screen with Retry when nothing is cached) and `reconnecting`.
+5. **Tokens**: reuse existing tokens; only add new ones with a reason. New palettes and typography follow Visual identity below, or a design system the Artifact quickstart returns.
 6. **Components**: name, props, variants, interactions, and which existing component it extends.
 7. **Platform rules**:
    - Web: breakpoints (e.g. 360 / 768 / 1024 / 1440), hover vs touch, keyboard navigation. Pagination, resource lists and record pickers follow `ai-dev-team:pwa-headless-ui` → `references/list-page.md` (truncated pagination, one list layout for the page and the picker modal, cards on mobile, filters/sort/page in the URL); the status filter, active switch, row menu and bulk bar follow `ai-dev-team:technical-design` → `references/record-lifecycle.md`.
@@ -32,7 +32,6 @@ Every screen must look designed for this product, not generated: real content sh
 5. **Typography**: deliberate typefaces (not the usual defaults), clear scale, body line length under ~80 characters.
 6. **Motion**: user-triggered motion follows the template's motion tokens; ambient motion is rare — one orchestrated moment beats scattered effects.
 7. **Real copy**: write plausible, specific content; placeholder copy makes a design feel templated.
-When `ui-ux-pro-max` is installed, use it for palette, font-pairing and stack data, then filter its suggestions through the steps above.
 
 ## Template: `$TEAM_WS/02_ui-spec.md`
 
@@ -59,5 +58,5 @@ platforms: web | ios | android
 ```
 
 ## Design QA
-Compare the implemented UI to the spec and to the design source the spec names for each screen — side by side at the same width and theme (`REAL-12`), never from memory of the mockup — (read code and the contact sheets of this build — every width × theme per screen — from the developer and qc; capture yourself only a state no sheet shows, through `$TEAM_BIN/run-heavy.sh` — `ai-dev-team:dev-team` → `references/resource-budget.md` §1). Report each deviation as `blocker` (missing state, broken flow, a11y failure), `major` (wrong token/layout at a breakpoint; on phones: text overflowing or clipped without ellipsis, horizontal page scroll, wasted space such as stacked buttons that fit one row or dead space beside/under a row icon — `ai-dev-team:pwa-headless-ui` → `references/compact-layout.md` §7), `minor` (spacing/polish), with `file:line`.
+Compare the implemented UI to the spec and to the design source the spec names for each screen — side by side at the same width and theme (`REAL-12`), never from memory of the design — (read code and the contact sheets of this build — every width × theme per screen — from the developer and qc; capture yourself only a state no sheet shows, through `$TEAM_BIN/run-heavy.sh` — `ai-dev-team:dev-team` → `references/resource-budget.md` §1). Report each deviation as `blocker` (missing state, broken flow, a11y failure), `major` (wrong token/layout at a breakpoint; on phones: text overflowing or clipped without ellipsis, horizontal page scroll, wasted space such as stacked buttons that fit one row or dead space beside/under a row icon — `ai-dev-team:pwa-headless-ui` → `references/compact-layout.md` §7), `minor` (spacing/polish), with `file:line`.
 When the task's `Rules` include a pack that names `reviewer` for design QA in `ai-dev-team:dev-team` → `references/rule-packs.md` §2 (`COMPACT`, `REAL`, `EASE`, `SWEEP`), also return the `## Rule check T{id}` table: one row per rule ID, `pass | fail | n-o` with evidence (`file:line` or screenshot); a `fail` is a deviation with the rule ID in its title.

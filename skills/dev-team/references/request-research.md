@@ -34,7 +34,7 @@ When the user agrees, a short research step turns the request into concrete, sou
 The leader shows the user a short summary (options, the recommendation, the optional items) and asks with AskUserQuestion: the option, and the optional items as a multi-select. What the user picks goes straight into the spec; brainstorming or `spec-writing` then asks only what is still open and never re-asks what was settled here.
 
 ## 4. Reuse and privacy
-- Results are kept in `$TEAM_STATE/research/<topic>.md` (committed with the team files). A later request in the same area starts from that file and only refreshes what is older than about 90 days or does not cover the new question. The UI design research of `DESIGN-11` reads it before searching again.
+- Results are kept in `$TEAM_STATE/research/<topic>.md` (committed with the team files). A later request in the same area starts from that file and only refreshes what is older than about 90 days or does not cover the new question. A UI design reads it before searching again.
 - Search queries describe the domain in general terms. They never contain the project's name, client names, internal URLs, code, data or credentials.
 - Learn patterns, never copy: no other product's name, logo, text or screens go into the options (`REAL`).
 
