@@ -11,4 +11,4 @@ After a push, a running session picks up the new plugin only when the user runs 
 
 **Why:** Seen on 2026-11-23: after reloading 1.0.36 a leader used the new golden-diff script and widget-image re-checks immediately (qc re-check fell from 4–9 minutes to about 1), but kept posting board lines for background-wait notices that the new text forbids.
 
-**How to apply:** When a fix must take effect in a running run, prefer a hook or script over rule text, or tell the user to re-invoke `/ai-dev-team:dev-team` once agents are idle. Related: [[feedback-monitor-runs-workflow]].
+**How to apply:** When a fix must take effect in a running run, prefer a hook or script over rule text, or tell the user to re-invoke `/ai-dev-team:dev-team` once agents are idle.

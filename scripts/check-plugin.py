@@ -685,17 +685,17 @@ for role in ("developer", "reviewer", "qc"):
     if tools and "mcp__vr-ide-team__report_done" not in tools.group(1):
         problem(agent_md, "a tools allowlist should list the mcp__vr-ide-team__ worker tools")
 
-# 17: the run monitor lives only in vr-ide — no file, agent, skill, script or reference of it may return
+# 17: the run monitor lives only in vr-ide and checkpoints use ScheduleWakeup — no monitor file, agent, skill, script, tool or checkpoint may return
 for gone in ("skills/monitor", "agents/monitor.md", "skills/project-profiling/references/monitor-scan.py",
              "skills/project-profiling/references/monitor-integrate.sh"):
     if (ROOT / gone).exists():
         problem(ROOT / gone, "the plugin run monitor was removed and must not return")
-MONITOR_REFS = re.compile(r"monitor-scan|monitor-integrate|ai-dev-team:monitor|/ai-dev-team:monitor|\bMON-\d|`MON`")
+MONITOR_REFS = re.compile(r"monitor-scan|monitor-integrate|ai-dev-team:monitor|/ai-dev-team:monitor|\bMON-\d|`MON`|monitor_status|monitor_ack|`Monitor` with|ScheduleWakeup` or `Monitor|ScheduleWakeup` / `Monitor|or Monitor checkpoint")
 for tracked in subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True).stdout.split():
     tracked_path = ROOT / tracked
     if tracked_path == Path(__file__).resolve() or not tracked_path.is_file() or tracked_path.suffix in (".png", ".svg"):
         continue
-    if MONITOR_REFS.search(tracked_path.read_text(encoding="utf-8", errors="ignore")):
+    if MONITOR_REFS.search(current_text(tracked_path) if tracked_path.suffix == ".md" else tracked_path.read_text(encoding="utf-8", errors="ignore")):
         problem(tracked_path, "refers to the removed plugin run monitor")
 
 

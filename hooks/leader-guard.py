@@ -86,7 +86,7 @@ WAIT_REASON = (
     "ai-dev-team guard (BASE-14, COST-3): a loop with `sleep` that waits on another process or a file is not allowed "
     "(a `pgrep -f` loop can match its own command line and never end). Run the command itself through "
     "$TEAM_BIN/run-heavy.sh (it applies a timeout) in the foreground, or with run_in_background and end your turn: "
-    "you are resumed when it finishes. The leader waits with one ScheduleWakeup or Monitor checkpoint.")
+    "you are resumed when it finishes. The leader waits with one ScheduleWakeup checkpoint.")
 AGENT_GIT = re.compile(r"\bgit\s+(switch|checkout\b|branch\s+-[dD]|commit|add|rm\b|mv\b|reset\b|restore\b"
                        r"|update-index\b|read-tree\b|write-tree\b|commit-tree\b|update-ref\b)")
 FILE_GIT = re.compile(r"git\s+(add|rm|mv)\b")  # an agent's file move / delete / add: point to plain mv / rm
@@ -1575,7 +1575,7 @@ CHECKPOINT_REASON = (
     "ai-dev-team leader guard (dev-team SKILL, Unattended runs 6 Watchdog): agents of this session are still "
     "running and no checkpoint is armed, so nothing wakes you if one hangs. Before ending the turn arm one "
     "checkpoint: ScheduleWakeup (delaySeconds ~300, prompt `watchdog checkpoint: check running agents, post the "
-    "board line`) or a Monitor. At each checkpoint an agent with no new output for ~20 minutes, or a test or "
+    "board line`). At each checkpoint an agent with no new output for ~20 minutes, or a test or "
     "build older than its timeout, is stuck — stop it and brief a fresh agent from its notes.")
 
 
@@ -1787,12 +1787,12 @@ def hangup_marker_touched(data):
 
 
 def checkpoint_armed(transcript):
-    """True when a ScheduleWakeup, Monitor or cron armed by this session has not fired or expired yet."""
+    """True when a ScheduleWakeup or cron armed by this session has not fired or expired yet."""
     now = time.time()
     armed = False
     with open(transcript, encoding='utf-8', errors='ignore') as fh:
         for line in fh:
-            if '"tool_use"' not in line or not re.search(r'"(ScheduleWakeup|Monitor|CronCreate|CronDelete)"', line):
+            if '"tool_use"' not in line or not re.search(r'"(ScheduleWakeup|CronCreate|CronDelete)"', line):
                 continue
             try:
                 entry = json.loads(line)
@@ -1808,8 +1808,6 @@ def checkpoint_armed(transcript):
                 name, args = block.get('name'), block.get('input') or {}
                 if name == 'ScheduleWakeup':
                     armed = bool(not args.get('stop') and started and started + float(args.get('delaySeconds') or 0) + 60 > now)
-                elif name == 'Monitor':
-                    armed = bool(started and started + float(args.get('timeout_ms') or 1800000) / 1000 > now)
                 elif name == 'CronCreate':
                     armed = True
                 elif name == 'CronDelete':
