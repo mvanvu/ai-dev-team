@@ -18,4 +18,4 @@ Reply in the user's language with its one result line:
 - `n-a (running from a checkout)`: the plugin is loaded with `--plugin-dir`; update that checkout with git instead.
 - `failed (…)`: give the two commands the line names, to run with `!` in front.
 
-Every new session and the end of every session also run this update by themselves (plugin hooks), unless the user wrote `off` in `~/.local/state/ai-dev-team/plugin-update`; this command ignores that `off`.
+This command ignores an `off` the user wrote in `~/.local/state/ai-dev-team/plugin-update` (that `off` only stops the Phase 0 download).

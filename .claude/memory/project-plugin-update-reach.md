@@ -5,7 +5,7 @@ metadata:
   type: project
 ---
 
-The plugin's SessionStart / SessionEnd hooks download a pushed version, so new sessions start on it; a running session picks it up only when its user types `/reload-plugins` (a reload without a download keeps the old cached version, and no hook, skill or other session can reload it). After that:
+A pushed version reaches a session only when its user types `/ai-dev-team:update` and then `/reload-plugins` (a reload without the download keeps the old cached version, and no hook, skill or other session can reload it); a new session starts on the downloaded version. After that:
 - hooks (`hooks/leader-guard.py`) and scripts under `$TEAM_BIN` apply at once, once the leader re-sends the new `TEAM_BIN` to running agents;
 - the dev-team skill text the leader loaded at the start stays in its context, so new or changed rule wording (messages, board lines, gates) applies only after the skill is invoked again or in the next session.
 

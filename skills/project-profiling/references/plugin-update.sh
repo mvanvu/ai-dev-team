@@ -8,9 +8,6 @@
 #                                                               skipped when ~/.local/state/ai-dev-team/plugin-update says
 #                                                               off (unless --force) or the plugin runs from a checkout.
 #                                                               The running session loads it only after /reload-plugins.
-#        $TEAM_BIN/plugin-update.sh hook start|end              the SessionStart / SessionEnd hook (end detaches): the same update, quiet,
-#                                                               one session at a time, 20 s per command; at start a newer
-#                                                               download prints the hook JSON that tells the user
 # Exit:  0 done; 2 usage; 3 update failed.
 set -u
 
@@ -35,10 +32,8 @@ elif s.get("path"): print(s["path"])
 EOF
 }
 
-run_update() {  # $1 marketplace, $2 optional timeout in seconds per command
-  if [ -n "${2:-}" ] && command -v timeout >/dev/null; then t=(timeout "$2"); else t=(); fi
-  "${t[@]}" claude plugin marketplace update "$1" >/dev/null 2>&1 \
-    && "${t[@]}" claude plugin update "ai-dev-team@$1" -y >/dev/null 2>&1
+run_update() {  # $1 marketplace
+  claude plugin marketplace update "$1" >/dev/null 2>&1 && claude plugin update "ai-dev-team@$1" -y >/dev/null 2>&1
 }
 
 installed_version() {  # version recorded for ai-dev-team@<marketplace> in installed_plugins.json
@@ -79,37 +74,6 @@ update)
   new="$(installed_version "$m")"
   if [ -n "$new" ] && [ "$new" != "$old" ]; then echo "plugin update: downloaded $old → $new · /reload-plugins (or a new session) loads it"
   else echo "plugin update: $old is the newest"; fi
-  ;;
-hook)
-  # SessionStart (start) and SessionEnd (end): update quietly so the next session starts on the newest version.
-  [ "$(cat "$state/plugin-update" 2>/dev/null)" = off ] && exit 0
-  m="$(marketplace)"; [ -n "$m" ] || exit 0
-  if [ "${2:-}" = end ]; then
-    # Claude Code may stop a SessionEnd hook as the session exits; the update must not die half-way.
-    nohup bash "$0" hook end-detached </dev/null >/dev/null 2>&1 &
-    exit 0
-  fi
-  mkdir -p "$state"
-  lock="$state/update.lock"
-  if ! mkdir "$lock" 2>/dev/null; then
-    [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] || exit 0  # another session is updating
-    rmdir "$lock" 2>/dev/null; mkdir "$lock" 2>/dev/null || exit 0
-  fi
-  trap 'rmdir "$lock" 2>/dev/null' EXIT
-  loaded="$(version_of "$plugin_root/.claude-plugin/plugin.json")"
-  run_update "$m" 20 || exit 0
-  new="$(installed_version "$m")"
-  [ "${2:-}" = start ] && [ -n "$new" ] && [ "$new" != "$loaded" ] \
-    && [ "$(printf '%s\n%s\n' "$loaded" "$new" | sort -V | tail -1)" = "$new" ] || exit 0
-  python3 - "$loaded" "$new" <<'PY'
-import json, sys
-old, new = sys.argv[1:]
-print(json.dumps({
-    "systemMessage": f"ai-dev-team {new} downloaded (this session runs {old}): type /reload-plugins to load it.",
-    "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext":
-        f"The ai-dev-team plugin {new} was downloaded at session start; this session still runs {old} until the user types "
-        "/reload-plugins, which only the user can run. Say so once in your first reply."}}))
-PY
   ;;
 *) sed -n 2,30p "$0"; exit 2 ;;
 esac
