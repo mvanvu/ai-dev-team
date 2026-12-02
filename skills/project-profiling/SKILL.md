@@ -76,7 +76,8 @@ test (parallel): <the project's parallel test mode, if any — sign-off only, ne
 |---|---|---|
 | test (related, per task) | e.g. `npx vitest related --run --maxWorkers=N <changed files>` | verified |
 | test (single file, light) | ... | verified |
-| test (e2e, one spec) | e.g. `$TEAM_BIN/run-heavy.sh npx playwright test e2e/<spec> --workers=N` — per task; the whole e2e target is sign-off only | verified |
+| test (e2e, one spec) | e.g. `$TEAM_BIN/run-heavy.sh npx playwright test e2e/<spec> --workers=N` — per task; the whole e2e target is sign-off only; `none` when the project has no e2e suite (set up by the `BASE-55` task), `none (user)` when the user declined one | verified |
+| test (e2e, all) | e.g. `$TEAM_BIN/run-heavy.sh npx playwright test --workers=N` — sign-off only | verified |
 | test (full, sign-off only, heavy) | $TEAM_BIN/run-heavy.sh ... | verified |
 | lint | ... | ... |
 | build | ... | ... |
