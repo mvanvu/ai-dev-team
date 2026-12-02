@@ -56,6 +56,11 @@
 #                           worktree task), and the git-ignored directories over 100 MB (build output, dependency
 #                           folders) of clean linked worktrees whose HEAD is merged into the main tree's HEAD,
 #                           printed as paths to delete once their task is done; read only, it never deletes
+#   verdict-gate developer|reviewer|qc <file>
+#                           BASE / COST-26 / COST-31: the machine-checkable items of the DONE and verdict gates — a
+#                           developer's notes have ## Rule compliance and ## Self-review and run no whole suite; a
+#                           reviewer verdict has ## Files read rows, ## Rule check and no APPROVED with a serious
+#                           finding; a qc report has a QC_ verdict, ## Rule check and no QC_PASS beside "not run"
 #   worktree-base <worktree> [base ref]
 #                           BASE (verdict gate 27): first-parent commits of the base (default: the main tree's HEAD)
 #                           missing from the worktree's HEAD, oldest first with their commit dates; empty means the
@@ -683,9 +688,57 @@ notes_table() {
     }' "$notes"
 }
 
+verdict_gate() {
+  # The machine-checkable items of the leader's DONE and verdict gates (dev-team rule-packs.md §8), so the leader
+  # reads one line instead of walking the checklist: developer notes, reviewer verdicts and qc reports.
+  local role="${1:-}" file="${2:-}"
+  case "$role" in developer|reviewer|qc) ;; *) echo "usage: $0 verdict-gate developer|reviewer|qc <notes or verdict file>" >&2; return 64 ;; esac
+  [ -f "$file" ] || { echo "usage: $0 verdict-gate $role <file>: no such file" >&2; return 64; }
+  awk -v role="$role" -v file="$file" '
+    function bad(rule, msg) { print rule " verdict-gate " file ": " msg; status = 1 }
+    { low = tolower($0) }
+    /^## Rule compliance/ { compliance = 1 }
+    /^## Rule check/ { rulecheck = 1 }
+    /^## Self-review/ { selfrev = 1 }
+    /^## Files read/ { files = 1; infiles = 1; next }
+    infiles && /^## / { infiles = 0 }
+    infiles && /^[[:space:]]*(\||- )/ && $0 !~ /^[[:space:]]*\|[[:space:]]*:?-+/ && low !~ /\|[[:space:]]*file[[:space:]]*\|/ { filerows++ }
+    /(^|[^A-Z_])(APPROVED|CHANGES_REQUESTED)([^A-Z_]|$)/ { verdict = verdict " " ($0 ~ /CHANGES_REQUESTED/ ? "changes" : "approved") }
+    /QC_(PASS|FAIL|BLOCKED)/ { qcv = 1; if ($0 ~ /QC_PASS/) qcpass = 1 }
+    /\|[[:space:]]*(blocker|major|critical|high)[[:space:]]*\|/ || /^[[:space:]]*[-*0-9.]+[[:space:]]*\**\[?(blocker|major|critical|high)\]?/ { serious++ }
+    low ~ /(^|[^a-z])(not run|not driven|unverified)([^a-z]|$)/ { notrun++ }
+    role == "developer" && /^[[:space:]]*(\$ |`|- `|[[:space:]]*(run|ran|cmd|command):)/ {
+      cmd = $0
+      if (cmd ~ /make[[:space:]]+(e2e|test|tests|check)[[:space:]]*(`|$)/ ||
+          cmd ~ /(npm|pnpm|yarn|bun)[[:space:]]+(run[[:space:]]+)?(test|e2e|test:e2e)[[:space:]]*(`|$)/ ||
+          cmd ~ /(cargo[[:space:]]+test([[:space:]]+--workspace)?|go[[:space:]]+test[[:space:]]+\.\/\.\.\.|pytest|phpunit|playwright[[:space:]]+test|flutter[[:space:]]+test)[[:space:]]*(`|$)/)
+        bad("COST-26", "line " NR " runs a whole suite or target: " cmd)
+    }
+    END {
+      if (role == "developer") {
+        if (!compliance) bad("BASE", "no ## Rule compliance section")
+        if (!selfrev) bad("COST-31", "no ## Self-review section")
+      } else {
+        if (!rulecheck) bad("BASE", "no ## Rule check table")
+      }
+      if (role == "reviewer") {
+        if (!files || !filerows) bad("BASE", "no ## Files read list with one row per changed file")
+        if (verdict == "") bad("BASE", "no APPROVED or CHANGES_REQUESTED verdict")
+        else if (verdict ~ /approved/ && verdict !~ /changes/ && serious) bad("BASE", serious " blocker/major/critical/high finding(s) with an APPROVED verdict")
+      }
+      if (role == "qc") {
+        if (!qcv) bad("BASE", "no QC_PASS, QC_FAIL or QC_BLOCKED verdict")
+        else if (qcpass && notrun) bad("BASE", "QC_PASS with " notrun " not run / not driven / unverified line(s): verdict gate 30")
+      }
+      if (!status) print "verdict-gate ok: " role " " file
+      exit status
+    }' "$file"
+}
+
 case "$check" in
   arch) check_arch ${@+"$@"} ;;
   notes-table) notes_table ${@+"$@"} ;;
+  verdict-gate) verdict_gate ${@+"$@"} ;;
   guard-coverage) guard_coverage ${@+"$@"} ;;
   guard-line) guard_line ${@+"$@"} ;;
   review-coverage) review_coverage ${@+"$@"} ;;
