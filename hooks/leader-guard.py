@@ -351,7 +351,7 @@ def edit_denied(data, root):
     return True
 
 
-# Native mode: vr-ide runs the team (dev-team SKILL -> Native tools (vr-ide)). Nothing below applies without its env.
+# Native mode: vr-ide runs the team (dev-team references/native-mode.md). Nothing below applies without its env.
 EDIT_TOOLS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 
 

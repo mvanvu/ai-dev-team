@@ -660,13 +660,14 @@ with tempfile.TemporaryDirectory() as tmp:
 
 # 14: the native text names every vr-ide team tool and keeps the prose path; agents carry the worker section
 SKILL_MD = SKILLS / "dev-team" / "SKILL.md"
-skill_text = SKILL_MD.read_text(encoding="utf-8")
+NATIVE_MD = SKILLS / "dev-team" / "references" / "native-mode.md"
+skill_text = SKILL_MD.read_text(encoding="utf-8") + NATIVE_MD.read_text(encoding="utf-8")
 for name in ["board_list", "board_add_task", "board_update_task", "board_set_status", "next_ready", "run_heavy",
              "heavy_status", "ask_user", "start_task", "commit_task", "report_verdict", "merge_task", "spawn_agent",
              "agent_status", "agent_send", "wait_agents", "report_done", "ask_leader"]:
     if f"`{name}`" not in skill_text:
         problem(SKILL_MD, f"native tools: `{name}` is not named")
-for needle in ["mcp__vr-ide-team__", "AI_DEV_TEAM_NATIVE=1", "## Native tools (vr-ide)", "never edits the board markdown",
+for needle in ["mcp__vr-ide-team__", "AI_DEV_TEAM_NATIVE=1", "## Native tools (vr-ide)", "references/native-mode.md", "never edits the board markdown",
                "only way a row becomes `done`", "calls `agent_status` and `next_ready`",
                "the leader stops at once and tells the user", "**The first board**", "$TEAM_WS/notes-<feature>.md",
                "`VR_IDE_HANDOFF`", "native mode: the guard denies `mv` of the workspace",
