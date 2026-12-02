@@ -105,7 +105,6 @@ updated: YYYY-MM-DD
 playwright_dir: <directory whose node_modules has Playwright: the project root, an existing install, or $TEAM_TOOLS; none>
 framework_src: <where the framework's own source is readable, e.g. vendor/<framework> or a path inside the app container; none>
 leader_guard: on   # the user may set off; the leader never changes it
-plugin_src: ask   # local checkout of the plugin's source repository the plugin update check compares the installed version with; ask = not chosen yet (found or cloned by $TEAM_BIN/plugin-src.sh resolve); none (user) = proposals only, the user's choice (a bare none from older templates counts as ask)
 heavy_workers: N
 heavy_slots: N
 app_url: <the app URL on this machine, e.g. http://localhost:8080>
