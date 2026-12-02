@@ -13,8 +13,19 @@
 #        AI_DEV_TEAM_TIMEOUT    max seconds the command may run once it has a slot (default 1800; 0 = no limit).
 #                               A hung test runner or build is killed instead of holding the slot and its
 #                               caller forever; needs `timeout` (coreutils), else the command runs unlimited.
+#        AI_DEV_TEAM_JOBS       parallel jobs inside the command (default: `heavy_workers` in local.md, else
+#                               max(2, CPU threads / 4)); exported as CARGO_BUILD_JOBS, CMAKE_BUILD_PARALLEL_LEVEL,
+#                               MAKEFLAGS=-jN and RUST_TEST_THREADS unless the caller set them.
+#        AI_DEV_TEAM_MIN_FREE_GB  available RAM a second or later concurrent heavy command needs before it starts
+#                               (default: `heavy_min_free_gb` in local.md, else 4); the first one always starts.
+#        AI_DEV_TEAM_KEEP       regex of process names left running after the command (default: build daemons and
+#                               compiler caches); every other process the command leaves behind is stopped.
+#        AI_DEV_TEAM_KEEP_CHILDREN=1  leave every leftover process running (a command meant to start a daemon).
 # Exit:  the command's exit code, 75 when the wait for a slot timed out, 124 when the command ran past the timeout.
 # While waiting it prints, once to stderr, what holds each slot (command, directory = project, start time).
+# The command runs in its own systemd user scope (or its own session without systemd), so the processes it
+# leaves behind — a test fake that ignores SIGTERM, a server a failed test never stopped — are found and stopped
+# when it ends, and named on stderr as a leak to report.
 set -u
 
 lock="${AI_DEV_TEAM_LOCK:-${TMPDIR:-/tmp}/ai-dev-team-heavy.lock}"
@@ -42,6 +53,38 @@ fi
 [ "$slots" -ge 1 ] 2>/dev/null || slots=1
 command -v flock >/dev/null 2>&1 || slots=1
 
+local_value() {
+  [ -f "$local_md" ] && sed -n "s/^$1:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$local_md" | head -n 1
+}
+threads=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 8)
+jobs="${AI_DEV_TEAM_JOBS:-$(local_value heavy_workers)}"
+if [ -z "$jobs" ]; then jobs=$(( threads / 4 )); [ "$jobs" -ge 2 ] || jobs=2; fi
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$jobs}"
+export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-$jobs}"
+export RUST_TEST_THREADS="${RUST_TEST_THREADS:-$jobs}"
+[ -n "${MAKEFLAGS:-}" ] || export MAKEFLAGS="-j$jobs"
+min_free_gb="${AI_DEV_TEAM_MIN_FREE_GB:-$(local_value heavy_min_free_gb)}"
+[ -n "$min_free_gb" ] || min_free_gb=4
+keep="${AI_DEV_TEAM_KEEP:-GradleDaemon|KotlinCompileDaemon|kotlin-daemon|sccache|ccache|flutter_tools|dart.*frontend_server}"
+
+mem_avail_mb() { awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null; }
+mem_line() {
+  [ -r /proc/meminfo ] || return 0
+  awk '/^MemAvailable:/ {a=$2} /^SwapTotal:/ {t=$2} /^SwapFree:/ {f=$2}
+       END {printf "memory: %.1f GB available, swap %.1f/%.1f GB used", a/1048576, (t-f)/1048576, t/1048576}' /proc/meminfo
+  if [ -r /proc/pressure/memory ]; then
+    awk '/^some/ {split($2, a, "="); printf ", pressure avg10 %s%%", a[2]}' /proc/pressure/memory
+  fi
+  echo
+}
+# Room for one more heavy command: enough available RAM. Without /proc (macOS) there is no gate.
+mem_ok() {
+  local avail
+  avail=$(mem_avail_mb)
+  [ -z "$avail" ] && return 0
+  [ "$avail" -ge $(( min_free_gb * 1024 )) ]
+}
+
 slot_lock() { if [ "$1" -eq 1 ]; then echo "$lock"; else echo "$lock.$1"; fi; }
 
 if [ "$#" -eq 0 ]; then
@@ -62,6 +105,16 @@ status() {
     else echo "slot $i/$slots: $(cat "$(slot_lock "$i").owner" 2>/dev/null || echo unknown)"; fi
     i=$(( i + 1 ))
   done
+  mem_line
+}
+# Number of slots other than $1 that are held right now.
+others_busy() {
+  local i=1 n=0
+  while [ "$i" -le "$slots" ]; do
+    if [ "$i" -ne "$1" ] && ! slot_free "$i"; then n=$(( n + 1 )); fi
+    i=$(( i + 1 ))
+  done
+  echo "$n"
 }
 say_waiting() {
   echo "run-heavy: all $slots heavy slot(s) busy, waiting; held by:" >&2
@@ -77,6 +130,70 @@ low_priority() {
   if command -v nice >/dev/null 2>&1; then $limit nice -n 10 "$@"; else $limit "$@"; fi
 }
 
+# Run the command in its own systemd user scope (every descendant stays in its cgroup, also one that called
+# setsid), else in its own session; stop what it leaves behind when it ends or when this wrapper is stopped.
+scope=""
+if [ "${AI_DEV_TEAM_KEEP_CHILDREN:-0}" != "1" ] && command -v systemd-run >/dev/null 2>&1 \
+  && systemd-run --user --scope --quiet true >/dev/null 2>&1; then
+  scope="ai-dev-team-heavy-$$-$(date +%s)"
+fi
+child=""
+leftover_pids() {
+  if [ -n "$scope" ]; then
+    local cg
+    cg=$(systemctl --user show -p ControlGroup --value "$scope.scope" 2>/dev/null)
+    [ -n "$cg" ] && cat "/sys/fs/cgroup$cg/cgroup.procs" 2>/dev/null
+  elif [ -n "$child" ] && command -v pgrep >/dev/null 2>&1; then
+    pgrep -s "$child" 2>/dev/null
+  fi
+}
+stop_leftovers() {
+  [ "${AI_DEV_TEAM_KEEP_CHILDREN:-0}" = "1" ] && return 0
+  local pids="" p name names=""
+  for p in $(leftover_pids); do
+    [ "$p" = "$$" ] && continue
+    name=$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | cut -c1-120)
+    [ -z "$name" ] && name=$(ps -o comm= -p "$p" 2>/dev/null)
+    [ -z "$name" ] && continue
+    if printf '%s' "$name" | grep -Eq "$keep"; then continue; fi
+    pids="$pids $p"
+    names="$names
+  $name"
+  done
+  [ -z "$pids" ] && return 0
+  # shellcheck disable=SC2086
+  kill -TERM $pids 2>/dev/null
+  sleep 1
+  # shellcheck disable=SC2086
+  kill -KILL $pids 2>/dev/null
+  echo "run-heavy: stopped $(echo $pids | wc -w) process(es) the command left running (a leak to report, COST-39):" >&2
+  printf '%s\n' "$names" | sed '/^$/d' | sort | uniq -c | sort -rn | head -n 10 >&2
+}
+run_command() {
+  if [ -n "$scope" ]; then
+    if command -v nice >/dev/null 2>&1; then
+      systemd-run --user --scope --quiet --collect --unit="$scope" -- $limit nice -n 10 "$@" <&0 &
+    else
+      systemd-run --user --scope --quiet --collect --unit="$scope" -- $limit "$@" <&0 &
+    fi
+  elif [ "${AI_DEV_TEAM_KEEP_CHILDREN:-0}" != "1" ] && command -v setsid >/dev/null 2>&1; then
+    # A background child of this script is not a group leader, so setsid runs in it without forking:
+    # its pid is the new session id.
+    setsid $limit nice -n 10 "$@" <&0 &
+  else
+    low_priority "$@" <&0 &
+  fi
+  child=$!
+  wait "$child"
+  rc=$?
+  stop_leftovers
+}
+on_signal() {
+  [ -n "$child" ] && kill -TERM "$child" 2>/dev/null
+  stop_leftovers
+  exit "$1"
+}
+
 timed_out() {
   echo "run-heavy: timed out after ${run_s}s and was stopped: $*" >&2
   echo "run-heavy: report it as hung (which test or step was running), do not rerun it unchanged" >&2
@@ -86,6 +203,7 @@ if command -v flock >/dev/null 2>&1; then
   # Take the first free slot; check again every 2 s until AI_DEV_TEAM_LOCK_WAIT.
   start=$(date +%s)
   announced=0
+  mem_announced=0
   got=0
   while [ "$got" -eq 0 ]; do
     i=1
@@ -95,8 +213,17 @@ if command -v flock >/dev/null 2>&1; then
       exec 9>&-
       i=$(( i + 1 ))
     done
+    # A second or later concurrent heavy command also needs free RAM; the first always runs.
+    if [ "$got" -ne 0 ] && ! mem_ok && [ "$(others_busy "$got")" -gt 0 ]; then
+      exec 9>&-
+      got=0
+      if [ "$mem_announced" -eq 0 ]; then
+        echo "run-heavy: a slot is free but available RAM is under ${min_free_gb} GB, waiting; $(mem_line)" >&2
+        mem_announced=1
+      fi
+    fi
     [ "$got" -ne 0 ] && break
-    if [ "$announced" -eq 0 ]; then say_waiting; announced=1; fi
+    if [ "$announced" -eq 0 ] && [ "$mem_announced" -eq 0 ]; then say_waiting; announced=1; fi
     if [ $(( $(date +%s) - start )) -ge "$wait_s" ]; then
       echo "run-heavy: waited ${wait_s}s for a heavy slot" >&2
       exit 75
@@ -104,10 +231,11 @@ if command -v flock >/dev/null 2>&1; then
     sleep 2
   done
   printf "%s  [%s, since %s]\n" "$*" "$PWD" "$(date +%H:%M:%S)" > "$(slot_lock "$got").owner" 2>/dev/null
-  # 9>&-: the command does not inherit the lock, so daemons it leaves behind
-  # (Gradle, Flutter, test containers) cannot hold the slot after it exits.
-  low_priority "$@" 9>&-
-  rc=$?
+  trap 'on_signal 130' INT
+  trap 'on_signal 143' TERM
+  # 9>&-: the command does not inherit the lock, so daemons it keeps (Gradle, Flutter, test containers)
+  # cannot hold the slot after it exits.
+  run_command "$@" 9>&-
   exec 9>&-
   [ "$rc" -eq 124 ] && [ -n "$limit" ] && timed_out "$@"
   exit "$rc"
@@ -168,9 +296,8 @@ release() {
 }
 printf "%s  [%s, since %s]\n" "$*" "$PWD" "$(date +%H:%M:%S)" > "$owner_file" 2>/dev/null
 trap release EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-low_priority "$@"
-rc=$?
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+run_command "$@"
 [ "$rc" -eq 124 ] && [ -n "$limit" ] && timed_out "$@"
 exit "$rc"
