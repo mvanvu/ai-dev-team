@@ -13,10 +13,10 @@
 //   --scale <n>        also run phone widths (< 768) with the root font size multiplied by n (default 1.3; 1 disables)
 //   --allow <selector> ignore elements matching this CSS selector and their descendants (repeatable)
 //   --touch <px>       on phone widths, report controls whose hit area is smaller than px x px (44 for the
-//                      web, 48 for Android-sized app mockups); the hit area is probed with elementFromPoint, so
+//                      web, 48 for Android-sized app screens); the hit area is probed with elementFromPoint, so
 //                      padding and ::before/::after extensions of the control count
 //   --empty <px>       report a column of a multi-column row (flex row or grid) whose content ends more than
-//                      px above its neighbours' (COMPACT-10), and empty spacer blocks taller than px (REAL-11)
+//                      px above its neighbours (REAL-11), and empty spacer blocks taller than px (REAL-11)
 //   --scrollbars       report scroll containers, the page included, that keep the browser's default scrollbar
 //                      (scrollbar-width and scrollbar-color both auto) (REAL-10)
 //   --contrast         report boundary-defining elements (form controls, buttons, role=button/checkbox/radio/tab,
@@ -224,7 +224,7 @@ export function findOverflow(arg = []) {
           const own = contentBottom(k)
           if (!Number.isFinite(own)) continue
           const band = lineBottom - own
-          if (band > empty) offenders.push({ rule: 'COMPACT-10', kind: `empty-band-${Math.round(band)}px`, el: describe(k) })
+          if (band > empty) offenders.push({ rule: 'REAL-11', kind: `empty-band-${Math.round(band)}px`, el: describe(k) })
         }
       }
     }

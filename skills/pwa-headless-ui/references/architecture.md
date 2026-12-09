@@ -4,7 +4,7 @@
 1. Directory layout
 2. The template contract
 3. Template provider (Vue / React)
-4. Core component examples (Vue / React)
+4. Core component example (Vue; React differences)
 5. Template pack example
 6. Adaptive shells
 7. Enforcing the boundaries
@@ -109,27 +109,9 @@ export function useTemplate() {
 }
 ```
 
-**React**
-```tsx
-// src/ui/template/provider.tsx
-import { createContext, useContext, useEffect, type ReactNode } from 'react'
-import type { UiTemplate } from './contract'
+**React** differs only in the mechanism: `provider.tsx` holds a `createContext<UiTemplate | null>(null)`, a `UiProvider({ template, children })` that renders the context provider and sets `document.documentElement.dataset.template` in a `useEffect` on `template.name`, and a `useTemplate()` that reads the context and throws when it is missing.
 
-const Ctx = createContext<UiTemplate | null>(null)
-
-export function UiProvider({ template, children }: { template: UiTemplate; children: ReactNode }) {
-  useEffect(() => { document.documentElement.dataset.template = template.name }, [template.name])
-  return <Ctx.Provider value={template}>{children}</Ctx.Provider>
-}
-
-export function useTemplate() {
-  const t = useContext(Ctx)
-  if (!t) throw new Error('UiTemplate not provided — wrap the app in <UiProvider>')
-  return t
-}
-```
-
-## 4. Core component examples
+## 4. Core component example
 
 **Vue 3 + Reka UI**
 ```vue
@@ -156,54 +138,7 @@ const cls = computed(() => template.value.recipes.button({ variant: props.varian
 </template>
 ```
 
-```vue
-<!-- src/ui/core/UiDialog.vue -->
-<script setup lang="ts">
-import { DialogRoot, DialogTrigger, DialogPortal, DialogOverlay, DialogContent, DialogTitle, DialogDescription, DialogClose } from 'reka-ui'
-import { useTemplate } from '@/ui/template/provider'
-
-defineProps<{ title: string; description?: string }>()
-const open = defineModel<boolean>('open', { default: false })
-const t = useTemplate()
-</script>
-
-<template>
-  <DialogRoot v-model:open="open">
-    <DialogTrigger as-child><slot name="trigger" /></DialogTrigger>
-    <DialogPortal>
-      <DialogOverlay :class="t.recipes.dialog.overlay" />
-      <DialogContent :class="t.recipes.dialog.content">
-        <DialogTitle :class="t.recipes.dialog.title">{{ title }}</DialogTitle>
-        <DialogDescription v-if="description" :class="t.recipes.dialog.description">{{ description }}</DialogDescription>
-        <slot />
-        <DialogClose :class="t.recipes.dialog.close" aria-label="Close">✕</DialogClose>
-      </DialogContent>
-    </DialogPortal>
-  </DialogRoot>
-</template>
-```
-
-**React + Radix UI**
-```tsx
-// src/ui/core/UiButton.tsx
-import { forwardRef, type ButtonHTMLAttributes } from 'react'
-import { Slot } from 'radix-ui'
-import { useTemplate } from '@/ui/template/provider'
-import type { ButtonVariant, Size } from '@/ui/template/contract'
-
-type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: ButtonVariant; size?: Size; block?: boolean; asChild?: boolean
-}
-
-export const UiButton = forwardRef<HTMLButtonElement, Props>(
-  ({ variant = 'primary', size = 'md', block = false, asChild = false, type = 'button', className, ...rest }, ref) => {
-    const t = useTemplate()
-    const Comp = asChild ? Slot.Root : 'button'
-    // className is accepted only for layout (margin/grid placement) from feature code, never for visuals.
-    return <Comp ref={ref} type={asChild ? undefined : type} className={[t.recipes.button({ variant, size, block }), className].filter(Boolean).join(' ')} {...rest} />
-  },
-)
-```
+**React + Radix UI**: `UiButton.tsx` is a `forwardRef` component that renders `Slot.Root` from `radix-ui` when `asChild`, else `<button>`, with `className` from `t.recipes.button({ variant, size, block })`. A `className` prop from feature code is appended only for layout (margin, grid placement), never for visuals. Multi-part components (dialog, sheet) wrap the primitive's parts the same way, one recipe slot per part.
 
 ## 4a. Pagination (`UiPagination`)
 
@@ -273,17 +208,7 @@ export function paginationRange(
 }
 ```
 
-```css
-/* src/styles/app.css — map variables into Tailwind v4 utilities once, shared by all templates */
-@import 'tailwindcss';
-@theme inline {
-  --color-bg: var(--color-bg);
-  --color-fg: var(--color-fg);
-  --color-primary: var(--color-primary);
-  --color-primary-fg: var(--color-primary-fg);
-  --radius-control: var(--radius-control);
-}
-```
+The variables are mapped into Tailwind v4 utilities once, for all templates, in `src/styles/app.css` (`@import 'tailwindcss'; @theme inline { --color-bg: var(--color-bg); … }`).
 
 ```ts
 // src/templates/default/recipes/button.ts
@@ -307,16 +232,7 @@ const button = tv({
 export const buttonRecipe: UiRecipes['button'] = (p) => button(p)
 ```
 
-```ts
-// src/templates/default/index.ts
-import './tokens.css'
-import type { UiTemplate } from '@/ui/template/contract'
-import { buttonRecipe } from './recipes/button'
-// ...other recipes and shells
-export const defaultTemplate: UiTemplate = { name: 'default', recipes: { button: buttonRecipe, /* … */ } as UiTemplate['recipes'], shells: { mobile: MobileShell, desktop: DesktopShell } }
-```
-
-Do not use `as` casts in real templates — the cast above only abbreviates the example. The point of the contract is that the compiler checks completeness.
+`src/templates/default/index.ts` imports `tokens.css` and exports a `UiTemplate` built from the recipes, shells and motion — typed, with no `as` cast, so the compiler checks completeness.
 
 ## 6. Adaptive shells
 
@@ -358,5 +274,5 @@ export default [
 3. Templates hold no behavior or business logic; a template-only task changes nothing outside `src/templates/`.
 4. Every registered template implements the full `UiTemplate` contract — type-check passes with all templates.
 5. A new core component has behavior tests (roles, keyboard, events) and a recipe in every template.
-6. Every state in the UI spec is implemented (loading, empty, error, success, disabled; `offline` and `reconnecting` for mobile apps).
+6. Every state in the UI spec is implemented (loading, empty, error, success, disabled; `offline` and `reconnecting` for mobile apps per `connectivity.md` §3).
 7. The screen is verified at 360px and 1280px, mobile layout written first.

@@ -30,11 +30,10 @@
 
 ## 3. Permissions
 
-Every lifecycle action is guarded by a permission: view the trash, restore, delete permanently, edit (incl. activate/deactivate), move to trash. **This guide names no permission keys** — the project's own permission scheme defines them, and the **server returns the permission keys that apply** (section 8); the frontend never hard-codes or derives them.
+Every lifecycle action is guarded by a permission: view the trash, restore, delete permanently, edit (incl. activate/deactivate), move to trash. This guide names no permission keys: the project's own scheme defines them, returned by the server per section 8.
 
 - Seeing the trash never implies changing it: restore and delete permanently each need their own permission **and** the view-trash permission — a caller who cannot see the trash cannot act in it. Missing permission → `403`.
 - The entity's other visibility rules still apply inside the trash.
-- The UI hides the Trash filter option when the returned permissions do not include viewing the trash (hidden, not disabled); the API refuses regardless.
 
 ## 4. Restore
 
@@ -61,7 +60,7 @@ Every soft-deleting list has a status select in its filter bar:
 | (none) | live rows, active or not | everyone |
 | Active | `?active=true` | everyone |
 | Inactive | `?active=false` | everyone |
-| Trash | `?trash=true` | users whose returned permissions include viewing the trash |
+| Trash | `?trash=true` | users whose returned permissions include viewing the trash (hidden, not disabled, for others; the API refuses regardless) |
 
 The frontend keeps one `status` value (`active | inactive | trash`) in the list query state (URL on the page) and maps it to these parameters. Pickers offer Active/Inactive only — a trashed record cannot be chosen — and usually fix `active=true` through `fixedFilters`.
 
@@ -89,7 +88,7 @@ Entity without `active` → trash actions only; without soft delete → its hard
 
 Same rules as a single row:
 - **Applicability from each row's returned permissions**: every button shows how many selected rows it would act on — "Move to trash (3/5)" — and is disabled at 0. Only applicable rows are sent; the toggle's refusal rules (own account, root) apply per row.
-- **Same confirmations**: Activate, Deactivate, Move to trash and Restore run without a confirmation question; Deactivate and Move to trash show an undo toast with the count ("3 moved to the trash · Undo"); Delete permanently warns it cannot be undone.
+- **Same confirmations** as §2, the undo toast carrying the count ("3 moved to the trash · Undo").
 - **Batch endpoint by default**: one request per bulk action (e.g. `POST /<entities>/bulk { action, ids }`, or one route per action). The server loads all ids in one query, runs the single-row permission and state checks per row in memory, writes each outcome group with one set-based statement in a transaction, writes audit/activity entries in bulk, caps the number of ids (≤ the list's maximum page size), and returns a per-row result (`id`, `ok`, error code). This satisfies `ai-dev-team:code-review-checklist` → `references/query-performance.md` (QUERY-3, QUERY-5).
 - **Exception**: while no batch endpoint exists yet, a selection of **≤ 20 rows** may run one request per row on the single-row routes (`PATCH`, `DELETE`, `/restore`, `/permanent`), a few at a time (concurrency ~4). Larger selections need the batch endpoint.
 - **Partial failure**: a failing row does not stop the others; one summary toast reports succeeded/failed counts, with the failure reasons available (expand or details).

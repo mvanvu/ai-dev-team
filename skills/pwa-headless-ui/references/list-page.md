@@ -65,7 +65,7 @@ interface ResourceListProps<Row> {
 
 ## 4. Filter bar, sorting, pagination
 
-- Soft-deleting resources have a status select (none / Active / Inactive / Trash — Trash only when the server-returned permissions allow viewing the trash), per `record-lifecycle.md` §6.
+- Soft-deleting resources have the status select of `record-lifecycle.md` §6.
 - Filter bar: search input (debounced ~300ms, grows to fill), **Filters** button opening a menu/sheet with the resource's filter fields (label shows the single active value or a count), **Reset filters** (only when something is set), **Reload**, **Columns**.
 - Filter fields that select records of another resource use that resource's picker (`<Resource>Picker multiple`) — the same pattern recursively.
 - Sorting is server-side: clicking a sortable header sets `order` (e.g. `name asc`); the table never re-sorts the current page locally.
@@ -74,12 +74,11 @@ interface ResourceListProps<Row> {
 ## 5. State: URL query only (filters), localStorage only for columns
 
 `useListQuery(defaults, { syncUrl })`:
-- **Filters are never saved to localStorage** (or sessionStorage / IndexedDB). The URL query is their only home on a page.
+- **Filters are never saved to localStorage** (or sessionStorage / IndexedDB); the URL query is their only home on a page. Column visibility is the only list preference kept in localStorage (section 3).
 - **Page (`syncUrl: true`)**: filters, search, order, page and page size are read from and written to the URL query params through the router's history (`router.replace` / `history.replaceState`), so the current view is a shareable link, survives reload, and is restored when the user comes back to the list with Back from a detail page. Using `replace` keeps typing and paging from piling up history entries.
 - Only non-default values are written (`?status=active&page=3`, no `?page=1`); unknown or invalid params fall back to defaults and are dropped from the URL.
 - Opening the list from the menu (no query) shows the defaults — the previous session's filters are not brought back.
 - **Picker (`syncUrl: false`)**: everything stays in memory; opening a picker must never change the page's URL. Each opening starts from defaults + `fixedFilters`.
-- Column visibility is the only list preference kept in localStorage (section 3).
 - One state change → one request; in-flight requests are cancelled when the query changes (AbortController / TanStack Query keys).
 
 ## 6. Picker input and modal
@@ -118,7 +117,7 @@ Row actions (the `⋮` menu), the active switch and the bulk bar follow `ai-dev-
 
 ## 8. API contract (plan)
 
-Every list endpoint used by a list component provides: `limit` + `offset` (or `page` + `pageSize`) with a server-enforced maximum, `search`, `order` restricted to an allowlist of fields, the resource's filters, `ids` for resolving picker labels, and a response `{ items, total }`. The server returns the permission keys that apply — the user's permissions for the resource and, per item, the actions allowed on it — in the project's own naming, so the frontend does not guess.
+Every list endpoint used by a list component provides: `limit` + `offset` (or `page` + `pageSize`) with a server-enforced maximum, `search`, `order` restricted to an allowlist of fields, the resource's filters, `ids` for resolving picker labels, and a response `{ items, total }`. Permission keys come with it per `record-lifecycle.md` §8.
 
 ## 9. Tests and checks
 

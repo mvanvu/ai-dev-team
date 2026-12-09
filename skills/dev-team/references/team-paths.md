@@ -12,7 +12,7 @@ The team keeps its state inside the project repository, in one folder, `.ai-dev-
 ## 1. The four paths
 | Name | What | Value |
 |---|---|---|
-| `TEAM_BIN` | team scripts: `run-heavy.sh`, `rule-checks.sh`, `overflow-check.mjs` | the installed plugin's `skills/project-profiling/references/` |
+| `TEAM_BIN` | every team script the skills name (`run-heavy.sh`, `rule-checks.sh`, `overflow-check.mjs`, `golden-diff.py`, `device-preview.mjs`, `plugin-update.sh`, …) | the installed plugin's `skills/project-profiling/references/` |
 | `TEAM_STATE` | this project's state, kept across runs: `project-profile.md`, `local.md` (this machine's values, git-ignored), `seed/`, `flows/`, archived workspaces `workspace_<YYYYMMDD-HHMM>/` | `<repo root>/.ai-dev-team` |
 | `TEAM_WS` | the current run: spec, plan, UI spec, threat model, task board, task notes, QC report, `design/` (Artifact page sources), `qa-artifacts/`, ledgers | `$TEAM_STATE/workspace` |
 | `TEAM_TOOLS` | QA tools shared by all projects on this machine (a Playwright install when the project has none) | `${XDG_STATE_HOME:-~/.local/state}/ai-dev-team/qa-tools` |
@@ -33,13 +33,13 @@ for p in '**/qa-artifacts/' '**/sheets/' '**/*.png' '**/*.jpg' '**/*.jpeg' '**/*
 done
 ( cd "$root" && "${TEAM_BIN:?resolve TEAM_BIN first}/rule-checks.sh" tracked-media --fix )  # images an older ignore file let into the index
 ( cd "$root" && "$TEAM_BIN/rule-checks.sh" env-drift )  # keys .env lacks against .env.example (names only)
-( cd "$root" && "$TEAM_BIN/rule-checks.sh" stray-team-files )  # .superpowers/, _workspace*/, mockup code in the source tree: move them (§4)
+( cd "$root" && "$TEAM_BIN/rule-checks.sh" stray-team-files )  # .superpowers/, _workspace*/, design files in the source tree: move them (§4)
 echo "TEAM_STATE=$TEAM_STATE TEAM_WS=$TEAM_WS TEAM_TOOLS=$TEAM_TOOLS"
 ```
 
 `TEAM_BIN` is `<dev-team skill base directory>/../project-profiling/references`, resolved to an absolute path (the base directory is printed at the top of the loaded `dev-team` skill). Without it, use the newest `~/.claude/plugins/cache/*/ai-dev-team/*/skills/project-profiling/references`.
 
-Every brief starts with the four absolute values (`TEAM_BIN=… TEAM_STATE=… TEAM_WS=… TEAM_TOOLS=…`), plus `PLAYWRIGHT_DIR=<profile playwright_dir>` when the task uses a browser. Agents never recompute them and never use relative paths for team files. Shell state does not carry over between tool calls, so commands use the absolute paths, not the variable names.
+Every brief carries the four absolute values as one `export TEAM_BIN=… TEAM_STATE=… TEAM_WS=… TEAM_TOOLS=…` line (plus `PLAYWRIGHT_DIR` when the task uses a browser; dev-team **Brief skeleton** line 1). Shell state does not carry over between tool calls, so agents put that line in front of every command that uses the variables; agents never recompute the values and never use relative paths for team files.
 
 ## 3. What is committed
 - Everything under `.ai-dev-team/` is meant to be committed with the work it belongs to — profile, spec, plan, UI spec, board, notes, ledgers, design page sources, seeds, flows — except generated images and video — `qa-artifacts/`, contact `sheets/`, screenshots and recordings (`*.png`, `*.jpg`, `*.webp`, `*.mp4`, `*.webm`) — which are large and rebuilt on demand; `.ai-dev-team/.gitignore` leaves them out. Design page sources stay committed as their HTML and data files; images a design needs come from the project's own assets or licensed sources and are not committed.
@@ -54,13 +54,13 @@ Before anything else, when team files of an older version exist:
 1. `~/.local/state/ai-dev-team/projects/<slug>/` (state kept outside the repo; `<slug>` is the repo root path with every character other than a letter or digit replaced by `-`) → `.ai-dev-team/`: profile, `workspace/`, `workspace_*/`, `seed/`, `flows/` (keep the newer file when both exist). Leave the old folder in place and tell the user it can be deleted.
 2. `.claude/team/project-profile.md` → `.ai-dev-team/project-profile.md`; delete `.claude/team/run-heavy.sh`, `rule-checks.sh`, `overflow-check.mjs`; remove `.claude/team/` when empty.
 3. `_workspace/` → `$TEAM_WS/` (or `$TEAM_STATE/workspace_<timestamp>/` when `$TEAM_WS` is not empty); each `_workspace_*/` → `$TEAM_STATE/`.
-4. `.superpowers/` (mockups, brainstorm and plan files written by `superpowers` during a team run) → `$TEAM_WS/design/` and `$TEAM_WS/`; ask first when the user keeps their own files there. This is checked on every run (`rule-checks.sh stray-team-files`), not only after an upgrade: skills and agents keep writing there.
+4. `.superpowers/` (design sketches, brainstorm and plan files written by `superpowers` during a team run) → `$TEAM_WS/design/` and `$TEAM_WS/`; ask first when the user keeps their own files there. This is checked on every run (`rule-checks.sh stray-team-files`), not only after an upgrade: skills and agents keep writing there.
 5. Profile commands that hold `.claude/team/<script>` or a versioned plugin path are rewritten to `$TEAM_BIN/<script>`. Lines the team added to `.git/info/exclude` (`_workspace/`, `_workspace_*/`, `.claude/team/`) are removed.
 6. Machine fields in the committed profile (`playwright_dir`, `heavy_workers`, an app URL with a port, local tool paths) move to `$TEAM_STATE/local.md`; a field written twice keeps the newer value, once, in front matter. Absolute paths of a machine in committed team files (`/home/<user>/<repo>/…`) are rewritten once to repo-relative paths — one `sed` over `.ai-dev-team/`, not a hand edit per file.
 
 ## 5. Rules for every agent
 - Team files (notes, reports, screenshots, design page sources, throwaway scripts and specs, files of third-party skills run by the team such as `.superpowers/`) are written only under `TEAM_STATE` / `TEAM_WS`, and downloaded tools only under `TEAM_TOOLS` — never anywhere else in the repo. The rest of the repo receives only the code and tests the task asks for; approved designs live as Artifacts (`ai-dev-team:ui-ux-design` → `references/design-gate.md` §4).
-- **Native mode** (the leader session started by vr-ide with `AI_DEV_TEAM_NATIVE=1`; dev-team SKILL → Native tools (vr-ide)): the task board is `$TEAM_WS/board-<feature>.json`, owned by vr-ide, and `$TEAM_WS/02_tasks*.md` is its rendering. The leader writes a new board markdown once, the first board tool call imports it, and from then on only the board tools change it: the guard lets the leader (never an agent) write a board markdown only while no `board-<feature>.json` exists beside it, and denies every other Edit / Write of the board files, the leader's and its agents'. Run-level note lines live in `$TEAM_WS/notes-<feature>.md`, always writable. Env `1` without the `mcp__vr-ide-team__*` tools means stop and tell the user, never the prose board edits. Without the env both stay as above: the board markdown is the board.
+- **Native mode** (the leader session started by vr-ide with `AI_DEV_TEAM_NATIVE=1`; dev-team SKILL → Native tools (vr-ide)): the task board is `$TEAM_WS/board-<feature>.json`, owned by vr-ide, and `$TEAM_WS/02_tasks*.md` is its rendering. The leader writes a new board markdown once, the first board tool call imports it, and from then on only the board tools change it: the guard lets the leader (never an agent) write a board markdown only while no `board-<feature>.json` exists beside it, and denies every other Edit / Write of the board files, the leader's and its agents'. Env `1` without the `mcp__vr-ide-team__*` tools means stop and tell the user, never the prose board edits. Without the env both stay as above: the board markdown is the board.
 - Commands run with the project root as the working directory; the scripts find the project from there.
 - Files the agent writes under `TEAM_STATE` / `TEAM_WS` name other files by repo-relative path (§3).
 - A tool that can only write to its own output directory (some browser MCP servers) saves there, and the agent moves the file to `$TEAM_WS/qa-artifacts/` right away.

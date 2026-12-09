@@ -20,7 +20,7 @@ When the user agrees, a short research step turns the request into concrete, sou
   - **Product and UX** — 4–6 comparable products or public examples: main flows, what users expect as standard, what sets products apart. Skipped when the request has no UI.
   - **Technical** — first what the repo and the systems it talks to already have (`$TEAM_STATE/capabilities.md`, the profile, existing integrations), then common approaches and libraries with current versions (official docs, release pages) and what fits this stack.
   - **Risk** — security, automated abuse, data and legal constraints, failure cases the request implies.
-- Lens agents: a general-purpose agent or `reviewer` on `sonnet` with WebSearch/WebFetch, read-only in the repo; each has a hard limit of about 4 minutes and 10 searches and returns what it has when the limit is reached. One synthesis agent on `opus` (or `fable` under the run's Fable policy for a greenfield product) merges the lens notes into the output below in about 2 minutes. All of them count against `max_agents` as verifiers.
+- Lens agents: a general-purpose agent or `reviewer` on `sonnet` with WebSearch/WebFetch, read-only in the repo; each has a hard limit of about 4 minutes and 10 searches and returns what it has when the limit is reached. One synthesis agent on `opus` (or `fable` under the run's Fable policy for a greenfield product) merges the lens notes into the output below in about 2 minutes. All of them count against `max_verifiers`.
 - Lens notes go to `$TEAM_WS/00_research/<lens>.md`; the synthesis to `$TEAM_WS/00_research.md`.
 
 ## 3. Output

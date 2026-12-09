@@ -36,3 +36,11 @@ In native mode the leader:
 4. **User questions** — `ask_user` instead of AskUserQuestion; one open question at a time, answered later with `check`.
 5. **Checkpoints** — at every watchdog checkpoint (Unattended runs step 6) and after each worker report the leader calls `agent_status` (stuck, limited or failed workers, open questions to answer with `agent_send`) and `next_ready` (what to start next) before it posts the board line.
 6. **Stalled rows** — a row in `stalled` means vr-ide's watchdog stopped its worker after a long time with no output; nothing runs on it. The leader reads the task notes, then re-spawns the row with `spawn_agent` (the row goes back to its working status) or moves it with `board_set_status`; it never waits for that worker.
+
+## Workers
+A developer, reviewer or qc that has the worker tools (`report_done`, `ask_leader`, `run_heavy`, `heavy_status`) is a vr-ide headless worker and follows its agent file's **Headless worker (vr-ide)** section plus these rules:
+- **Report**: it cannot write `$TEAM_WS`, so its result goes through `report_done` with the full notes text in it; that replaces the final-message report and the notes file. Called once, last.
+- **Questions**: `ask_leader`, never the user and never `SendMessage`; one open question at a time.
+- **Heavy commands** only through `run_heavy` (followed with `heavy_status`, no `sleep` loop); never `run-heavy.sh` or a build, test or lint command that may be heavy run directly.
+- **Board and notes**: never edits the board (`02_tasks*.md`, `board-*.json`) or any notes file (`notes-*.md`, `04_dev_*`, `05_qc_*`, `review_*`); vr-ide and the leader own them.
+- **Worktree**: works only inside its worktree (its start directory); never reads or writes another worktree or the main checkout.

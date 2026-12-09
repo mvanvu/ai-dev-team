@@ -47,7 +47,7 @@ const results = await pipeline(
   args.dimensions,
   d => slot(() => agent(
     `Final ${d} review of the feature. Follow the ${SKILL[d]} skill.\n${ctx}\nReturn findings JSON only; empty array if none.`,
-    { agentType: REVIEWER, model: 'opus', label: `review:${d}`, phase: 'Review', schema: FINDINGS }))
+    { agentType: REVIEWER, model: 'opus', effort: 'high', label: `review:${d}`, phase: 'Review', schema: FINDINGS }))
     .then(r => (r ? r.findings.map(f => ({ ...f, dimension: d })) : null)),
   findings => findings === null ? null : parallel(findings.map(f => () =>
     SERIOUS.includes(f.severity)

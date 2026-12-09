@@ -23,7 +23,7 @@ Uses Pillow when the machine has it (fast); otherwise the standard library only 
 Exit: 0 nothing flagged, 1 flags found, 64 usage error.
 
 Pair mode (--pair): compares built screenshots (<build_dir>) with reference images (<reference_dir>: the
-approved mockup or design-source screenshots). Files are matched by file-name stem, or by a --pair-map file
+approved design-source screenshots). Files are matched by file-name stem, or by a --pair-map file
 with one `build_stem reference_stem` per line (blank lines and # comments ignored; unmapped stems still match
 by name). Each pair gets one row on its screen's contact sheet in <out> (default
 .ai-dev-team/workspace/qa-artifacts/golden-pair/): reference left, build right, both scaled to the same

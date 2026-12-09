@@ -2,8 +2,6 @@
 
 Use for any acceptance criterion that is only observable in a browser: UI flows, screen states, responsive layout, PWA behavior (install, offline, update prompt), console errors, network calls from the frontend.
 
-The engine order favors the lightest browser that can prove the criterion, so qc does not load the machine with a full desktop Chrome when a headless one is enough.
-
 ## Contents
 1. Engine selection & connection
 2. Session rules
@@ -39,10 +37,10 @@ Lightpanda is a headless browser without a graphical rendering engine: it runs J
 1. Runner, in this order:
    - The project's Playwright e2e setup (project profile) — add or run specs there for the task's criteria; a project with screens and no suite gets one first (dev-team `BASE-55`).
    - Use `PLAYWRIGHT_DIR` from the brief (the profile's `playwright_dir`); never search the file system for a Playwright install. Reach states through the profile's `ui_flows` scripts. One task's checks run from one script that takes a list of flows (shared helpers in one `lib.mjs`, one browser launch, one result line per flow), extended for the next check, never a new script and a new browser launch per check; waits use Playwright's own waits, never `until pgrep … sleep` (`COST-3`).
-   - Otherwise a QC script outside the project manifest: set up once in `$TEAM_TOOLS` (`npm init -y && npm i -D playwright@latest`), install only the shell `npx playwright install chromium --only-shell`, and keep scripts in `$TEAM_WS/qa-artifacts/`. Never add dependencies to the project for QA scripts.
+   - Otherwise a QC script outside the project manifest, kept in `$TEAM_WS/qa-artifacts/`, run with Playwright from `PLAYWRIGHT_DIR`. No `PLAYWRIGHT_DIR` in the brief, or no Playwright there: report `QC_BLOCKED` to the leader, who installs it (`BASE-17`); never install it yourself or add dependencies to the project for QA scripts.
 2. Launch `chromium.launch({ headless: true })` (do not set a `channel`, which would switch to full Chrome). Use a `browser.newContext()` per scenario with the mobile device descriptor (`devices['Pixel 7']`, `devices['iPhone 15']`) for mobile runs.
    Full Chrome in new headless mode (`channel: 'chromium'` or `--headless=new`) only when a criterion depends on what the shell lacks (built-in PDF viewer, a browser feature the shell omits) or the shell's result differs from the user's Chrome; say why in the report. The shell renders layout and screenshots like Chrome.
-3. **WebKit** for criteria that depend on iOS Safari / WKWebView behavior (PWA on iOS, Capacitor iOS, safe areas, iOS-only CSS): `npx playwright install webkit`. If WebKit's system libraries are missing (install needs root via `--with-deps`), report those criteria `not-run` with the command the user must run; do not use `sudo`.
+3. **WebKit** for criteria that depend on iOS Safari / WKWebView behavior (PWA on iOS, Capacitor iOS, safe areas, iOS-only CSS), from the same `PLAYWRIGHT_DIR`; WebKit missing there goes to the leader like Playwright itself (`BASE-17`). If WebKit's system libraries are missing (install needs root via `--with-deps`), report those criteria `not-run` with the command the user must run; do not use `sudo`.
 4. Run scripts and e2e through `$TEAM_BIN/run-heavy.sh` (they launch a browser process); close the browser in a `finally` block.
 5. Capabilities used: `page.setViewportSize`, `page.screenshot({ fullPage: true })`, `context` option `recordVideo` for multi-step flows, `page.on('console' | 'pageerror' | 'requestfailed' | 'response')`, `context.setOffline(true|false)`, `context.serviceWorkers()` (Chromium), `page.route()` to block an API host. Native dialogs never freeze it: handle with `page.on('dialog', (d) => d.accept())` when a flow needs one.
 
@@ -63,7 +61,7 @@ Uses the user's real desktop Chrome, so it is the heaviest option and is shared 
 **None available**: mark browser-only criteria `not-tested`, state the reason, and tell the leader what the user can enable: Lightpanda (headless criteria), Node + `npx playwright install chromium --only-shell` (visual criteria), or the Claude in Chrome extension.
 
 ## 2. Session rules
-- Browser budget: `ai-dev-team:dev-team` → `references/resource-budget.md` (`COST`). P and M runs go through `run-heavy.sh` with one launch covering all URLs and widths; only Lightpanda runs may overlap with other agents. Stop every process you started.
+- Browser budget, launches and cleanup: `ai-dev-team:dev-team` → `references/resource-budget.md` §2 and §3.
 - Claude in Chrome (A) is shared with the user: only one agent drives it at a time (the leader serializes it); never reuse tab IDs from another session; create your own tab with `tabs_create_mcp` and close it when done; only touch the user's existing tabs if the leader says the user asked for it.
 - In A, do not trigger `alert` / `confirm` / `prompt` dialogs — they freeze the extension. Before clicking anything that may open one, check with `javascript_tool`; if it uses a native dialog, test that path on P instead. If a dialog does open, stop and report that the user must dismiss it.
 - Filter console output for `error|warn|Uncaught` instead of dumping everything.
@@ -85,9 +83,7 @@ Run every UI criterion at mobile first, then desktop (`page.setViewportSize` / d
 - Mobile: 390×844 (also 360×800 for narrow Android when layout is tight); use `isMobile` + `hasTouch` device descriptors on P
 - Tablet (if the spec mentions it): 768×1024
 - Desktop: 1280×800
-Check at each size: correct shell (bottom nav vs sidebar), no horizontal scroll, touch targets ≥ 44px, all UI-spec states reachable (loading, empty, error, success, disabled; offline and reconnecting for mobile apps).
-
-At both mobile sizes also run the compact-layout checks (`ai-dev-team:pwa-headless-ui` → `references/compact-layout.md` §7) on P with worst-case content (longest locale, long unbroken strings, large amounts) and again at font scale 130%: `$TEAM_BIN/overflow-check.mjs` reports no offenders, adjacent button pairs that fit share one row, icon/text rows leave no dead space. Attach the contact sheet per screen (`--sheet`).
+Check at each size the correct shell (bottom nav vs sidebar) and the UI-spec states (step 4 of the skill). Overflow, touch targets and empty space are the `SWEEP` and `COMPACT` checks with worst-case content, mobile cells also at font scale 130% (`resource-budget.md` §3, `ai-dev-team:pwa-headless-ui` → `references/compact-layout.md` §7).
 
 ## 5. PWA checks in the browser (P on Chromium, A as fallback)
 - Manifest and service worker: `page.evaluate(() => navigator.serviceWorker.getRegistration())` resolves with an active worker (or `context.serviceWorkers()`); `link[rel=manifest]` present.
@@ -107,5 +103,5 @@ Add to the QC report per criterion: engine used (L/P-chromium/P-webkit/M/A, plus
 | Claude in Chrome extension not connected after self-connect | Use the next engine in the criterion's order, or `not-tested` for interactive-only criteria |
 | Page doesn't load / dev server fails | Capture the server log, report `QC_BLOCKED` |
 | Native dialog froze Chrome (A) | Stop; report that the user must dismiss it in Chrome |
-| Flaky step (timing) | Wait for a concrete condition (text/element) and retry once; then report as flaky |
-| Waiting for a queued heavy command | Run `run-heavy.sh` in the foreground — it queues by itself; no `sleep` or `pgrep` loops (`COST-4`) |
+| Flaky step (timing) | Wait for a concrete condition (text/element) and rerun once; then classify (`COST-21`) and quarantine a flake (`COST-28`) |
+| Waiting for a queued heavy command | Run `run-heavy.sh` in the foreground — it queues by itself; no `sleep` or `pgrep` loops (`COST-3`) |

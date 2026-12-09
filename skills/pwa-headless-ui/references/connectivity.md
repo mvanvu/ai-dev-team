@@ -16,12 +16,7 @@
 
 ## 1. Behavior contract
 
-| Event | App behavior |
-|---|---|
-| Connection lost | Within ~2s (debounced): show the offline banner; screens without cached data switch to the offline screen; online-only actions are disabled with a reason; mutations are queued where the design allows |
-| While offline | Probe with backoff (section 5); cached content stays readable; a **Retry** button runs a probe immediately |
-| Connection back | Hide the offline UI, return to the route the user was on (never reset to home), refetch active data, replay queued mutations, reconnect realtime channels, show a short "Back online" toast |
-| App returns to foreground | Re-check connectivity immediately, then follow the matching row above |
+Connection lost → within ~2s (debounced, §2) the offline UI of §3. While offline → probes with backoff (§5), cached content stays readable. Connection back → the reconnect sequence of §4, on the route the user was on (never reset to home). App returns to foreground → re-check at once (§5).
 
 One `ConnectivityService` (or provider/store) in the app shell owns this state; screens read `status: 'online' | 'offline' | 'checking'` from it and never call the network APIs themselves.
 
@@ -54,7 +49,6 @@ On the transition to online, in order:
 
 ## 5. Retry pacing (protect the server)
 
-Thousands of devices coming back at once must not become a self-inflicted DDoS:
 - Probes and realtime reconnects use exponential backoff with full jitter: 1s, 2s, 4s… capped at 30s.
 - OS "online" events, app resume and the Retry button trigger one immediate probe and reset the backoff.
 - No probing while the app is in the background.

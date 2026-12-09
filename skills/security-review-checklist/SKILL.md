@@ -1,6 +1,6 @@
 ---
 name: security-review-checklist
-description: "Threat-modeling template and vulnerability review checklist (OWASP Top 10, OWASP API Top 10, OWASP MASVS for mobile, authn/authz, secrets, dependencies, automated abuse by scrapers/bots/AI crawlers and agents) with finding format and structured output. Used by the reviewer agent (task reviews, threat models, full audits) and the dev-team final review workflow. Also covers full codebase audits and pen-test style reviews (procedure, severity anchors, attack classes by domain) in its references."
+description: "Threat-model template and vulnerability checklist (OWASP, API Top 10, MASVS, authn/authz, secrets, dependencies, automated abuse) with finding format; full audits and pen-test reviews in its references. Used by the reviewer."
 ---
 
 # Security review checklist
@@ -19,7 +19,7 @@ description: "Threat-modeling template and vulnerability review checklist (OWASP
 
 ## Code review checklist
 1. **Injection** — SQL/NoSQL, OS command, LDAP, template injection; trace every untrusted input to its sink.
-2. **Broken access control** — authorization on every endpoint/handler/resolver; IDOR (object IDs from the client); privilege escalation via mass assignment. Trash/restore/purge need their own permission plus the view-trash permission (names follow the project's scheme) and purge only trashed rows; bulk/batch endpoints repeat every per-row authorization check and cap the number of ids (`ai-dev-team:technical-design` → `references/record-lifecycle.md`).
+2. **Broken access control** — authorization on every endpoint/handler/resolver; IDOR (object IDs from the client); privilege escalation via mass assignment. Trash, restore, purge and bulk actions: `ai-dev-team:technical-design` → `references/record-lifecycle.md` §3 and §9.
 3. **Authentication & sessions** — password storage (bcrypt/argon2), JWT validation (alg, expiry, signature), session fixation, CSRF on state-changing requests, rate limiting on login/OTP.
 4. **XSS & output** — unescaped output, `dangerouslySetInnerHTML`/`v-html`/`|raw`, unsafe URL schemes.
 5. **SSRF & redirects** — user-controlled URLs fetched server-side; open redirects.
@@ -45,11 +45,11 @@ Exploit: <preconditions and steps, at concept level>
 Impact: ...
 Fix: <concrete code-level fix>
 ```
-Severity: `critical | high | medium | low`. Verdict: `SECURE` or `ISSUES_FOUND`.
+Severity: `critical | high | medium | low`. Verdict: `SECURE` or `ISSUES_FOUND` (threat models, audits, workflow); a task review maps them to `APPROVED` / `CHANGES_REQUESTED`.
 
 ## Structured output (workflow)
 ```json
 { "findings": [ { "title": "", "file": "", "line": 0, "severity": "critical|high|medium|low", "cwe": "", "scenario": "", "fix": "" } ] }
 ```
 
-Never run exploits against real systems or third-party services; analysis is static plus local tests only. No load, stress, flood or fuzzing tools, active scanners or crawlers against any shared, staging or production system — see `references/automated-abuse.md` §11.
+Never run exploits, load tools, scanners or crawlers against real, shared, staging or third-party systems: `references/automated-abuse.md` §11.

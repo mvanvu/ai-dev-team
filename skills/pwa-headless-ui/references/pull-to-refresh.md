@@ -15,7 +15,7 @@
 ## 1. Behavior contract
 - Available only while the list is scrolled to the very top. Pulling down then shows a circular, platform-style indicator.
 - The indicator follows the finger with resistance (it moves less than the finger) and its arc / rotation grows with the pull distance, so the user sees how close they are to triggering.
-- Trigger threshold: **64–72px** of indicator travel. Crossing it gives one light haptic in the native app (not on the plain web, where the vibration API is unreliable and silent on iOS). Pulling back above the threshold before release cancels without refreshing.
+- Trigger threshold: **64–72px** of indicator travel. Crossing it gives one light haptic (`PTR-3`, `native-feel.md` §9). Pulling back above the threshold before release cancels without refreshing.
 - On release past the threshold: the indicator settles at its resting position and spins until the refresh finishes, then animates away. On release before the threshold: it springs back, nothing is fetched.
 - The current content stays on screen during the refresh — no skeleton, no blank list, no spinner replacing the list.
 - On failure the old content stays and a toast explains the error (with Retry when it makes sense). On success nothing extra is shown beyond the updated data.
@@ -43,7 +43,7 @@
 5. **No conflict with system gestures**: iOS edge swipe back and the Android back gesture take precedence at the screen edges.
 
 ## 5. Web / PWA / Capacitor (Vue, React)
-- One core component, `UiPullToRefresh`, wraps the screen's scroll container: props `onRefresh: () => Promise<unknown>` and `disabled`; it reads the threshold, spinner and motion values from the template, and calls `haptics.impact('light')` (`native-feel.md` §9) when crossing the threshold — a no-op on the web.
+- One core component, `UiPullToRefresh`, wraps the screen's scroll container: props `onRefresh: () => Promise<unknown>` and `disabled`; it reads the threshold, spinner and motion values from the template, and calls `haptics.impact('light')` (`native-feel.md` §9) when crossing the threshold.
 - It is active only in the installed PWA (`matchMedia('(display-mode: standalone)')`) and the native shell; in an ordinary browser tab it renders its children untouched and the browser's own pull to refresh works.
 - It renders a platform-style indicator from the template (Material circular indicator on Android, iOS-style activity indicator on iOS, chosen by the platform helper), not a custom brand animation.
 - It disables itself automatically when the overlay stack is not empty or `document.activeElement` is an editable element; features can add `disabled` for their own cases.
