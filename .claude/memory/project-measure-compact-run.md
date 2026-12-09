@@ -15,4 +15,4 @@ Static context loaded per role, before (facf5ed) → after, in bytes:
 
 **Why:** the user wants proof that the compaction makes runs faster and cheaper, not only smaller on disk.
 
-**How to apply:** after the next dev-team run on 1.0.53 or later (media-management is the first candidate), compare its tokens and turns per agent with a comparable task from an earlier run: use `rule-checks.sh agent-context` or the transcripts. Report the result, then delete this memory. Related: [[feedback-keep-plugin-compact]].
+**How to apply:** after the next dev-team run on 1.0.53 or later (media-management is the first candidate), compare its tokens and turns per agent with a comparable task from an earlier run: `rule-checks.sh run-cost <repo> <since>` (1.0.54) gives both runs' tables from the transcripts. 1.0.54 cut the leader's static context further on light-tier and follow-up routes (SKILL −10 KB, gates −5 KB). Report the result, then delete this memory. Related: [[feedback-keep-plugin-compact]].

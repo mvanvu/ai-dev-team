@@ -719,7 +719,7 @@ for role in ("developer", "reviewer", "qc"):
 
 
 # 16: compact context — size budgets, short descriptions, no sentence stated in two files
-BUDGETS = {"skills/dev-team/SKILL.md": 85_000, "skills/dev-team/references/rule-packs.md": 46_000}  # bytes; other files use the defaults below
+BUDGETS = {"skills/dev-team/SKILL.md": 72_000, "skills/dev-team/references/rule-packs.md": 46_000}  # bytes; other files use the defaults below
 DEFAULT_BUDGET = {"agent": 8_000, "skill": 20_000, "reference": 40_000}
 DESCRIPTION_MAX = 260
 SHARED_OK = ("applies only when the tools", "without them nothing in this section applies", "team files go only there",

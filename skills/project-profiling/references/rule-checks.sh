@@ -31,12 +31,18 @@
 #                           .ai-dev-team/ left out) as the start of task <id>, in .ai-dev-team/workspace/.task-base/;
 #                           uses a copy of the index, so the real index and the working tree are untouched
 #   task-diff <id> [git diff options] [-- paths]
+#                           not a check: the diff from task <id>'s start to the tree now (new untracked files
+#                           included); limit it to the task's files with `-- <paths>` when tasks run in parallel
 #   agent-context [project dir] [minutes]
 #                           COST-16   context size (input + cache tokens of the last turn) and turn count of every
 #                           agent of the newest leader session of the project (default: current dir) whose
 #                           transcript changed in the last <minutes> (default 30); `HANDOVER` past 300k
-#                           not a check: the diff from task <id>'s start to the tree now (new untracked files
-#                           included); limit it to the task's files with `-- <paths>` when tasks run in parallel
+#   run-cost [project dir] [since]
+#                           COST-40   not a check: tokens (fresh input, cache write, cache read, output), turns and
+#                           wall time of the leader and every agent, summed per agent, per task (T<n>, FR-<n>, C-<n> in
+#                           the spawn description), per model and in total; reads the newest leader session, or
+#                           every session of the project changed since <since> (ISO date-time, e.g.
+#                           2026-12-09T14:05) so a resumed run counts all its sittings
 #   related-tests <id> | -- <files...>
 #                           not a check: test files that import or name a changed source file of task <id> (or of
 #                           the files given after --), found by the file's name stem across every test file of the
@@ -381,6 +387,89 @@ for f in sorted(glob.glob(sub + "/agent-*.jsonl"), key=os.path.getmtime):
     print(f"agent-context {os.path.basename(f)[6:-6]} {ctx // 1000}k turns={turns} idle={age}m {desc}{flag}")
     rows += 1
 print(f"agent-context summary: {rows} agent(s) active in the last {int(minutes)} min")
+PY
+}
+
+run_cost() {
+  local dir="${1:-$PWD}" since="${2:-}"
+  python3 - "$dir" "$since" <<'PY'
+import json, os, sys, glob, re
+from datetime import datetime, timezone
+d, since = os.path.abspath(sys.argv[1]), sys.argv[2]
+base = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude"))
+proj = os.path.join(base, "projects", d.replace("/", "-").replace(".", "-"))
+sessions = sorted(glob.glob(proj + "/*.jsonl"), key=os.path.getmtime)
+if not sessions:
+    print(f"run-cost: no sessions under {proj}"); sys.exit(64)
+t0 = None
+if since:
+    try:
+        t0 = datetime.fromisoformat(since)
+        t0 = t0.astimezone(timezone.utc) if t0.tzinfo else t0.astimezone().astimezone(timezone.utc)
+    except ValueError:
+        print(f"run-cost: since must be an ISO date-time, got {since!r}"); sys.exit(64)
+    sessions = [s for s in sessions if datetime.fromtimestamp(os.path.getmtime(s), timezone.utc) >= t0]
+else:
+    sessions = sessions[-1:]
+FIELDS = ("in", "cw", "cr", "out", "turns")
+def empty(): return {"in": 0, "cw": 0, "cr": 0, "out": 0, "turns": 0, "models": set(), "first": None, "last": None}
+def stamp(o):
+    try: return datetime.fromisoformat(o.get("timestamp", "").replace("Z", "+00:00"))
+    except ValueError: return None
+def tally(path):
+    # Streamed replies repeat one message id per content block with the same usage: count each id once.
+    seen, r = {}, empty()
+    for line in open(path, errors="replace"):
+        try: o = json.loads(line)
+        except ValueError: continue
+        m = o.get("message")
+        if not (isinstance(m, dict) and m.get("role") == "assistant" and m.get("usage")) or m.get("model") == "<synthetic>":
+            continue
+        ts = stamp(o)
+        if t0 and ts and ts < t0:
+            continue
+        seen[m.get("id") or o.get("uuid")] = (m, ts)
+    for m, ts in seen.values():
+        u = m["usage"]
+        r["in"] += u.get("input_tokens") or 0; r["cw"] += u.get("cache_creation_input_tokens") or 0
+        r["cr"] += u.get("cache_read_input_tokens") or 0; r["out"] += u.get("output_tokens") or 0
+        r["turns"] += 1; r["models"].add(m.get("model", "?"))
+        if ts:
+            r["first"] = min(r["first"] or ts, ts); r["last"] = max(r["last"] or ts, ts)
+    return r
+def add(acc, r):
+    for f in FIELDS: acc[f] += r[f]
+    acc["models"] |= r["models"]
+    for f, pick in (("first", min), ("last", max)):
+        if r[f]: acc[f] = pick(acc[f] or r[f], r[f])
+def k(n): return f"{n / 1000:.0f}k" if n < 10_000_000 else f"{n / 1_000_000:.1f}M"
+def row(label, r):
+    wall = int((r["last"] - r["first"]).total_seconds() // 60) if r["first"] else 0
+    return (f"{label:<48} in={k(r['in'])} cache_w={k(r['cw'])} cache_r={k(r['cr'])} out={k(r['out'])}"
+            f" turns={r['turns']} wall={wall}m")
+per_task, per_model, total = {}, {}, empty()
+for s in sessions:
+    r = tally(s)
+    if r["turns"]:
+        print(row(f"run-cost leader {os.path.basename(s)[:8]}", r))
+        add(total, r); add(per_model.setdefault(",".join(sorted(r["models"])), empty()), r)
+    for f in sorted(glob.glob(s[:-6] + "/subagents/agent-*.jsonl"), key=os.path.getmtime):
+        r = tally(f)
+        if not r["turns"]:
+            continue
+        meta, desc, kind = f[:-6] + ".meta.json", "", "agent"
+        if os.path.exists(meta):
+            try:
+                mj = json.load(open(meta)); desc = mj.get("description", ""); kind = mj.get("agentType", kind).split(":")[-1]
+            except ValueError: pass
+        hit = re.search(r"\b([A-Z]{1,4}-\d+[a-z]?|[A-Z]?T\d+[a-z]?)\b", desc)
+        task = hit.group(1) if hit else "-"
+        print(row(f"run-cost agent {kind} {task} {desc[:20]}", r))
+        add(total, r); add(per_task.setdefault(task, empty()), r)
+        add(per_model.setdefault(",".join(sorted(r["models"])), empty()), r)
+for t, r in sorted(per_task.items()): print(row(f"run-cost task {t}", r))
+for mdl, r in sorted(per_model.items()): print(row(f"run-cost model {mdl}", r))
+print(row(f"run-cost total ({len(sessions)} session(s))", total))
 PY
 }
 
@@ -806,6 +895,7 @@ case "$check" in
   task-base) task_base ${@+"$@"} ;;
   task-diff) task_diff ${@+"$@"} ;;
   agent-context) agent_context ${@+"$@"} ;;
+  run-cost) run_cost ${@+"$@"} ;;
   disk) disk_check ${@+"$@"} ;;
   worktree-base) worktree_base ${@+"$@"} ;;
   worktree-team-files) worktree_team_files ${@+"$@"} ;;
