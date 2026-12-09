@@ -1,6 +1,6 @@
 ---
 name: pwa-headless-ui
-description: "Mobile-first Vue 3 / React PWA on headless core components with swappable templates, PWA setup, and the mobile platform choice (Flutter, Capacitor, native). Use to add a core component or template, set up the PWA, build a mobile app or configure Capacitor."
+description: "Mobile-first Vue 3 / React PWA on headless core components with swappable templates, PWA setup, mobile platform choice (Flutter, Capacitor, native). Use for core components, templates, PWA setup, mobile apps, Capacitor. Not for backend work or visual specs."
 ---
 
 # PWA + headless UI + Capacitor

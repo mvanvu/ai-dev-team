@@ -1,6 +1,6 @@
 ---
 name: ui-ux-design
-description: "Writes a web/mobile UI spec (flows, screens with all states, tokens, components, platform rules, accessibility) and runs design QA of built UI. Use for 'design screens', 'make a UI spec', 'review the UI against the design'."
+description: "Writes a web/mobile UI spec (flows, screens with all states, tokens, components, platform rules, accessibility) and runs design QA of built UI. Use for 'design screens', 'make a UI spec', 'review the UI against the design'. Not for backend or API design."
 ---
 
 # UI/UX design
@@ -47,4 +47,4 @@ platforms: web | ios | android
 ```
 
 ## Design QA
-Compare the implemented UI with the spec and with the design source side by side (`REAL-12`), from code and the contact sheets of this build from the developer and qc; capture only a state no sheet shows, through `$TEAM_BIN/run-heavy.sh` (`ai-dev-team:dev-team` → `references/resource-budget.md` §1). Report each deviation with `file:line` as `blocker` (missing state, broken flow, a11y failure), `major` (wrong token or layout at a breakpoint, a shape, proportion or density that differs from the approved design, a main task harder than the design) or `minor` (spacing/polish). Measured phone checks (overflow, clipping, touch targets, empty space, scrollbars, edge contrast) belong to qc; design QA files them only in a single-verifier pass. Return the `## Rule check T{id}` table for the rules `ai-dev-team:dev-team` → `references/rule-packs.md` §2 gives the reviewer (`REAL` and `EASE` except the qc-verified IDs, `COMPACT-13`): one row per rule ID, `pass | fail | n-o` with evidence (`file:line` or screenshot); a `fail` is a deviation with the rule ID in its title.
+Compare the implemented UI with the spec and with the design source side by side (`REAL-12`), from code and the contact sheets of this build from the developer and qc; capture only a state no sheet shows, through `$TEAM_BIN/run-heavy.sh` (`ai-dev-team:dev-team` → `references/resource-budget.md` §1). Report each deviation with `file:line` as `blocker` (missing state, broken flow, a11y failure), `major` (wrong token or layout at a breakpoint, a shape, proportion or density that differs from the approved design, a main task harder than the design) or `minor` (spacing/polish). Measured phone checks (overflow, clipping, touch targets, empty space, scrollbars, edge contrast) belong to qc; design QA files them only in a single-verifier pass. Return the `## Rule check T{id}` table for the rules `ai-dev-team:dev-team` → `references/rule-packs.md` §2 gives the reviewer (`REAL` and `EASE` except the qc-verified IDs, `GOLDEN-1`): one row per rule ID, `pass | fail | n-o` with evidence (`file:line` or screenshot); a `fail` is a deviation with the rule ID in its title.

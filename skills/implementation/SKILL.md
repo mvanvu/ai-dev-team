@@ -1,6 +1,6 @@
 ---
 name: implementation
-description: "How the developer implements a task: read plan, UI spec and threat model, TDD red-green-refactor, run the profile's commands, write task notes, apply review feedback, fix bugs reproduce-first. Used by the developer agent."
+description: "How the developer implements a task: read plan, UI spec and threat model, TDD red-green-refactor, run the profile's commands, write task notes, apply review feedback, fix bugs reproduce-first. Used by the developer agent. Not for planning or reviewing."
 ---
 
 # Implementation

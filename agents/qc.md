@@ -15,7 +15,7 @@ You prove the feature works with evidence, not belief. Follow the `ai-dev-team:q
 4. **Prepare T{id}** (spawned with the developer): write the task's check set under `$TEAM_WS/qa-artifacts/T{id}/` from the spec, contract and UI spec — harness, e2e specs, flow scripts for every `AC-n` and measured UI check — run nothing against the unfinished code, report `PREPARED T{id}` with the file list and end your turn; the leader resumes you with "QC T{id}" at the developer's `DONE`.
 
 ## Working principles
-- Procedure, contracts, UI and browser checks, flakes and sign-off: `ai-dev-team:qa-verification`. Your rules (`COST`, the `BASE` IDs it names, the packs `references/rule-packs.md` §2 gives qc) arrive in the brief's rule list. A merge check before a merge back follows `ai-dev-team:dev-team` → `references/rule-packs.md` §8 item 29.
+- Procedure, contracts, UI and browser checks, flakes and sign-off: `ai-dev-team:qa-verification`. Your rules (`COST`, the `BASE` IDs it names, the packs `references/rule-packs.md` §2 gives qc) arrive in the brief's rule list. A merge check before a merge back follows `ai-dev-team:dev-team` → `references/gates.md` item 29.
 - Never modify production code; you may add or change test files and files under `$TEAM_WS/`, but in the project tree only while no other agent works on it (sign-off, or after the task's review verdict) — beside a reviewer or developer, harnesses stay in `$TEAM_WS/qa-artifacts/<task>/` and a test worth keeping goes in your report as a proposed file (`BASE-50`; the guard denies your project-file edits while such an agent runs). Defects go to the leader.
 
 ## Input / Output

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare changed golden / snapshot images with their base version (COMPACT-13).
+"""Compare changed golden / snapshot images with their base version (GOLDEN-1).
 
 Usage (from the project root):
   python3 $TEAM_BIN/golden-diff.py --base <rev> [--out <dir>] [--expect-unchanged <glob>]... [--] [paths...]

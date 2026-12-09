@@ -705,7 +705,7 @@ for needle in ["mcp__vr-ide-team__", "AI_DEV_TEAM_NATIVE=1", "## Native tools (v
                "prose path of this skill", "ScheduleWakeup", "AskUserQuestion", "$TEAM_BIN/run-heavy.sh"]:
     if needle not in skill_text:
         problem(SKILL_MD, f"native tools / prose path text missing: {needle!r}")
-for rel in ("skills/dev-team/references/rule-packs.md", "skills/dev-team/references/team-paths.md"):
+for rel in ("skills/dev-team/references/gates.md", "skills/dev-team/references/team-paths.md"):
     if "AI_DEV_TEAM_NATIVE=1" not in (ROOT / rel).read_text(encoding="utf-8"):
         problem(ROOT / rel, "should state the native-mode board rule (AI_DEV_TEAM_NATIVE=1)")
 for role in ("developer", "reviewer", "qc"):
@@ -717,6 +717,36 @@ for role in ("developer", "reviewer", "qc"):
     if tools and "mcp__vr-ide-team__report_done" not in tools.group(1):
         problem(agent_md, "a tools allowlist should list the mcp__vr-ide-team__ worker tools")
 
+
+# 16: compact context — size budgets, short descriptions, no sentence stated in two files
+BUDGETS = {"skills/dev-team/SKILL.md": 85_000, "skills/dev-team/references/rule-packs.md": 46_000}  # bytes; other files use the defaults below
+DEFAULT_BUDGET = {"agent": 8_000, "skill": 20_000, "reference": 40_000}
+DESCRIPTION_MAX = 260
+SHARED_OK = ("applies only when the tools", "without them nothing in this section applies", "team files go only there",
+             "condensed and adapted from")  # gated worker lines every agent must carry; third-party notices
+for path in docs:
+    rel = str(path.relative_to(ROOT))
+    kind = "agent" if rel.startswith("agents/") else "skill" if path.name == "SKILL.md" else "reference"
+    limit = BUDGETS.get(rel, DEFAULT_BUDGET[kind])
+    size = len(path.read_bytes())
+    if size > limit:
+        problem(path, f"{size} bytes, over the {limit}-byte budget: move trigger-only text to a reference or "
+                      "replace restated rules with their check ID")
+    head = re.match(r"---\n(.*?)\n---", path.read_text(encoding="utf-8"), re.S)
+    desc = re.search(r"^description:\s*(.*)$", head.group(1), re.M) if head else None
+    if desc and len(desc.group(1)) > DESCRIPTION_MAX:
+        problem(path, f"description is {len(desc.group(1))} chars, over {DESCRIPTION_MAX} (loaded in every session)")
+seen = {}
+for path in docs:
+    text = re.sub(r"`[^`]*`", "x", path.read_text(encoding="utf-8"))
+    for sentence in re.split(r"(?<=[.;:])\s+|\n", text):
+        words = re.sub(r"[^a-z0-9 ]", "", sentence.lower()).split()
+        key = " ".join(words)
+        if len(words) < 12 or any(key.startswith(s) or s in key for s in SHARED_OK):
+            continue
+        if key in seen and seen[key] != path:
+            problem(path, f"sentence also in {seen[key].relative_to(ROOT)} — keep one copy, point to it: {key[:80]!r}")
+        seen.setdefault(key, path)
 
 if problems:
     print("\n".join(problems))

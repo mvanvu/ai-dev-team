@@ -1,6 +1,6 @@
 ---
 name: spec-writing
-description: "Writes a feature spec: goal, scope, Given/When/Then acceptance criteria, edge cases, constraints, has_ui/security_sensitive flags, open questions. Used by the dev-team leader, or for 'write a spec' or 'acceptance criteria'."
+description: "Writes a feature spec: goal, scope, Given/When/Then acceptance criteria, edge cases, constraints, has_ui/security_sensitive flags, open questions. Used by the dev-team leader, or for 'write a spec' or 'acceptance criteria'. Not for technical design."
 ---
 
 # Spec writing

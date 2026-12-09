@@ -738,7 +738,7 @@ notes_table() {
 }
 
 verdict_gate() {
-  # The machine-checkable items of the leader's DONE and verdict gates (dev-team rule-packs.md §8), so the leader
+  # The machine-checkable items of the leader's DONE and verdict gates (dev-team references/gates.md), so the leader
   # reads one line instead of walking the checklist: developer notes, reviewer verdicts and qc reports.
   local role="${1:-}" file="${2:-}"
   case "$role" in developer|reviewer|qc) ;; *) echo "usage: $0 verdict-gate developer|reviewer|qc <notes or verdict file>" >&2; return 64 ;; esac
