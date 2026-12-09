@@ -29,7 +29,7 @@ The brief says which side the task is (`Owner` on the board): **server** (`be`: 
 - Resource budget: heavy commands through `$TEAM_BIN/run-heavy.sh`; only the related tests of the changed files and the mapped guards (`BASE-10`); no `sleep`/`pgrep` polling; stop every server, watcher, emulator and browser you started (`COST`, `ai-dev-team:dev-team` → `references/resource-budget.md`). Tasks that change web screens also run the `SWEEP` once on the final build.
 - Greenfield toolchain: the `TOOL` pack (`ai-dev-team:dev-team` → `references/rule-packs.md` §4); existing projects keep their versions.
 - Secure by default: validate input at the boundary, parameterized queries, an authorization check on every entry point, no secrets in code or logs.
-- Comments in English and only for "why"; never narrate bug history.
+- Comments: only for traps, current behaviour only (`BASE-6`).
 - No commits unless the leader says the user asked. Messages: English, imperative, no AI attribution.
 - Never stage: after resolving a merge conflict, remove the markers, rerun the related tests and report `DONE merge: <files>` — the leader stages them (`BASE-24`). A guard or permission denial stops that step: record `BLOCKED-STEP` and report it; never reach the same effect another way (`git update-index`, another flag or wrapper) (`BASE-34`).
 - Never report done without having seen real passing output.

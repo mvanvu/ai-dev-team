@@ -72,6 +72,11 @@
 #   review-coverage <id> <review file>
 #                           BASE (verdict gate): changed files of task <id> that the review's "## Files read" table
 #                           does not mark read (rows marked part or grep only do not count)
+#   comments <id> | -- <files...>
+#                           BASE-6: added comment lines in code files of task <id> (or of the files given after --; with
+#                           no task base, the uncommitted changes against HEAD) that tell history — previously, no
+#                           longer, fixed a bug, now uses, changed from, round / quick pass / T<n> — as file:line; hits
+#                           are candidates for the reviewer (a `T1` type name is not history)
 #   notes-table <notes> [ID | PACK-m..n ...]
 #                           BASE (rule-packs.md §6, verdict gate 18): "## Rule compliance" rows whose first cell is not
 #                           exactly one rule ID (a pack name, a list), a status other than pass / n-a, or no evidence;
@@ -385,6 +390,50 @@ task_diff() {
   shift
   base=$(cat "$dir/$id" 2>/dev/null) || { echo "task-diff: no base for $id; the leader records it with task-base when the task starts" >&2; return 64; }
   git diff "$base" "$(task_tree)" ${@+"$@"}
+}
+
+# Keep in step with HISTORY_COMMENT and COMMENT_LINE in hooks/leader-guard.py.
+check_comments() {
+  local diff f
+  if [ "${1:-}" = "--" ]; then shift; diff=$(git diff -U0 HEAD -- "$@" 2>/dev/null)
+    for f in "$@"; do git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || diff+=$'\n'$(git diff -U0 --no-index /dev/null "$f" 2>/dev/null); done
+  elif [ -n "${1:-}" ] && [ -f ".ai-dev-team/workspace/.task-base/$1" ]; then diff=$(task_diff "$1" -U0) || return 64
+  elif [ -n "${1:-}" ]; then
+    git rev-parse --git-dir >/dev/null 2>&1 || { echo "comments: not a git repository and no task base for $1" >&2; return 64; }
+    echo "comments: no task base for $1 — using uncommitted changes against HEAD" >&2
+    diff=$(git diff -U0 HEAD 2>/dev/null)
+    while IFS= read -r f; do [ -n "$f" ] && diff+=$'\n'$(git diff -U0 --no-index /dev/null "$f" 2>/dev/null); done \
+      < <(git ls-files --others --exclude-standard | grep -v '^\.ai-dev-team/')
+  else echo "usage: $0 comments <task id> | -- <files...>" >&2; return 64; fi
+  report BASE-6 "$(printf '%s\n' "$diff" | python3 -c '
+import re, sys
+HISTORY = re.compile(
+    r"\b(previously|used to|no longer|anymore|bug ?fix(es)?|hotfix|workaround for (the )?(old|previous)"
+    r"|fixed (a |the |this )?(bug|issue|crash|regression)"
+    r"|was (changed|renamed|moved|removed|replaced|broken|wrong)"
+    r"|(changed|switched|migrated|renamed|moved) from"
+    r"|now (uses|returns|calls|handles|checks|supports|reads|writes)"
+    r"|(old|earlier|previous) (code|version|implementation|behaviou?r|logic)"
+    r"|(fix |review |qc )?round \d+|quick pass|T\d{1,3})\b", re.I)
+COMMENT = re.compile(r"^\s*(//|#(?![!\[{]|include\b|define\b|if|endif|else|pragma\b)|/\*|\*\s|--|<!--)|\s(//|#|--)\s")
+PROSE = (".md", ".mdx", ".txt", ".rst", ".json", ".lock", ".csv", ".svg", ".snap", ".golden", ".log", ".patch", ".diff")
+path, line = None, 0
+for raw in sys.stdin.read().splitlines():
+    if raw.startswith("+++ "):
+        name = raw[4:].strip()
+        path = None if name == "/dev/null" else re.sub(r"^[ab]/", "", name)
+        if path and (path.lower().endswith(PROSE) or path.startswith(".ai-dev-team/")):
+            path = None
+    elif raw.startswith("@@"):
+        m = re.search(r"\+(\d+)", raw)
+        line = int(m.group(1)) if m else 0
+    elif raw.startswith("+") and path:
+        text = raw[1:]
+        mark = COMMENT.search(text)
+        if mark and HISTORY.search(text[mark.start():]):
+            print(f"{path}:{line}: {text.strip()[:160]}")
+        line += 1
+')"
 }
 
 related_tests() {
@@ -742,6 +791,7 @@ case "$check" in
   guard-coverage) guard_coverage ${@+"$@"} ;;
   guard-line) guard_line ${@+"$@"} ;;
   review-coverage) review_coverage ${@+"$@"} ;;
+  comments) check_comments ${@+"$@"} ;;
   related-tests) related_tests ${@+"$@"} | sort -u ;;
   list-storage) check_list_storage ${@+"$@"} ;;
   commits) check_commits ${@+"$@"} ;;

@@ -44,7 +44,7 @@ Where a test is impractical (pure styling, config), state why in the task notes 
 - Security defaults: validate and normalize input at the boundary, parameterized queries, authorization check on every entry point, no secrets in code or logs, output encoding.
 - Data access: the number of queries (and client requests) must not grow with the number of rows — eager-load or batch relations, aggregate in SQL, write in bulk, and add a query-count test for each list, export and bulk path (`ai-dev-team:code-review-checklist` → `references/query-performance.md`).
 - UI: use design tokens and existing components; implement every state in the UI spec; meet the accessibility checklist.
-- Comments in English, explaining *why*; never describe bug history.
+- Comments: only for traps, current behaviour only (`BASE-6`).
 - Commits only when the user asked. Message: English, imperative, concise, no AI/Claude attribution.
 - Resolved conflict files are staged by the leader, never by you, also in a task worktree: report `DONE merge: <files>` (`BASE-24`). After a guard or permission denial, stop that step and report it; an equivalent command for the same effect (`git update-index --add` for a denied `git add`) is a workaround (`BASE-34`).
 

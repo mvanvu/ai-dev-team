@@ -50,9 +50,9 @@ def problem(path, message):
 
 
 def current_text(path):
-    """A doc's text without CLAUDE.md's change log: its rows record rules and sections as they were."""
+    """A doc's text."""
     text = path.read_text()
-    return text.split("\n## Change log", 1)[0] if path.name == "CLAUDE.md" and path.parent == ROOT else text
+    return text
 
 
 docs = sorted(list((ROOT / "agents").glob("*.md")) + list(SKILLS.rglob("*.md")))
@@ -141,8 +141,8 @@ for path in all_docs:
 
 # 6: version and frontmatter
 version = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())["version"]
-if f"| {version}:" not in (ROOT / "CLAUDE.md").read_text():
-    problem(ROOT / "CLAUDE.md", f"no change log row for version {version}")
+if f"| {version}:" not in (ROOT / "CHANGELOG.md").read_text():
+    problem(ROOT / "CHANGELOG.md", f"no change log row for version {version}")
 for path in list((ROOT / "agents").glob("*.md")) + list(SKILLS.glob("*/SKILL.md")):
     match = re.search(r"^name: (.+)$", path.read_text(), flags=re.M)
     expected = path.stem if path.parent.name == "agents" else path.parent.name
@@ -657,6 +657,37 @@ with tempfile.TemporaryDirectory() as tmp:
                 os.remove(path)
     if os.path.exists(os.path.join(tempfile.gettempdir(), f"ai-dev-team-leader-v2-{plain_sid}")):
         problem(GUARD, "AC-T10: a plain session must never be cached as a leader")
+
+# 15: BASE-6 — an edit may not add a comment line that tells history; plain comments and kept lines pass
+with tempfile.TemporaryDirectory() as tmp:
+    root = os.path.join(tmp, "repo")
+    os.makedirs(os.path.join(root, ".ai-dev-team", "workspace"))
+    os.makedirs(os.path.join(root, ".git"))
+    Path(root, ".ai-dev-team", "workspace", "02_tasks.md").write_text("# board\n")
+    Path(root, "a.py").write_text("x = 1\n# previously kept\n")
+    tx = os.path.join(tmp, "lead.jsonl")
+    Path(tx).write_text(SKILL_LOAD)
+    dev = {"cwd": root, "transcript_path": tx, "session_id": f"check-plugin-c-{os.getpid()}",
+           "agent_id": "a1", "agent_type": "ai-dev-team:developer"}
+    plain = {"cwd": root, "transcript_path": os.path.join(tmp, "none.jsonl"), "session_id": f"check-plugin-cp-{os.getpid()}",
+             "agent_id": "p1", "agent_type": "general-purpose"}
+    ed = lambda path, old, new: {"tool_name": "Edit", "tool_input": {"file_path": os.path.join(root, path),
+                                                                      "old_string": old, "new_string": new}}
+    for event, denied, label in [
+        (dict(dev, **ed("a.py", "x = 1", "x = 1  # previously 0")), True, "history: previously"),
+        (dict(dev, **ed("a.py", "x = 1", "// fixed a bug in T12\nx = 1")), True, "history: fixed a bug, task id"),
+        (dict(dev, **ed("a.py", "x = 1", "x = 1  # now uses the pool")), True, "history: now uses"),
+        (dict(dev, **ed("a.py", "x = 1", "x = 1  # cache key is per user; order matters")), False, "plain trap comment"),
+        (dict(dev, **ed("a.py", "x = 1", "x = 2")), False, "kept history comment untouched"),
+        (dict(dev, **ed("a.py", "x = 1", "x = previously_set  # count")), False, "history word outside the comment"),
+        (dict(dev, **ed("notes.md", "a", "# previously")), False, "markdown file"),
+        (dict(dev, **{"tool_name": "Write", "tool_input": {"file_path": os.path.join(root, "b.ts"),
+                                                            "content": "// no longer cached\n"}}), True, "Write new file"),
+        (dict(plain, **ed("a.py", "x = 1", "x = 1  # previously 0")), False, "not a team session"),
+    ]:
+        expect_hook(event, denied, f"BASE-6 {label}")
+    if "BASE-6" not in hook_reason(dict(dev, **ed("a.py", "x = 1", "x = 1  # previously 0"))):
+        problem(GUARD, "BASE-6 denial should name the rule")
 
 # 14: the native text names every vr-ide team tool and keeps the prose path; agents carry the worker section
 SKILL_MD = SKILLS / "dev-team" / "SKILL.md"

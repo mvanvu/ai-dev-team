@@ -6,7 +6,8 @@ change the project's files. This hook denies a leader tool call that would chang
 files, but commands that discard or move other people's work on the shared tree, kill processes by name or
 detach a process from the harness are denied for everyone, a leader spawn of a team agent without an explicit `model` is denied, as are shell writes into the team files that still
 expand a backtick. Agents may not write project files through inline node / python scripts or run `sed -i` over
-several files (COST-8). A qc agent may not write project files while a reviewer or developer of the session runs (BASE-50). A leader note line in the board or decisions whose
+several files (COST-8). A qc agent may not write project files while a reviewer or developer of the session runs (BASE-50). An edit that adds a
+comment line telling history (previously, fixed, now uses, task or round IDs) to a code file is denied (BASE-6). A leader note line in the board or decisions whose
 leading time is ahead of the clock is denied (note times come from `date`). Agents may not add a third browser script to a task's `qa-artifacts/` folder within 90 minutes.
 Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed. Any error lets the call through, except inside the native-mode rules.
 
@@ -1513,6 +1514,53 @@ def qc_write_denied(data, root):
     return ', '.join(others) or None
 
 
+# BASE-6: a new comment line in a code file may not tell history (what the code was, which task or round changed it).
+# Keep in step with HISTORY_COMMENT in project-profiling/references/rule-checks.sh.
+HISTORY_COMMENT = re.compile(
+    r"\b(previously|used to|no longer|anymore|bug ?fix(es)?|hotfix|workaround for (the )?(old|previous)"
+    r"|fixed (a |the |this )?(bug|issue|crash|regression)"
+    r"|was (changed|renamed|moved|removed|replaced|broken|wrong)"
+    r"|(changed|switched|migrated|renamed|moved) from"
+    r"|now (uses|returns|calls|handles|checks|supports|reads|writes)"
+    r"|(old|earlier|previous) (code|version|implementation|behaviou?r|logic)"
+    r"|(fix |review |qc )?round \d+|quick pass|T\d{1,3})\b", re.I)
+COMMENT_LINE = re.compile(r"^\s*(//|#(?![!\[{]|include\b|define\b|if|endif|else|pragma\b)|/\*|\*\s|--|<!--)"
+                          r"|\s(//|#|--)\s")
+PROSE_EXT = ('.md', '.mdx', '.txt', '.rst', '.json', '.lock', '.csv', '.svg', '.snap', '.golden', '.log', '.patch',
+             '.diff')
+HISTORY_REASON = (
+    "ai-dev-team guard (BASE-6): this edit adds a comment that tells history: {line!r}. A comment describes only "
+    "what the code does now, and only where it hides a trap (a non-obvious invariant, a required order, an outside "
+    "quirk). Drop the comment, or rewrite it about the current behaviour without previously / now uses / fixed / "
+    "task or round IDs; if the word is not history (a `T1` type name), rephrase the comment.")
+
+
+def history_comment(data, root):
+    """The first added comment line of an Edit / Write / MultiEdit on a code file that tells history, else None."""
+    target = _tool_target(data)
+    if not target or target.lower().endswith(PROSE_EXT):
+        return None
+    if inside(target, root) and os.path.relpath(target, root).split(os.sep, 1)[0] in ALLOWED_DIRS:
+        return None
+    if not inside(target, root) and not git_toplevel(target):
+        return None
+    try:
+        with open(target, encoding='utf-8', errors='ignore') as fh:
+            current = fh.read()
+    except OSError:
+        current = ''
+    old = set(current.splitlines())
+    tool_input = data.get('tool_input') or {}
+    for edit in (tool_input.get('edits') if data.get('tool_name') == 'MultiEdit' else [tool_input]) or []:
+        if isinstance(edit, dict):
+            old.update(str(edit.get('old_string') or '').splitlines())
+    for line in _edited_text(data, current).splitlines():
+        mark = None if line in old else COMMENT_LINE.search(line)
+        if mark and HISTORY_COMMENT.search(line[mark.start():]):
+            return line.strip()[:160]
+    return None
+
+
 NOTE_FILES = ('02_tasks.md', 'decisions.md')
 NOTE_TIME = re.compile(r"(?:^|\n|\\n|[/^|'\x22])[ \t]*-[ \t]+([01]\d|2[0-3]):([0-5]\d)\b")
 NOTE_WRITE = re.compile(r">>?|\btee\b|\b(?:perl|sed)\b[^\n]*\s-[A-Za-z]*i")
@@ -1928,6 +1976,11 @@ def main():
         others = qc_write_denied(data, root)
         if others:
             deny(QC_WRITE_REASON.format(others=others))
+            return
+    if tool in ('Edit', 'Write', 'MultiEdit') and (agent or leading_run(data)):
+        line = history_comment(data, root)
+        if line:
+            deny(HISTORY_REASON.format(line=line))
             return
     if agent and tool in ('Bash', 'Write') and extra_script_denied(data):
         deny(SCRIPT_REASON)

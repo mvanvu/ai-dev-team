@@ -1,2 +1,3 @@
 - [Bump version once per push](feedback-bump-version-once-per-push.md) — plugin version changes only right before a push, never per change/commit
 - [Plugin update reach](project-plugin-update-reach.md) — mid-run update applies hooks/scripts at once; rule text only after the skill is reloaded
+- [Enforce strict rules by hook](feedback-enforce-rules-by-hook.md) — mechanically checkable rules the user wants strict get a leader-guard deny + rule-checks counterpart + check-plugin cases
