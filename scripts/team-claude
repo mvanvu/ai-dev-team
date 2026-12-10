@@ -40,6 +40,11 @@ EOF
 }
 
 die() { printf 'team-claude: %s\n' "$1" >&2; exit "${2:-64}"; }
+# a Claude folder inside a project's team folder is a test's copy (qa-artifacts): its login is not the user's, and the
+# team's clean-up deletes it, so no account runs on it
+case "/${SHARED#/}/" in
+  */.ai-dev-team/*) die "CLAUDE_CONFIG_DIR is $SHARED, a folder inside a project's .ai-dev-team/: start from a shell without it (unset CLAUDE_CONFIG_DIR)" ;;
+esac
 # an account counts as signed in once `claude auth status` said so (the login may live in a file or a keychain);
 # the mark is the plugin's, so /ai-dev-team:account reads it on every system
 MARK=.team-signed-in

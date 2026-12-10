@@ -10,6 +10,12 @@ $State = if ($env:TEAM_CLAUDE_STATE) { $env:TEAM_CLAUDE_STATE } else { Join-Path
 $Shared = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $Home0 '.claude' }
 $Global = if ($env:CLAUDE_CONFIG_DIR) { Join-Path $env:CLAUDE_CONFIG_DIR '.claude.json' } else { Join-Path $Home0 '.claude.json' }
 $OrigConfig = $env:CLAUDE_CONFIG_DIR
+# a Claude folder inside a project's team folder is a test's copy (qa-artifacts): its login is not the user's, and the
+# team's clean-up deletes it, so no account runs on it
+if ($OrigConfig -and (($OrigConfig -replace '\\', '/') + '/') -match '/\.ai-dev-team/') {
+  [Console]::Error.WriteLine("team-claude: CLAUDE_CONFIG_DIR is $OrigConfig, a folder inside a project's .ai-dev-team\: start from a shell without it (Remove-Item Env:CLAUDE_CONFIG_DIR)")
+  exit 64
+}
 $Bin = if ($env:TEAM_CLAUDE_BIN) { $env:TEAM_CLAUDE_BIN } else { 'claude' }
 $NameRe = '^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$'
 $SessionRe = '^[A-Za-z0-9][A-Za-z0-9-]{7,63}$'

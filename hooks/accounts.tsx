@@ -3,7 +3,8 @@ import type { Register } from 'claude-code'
 // The account line under the prompt and the /ai-dev-team:account command.
 // scripts/team-claude (the launcher) owns the account folders and restarts Claude Code on another account; this
 // module reads what the launcher put in the environment, writes only switch requests and quota notes into the
-// accounts folder, and never reads a login.
+// accounts folder, and never reads a login. Who the session really runs as comes from its own credential (the
+// profile API through the session's credential handle), so the name and the quota on the line never disagree.
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$/
 const BAR = 8
@@ -12,6 +13,7 @@ const AUTO_MAX = 4 // automatic switches per hour
 const RETRY_MS = 60 * 60 * 1000 // an account an automatic switch left is not picked again within this
 const SHORT: Record<string, string> = { five_hour: '5h', seven_day: '7d', fable: 'Fable' }
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1'
+const PROFILE_URL = 'https://api.anthropic.com/api/oauth/profile'
 const USAGE_EVERY = 5 * 60_000 // the usage API, for the Fable limit and the quota before the first answer
 const USAGE_BACKOFF = 10 * 60_000
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
@@ -30,6 +32,8 @@ let switchFile = ''
 let windows: Window[] = [] // the session's own rate-limit figures (5h, 7d)
 let apiWindows: Window[] = [] // the usage API's (5h, 7d, Fable)
 let usageNext = 0
+let liveEmail = '' // the e-mail of the credential the session uses, from the profile API
+let fileEmail = '' // the e-mail the account folder's .claude.json records; differs when its login changed
 const live = { model: '', effort: '' }
 
 // when a window resets, on the local clock: "3:40 PM", "tomorrow 9:00 AM", "Mon 9:00 AM", "Dec 17 9:00 AM"
@@ -74,8 +78,14 @@ async function fetchUsage($: any): Promise<void> {
   usageNext = Date.now() + USAGE_EVERY
   const auth = await $.session.authorize().catch(() => null)
   if (!auth || auth.kind !== 'bearer') return
+  // the quota first, so the line fills before the name is checked
+  await fetchWindows($, auth.handle)
+  await fetchProfile($, auth.handle).catch(() => undefined)
+}
+
+async function fetchWindows($: any, handle: string): Promise<void> {
   const res = await $.http
-    .fetch(USAGE_URL, { auth: auth.handle, headers: { 'anthropic-beta': 'oauth-2025-04-20' }, timeoutMs: 10_000 })
+    .fetch(USAGE_URL, { auth: handle, headers: { 'anthropic-beta': 'oauth-2025-04-20' }, timeoutMs: 10_000 })
     .catch(() => null)
   if (!res || !res.ok) {
     usageNext = Date.now() + USAGE_BACKOFF
@@ -103,10 +113,43 @@ async function fetchUsage($: any): Promise<void> {
   $.ui.invalidate('ui.render')
 }
 
+// the account the credential belongs to: the line is named by it, and a quota note carries it
+async function fetchProfile($: any, handle: string): Promise<void> {
+  const res = await $.http
+    .fetch(PROFILE_URL, { auth: handle, headers: { 'anthropic-beta': 'oauth-2025-04-20' }, timeoutMs: 10_000 })
+    .catch(() => null)
+  if (!res || !res.ok) return
+  let email: unknown
+  try {
+    email = JSON.parse(res.text)?.account?.email
+  } catch {
+    return
+  }
+  if (typeof email !== 'string' || !email || email === liveEmail) return
+  liveEmail = email
+  await refreshName($)
+}
+
+// the label set with rename wins; else the credential's e-mail, else the folder's, else the id
+async function refreshName($: any): Promise<void> {
+  const known = findAccount(await accounts($).catch(() => []), account)
+  fileEmail = known?.email ?? ''
+  const labels = await readJson<Record<string, string>>($, `${root}/.names.json`, {})
+  accountName = labels[account] || liveEmail || fileEmail || account
+  $.ui.invalidate('ui.render')
+}
+
+// the folder records one account and the credential is another's: the quota shown is the credential's
+function mismatch(): string {
+  return liveEmail && fileEmail && liveEmail.toLowerCase() !== fileEmail.toLowerCase() ? fileEmail : ''
+}
+
 // the plain-text form, for /ai-dev-team:account list
 function line(): string {
   const model = live.model ? ` │ 🤖 ${shortModel(live.model)}${live.effort ? ` · ${live.effort}` : ''}` : ''
-  const head = `👤 ${accountName || account}${switchFile ? '' : ' (not via team-claude)'}${model}`
+  const other = mismatch()
+  const warn = other ? ` ⚠ login is not ${other}` : ''
+  const head = `👤 ${accountName || account}${warn}${switchFile ? '' : ' (not via team-claude)'}${model}`
   const shown = shownWindows()
   if (shown.length === 0) return `${head} │ quota after the first answer`
   return [head, ...shown.map(w => {
@@ -182,7 +225,10 @@ async function rename($: any, id: string, wanted: string): Promise<string> {
 
 async function saveQuota($: any): Promise<void> {
   if (!root || windows.length === 0) return
-  await $.fs.write(`${root}/.quota/${account}.json`, JSON.stringify({ at: Date.now(), windows })).catch(() => undefined)
+  // a note whose credential is not the folder's own account would be read as that account's quota: not written
+  if (mismatch()) return
+  const note = { at: Date.now(), email: liveEmail || fileEmail, windows }
+  await $.fs.write(`${root}/.quota/${account}.json`, JSON.stringify(note)).catch(() => undefined)
 }
 
 async function measure($: any, rateLimits: readonly { kind: string; percentUsed: number; resetsAt?: string }[]): Promise<void> {
@@ -206,8 +252,10 @@ async function requestSwitch($: any, target: string, prompt = '', shown = target
   return `Switching to ${shown}: Claude Code restarts on it and resumes this conversation.`
 }
 
-async function spent($: any, name: string): Promise<number | undefined> {
-  const note = await readJson<{ windows: Window[] }>($, `${root}/.quota/${name}.json`, { windows: [] })
+async function spent($: any, name: string, email: string): Promise<number | undefined> {
+  const note = await readJson<{ email: string; windows: Window[] }>($, `${root}/.quota/${name}.json`, { email: '', windows: [] })
+  // a note from another login of the same folder id (a default session on another config folder) is not this one's
+  if (note.email && email && note.email.toLowerCase() !== email.toLowerCase()) return 0
   let worst = 0
   for (const w of note.windows) {
     const resets = w.resetsAt ? Date.parse(w.resetsAt) : NaN
@@ -234,7 +282,7 @@ async function autoSwitch($: any): Promise<void> {
   let best: { id: string; name: string; load: number } | undefined
   for (const a of await accounts($)) {
     if (a.id === account || !a.signedIn || now - (auto.tried[a.id] ?? 0) < RETRY_MS) continue
-    const load = await spent($, a.id)
+    const load = await spent($, a.id, a.email)
     if (load !== undefined && (!best || load < best.load)) best = { id: a.id, name: a.name, load }
   }
   if (!best) {
@@ -256,7 +304,7 @@ export async function accountsStart($: any): Promise<void> {
   root = (await $.env.get('TEAM_CLAUDE_ROOT')) || `${home}/.local/state/ai-dev-team/accounts`
   const configDir = await $.env.get('CLAUDE_CONFIG_DIR')
   sharedGlobal = (await $.env.get('TEAM_CLAUDE_GLOBAL')) || (configDir && account === 'default' ? `${configDir}/.claude.json` : `${home}/.claude.json`)
-  accountName = findAccount(await accounts($).catch(() => []), account)?.name ?? account
+  await refreshName($)
   const usage = await $.session.usage().catch(() => undefined)
   await measure($, usage?.rateLimits ?? [])
   live.model = await $.session.model().catch(() => '')
@@ -281,6 +329,7 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
         {beneath}
         <Box flexDirection="row">
           <Text color="cyan" weight="bold">{`👤 ${accountName || account}`}</Text>
+          {mismatch() ? <Text color="yellow">{` ⚠ login is not ${mismatch()}`}</Text> : null}
           {switchFile ? null : <Text dimColor> (not via team-claude)</Text>}
           {live.model ? <Text color="gray"> │ </Text> : null}
           {live.model ? <Text color="magenta" weight="bold">{`🤖 ${shortModel(live.model)}`}</Text> : null}
