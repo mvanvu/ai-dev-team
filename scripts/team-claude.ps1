@@ -14,6 +14,9 @@ $Bin = if ($env:TEAM_CLAUDE_BIN) { $env:TEAM_CLAUDE_BIN } else { 'claude' }
 $NameRe = '^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$'
 $SessionRe = '^[A-Za-z0-9][A-Za-z0-9-]{7,63}$'
 $Mark = '.team-signed-in'
+$Helper = Join-Path $PSScriptRoot 'team-accounts.py'
+$Py = @('python3', 'python', 'py') | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
+if (-not $Py) { [Console]::Error.WriteLine('team-claude: Python 3 is needed (winget install Python.Python.3.12)'); exit 1 }
 # options whose value is the next argument; kept on a restart with their value
 $ValueOpts = @('--model', '--permission-mode', '--plugin-dir', '--add-dir', '--settings', '--setting-sources',
   '--mcp-config', '--agent', '--agents', '--effort', '--fallback-model', '--append-system-prompt', '--system-prompt',
@@ -26,6 +29,13 @@ function Fail([string]$Message, [int]$Code = 64) {
 }
 
 function Test-Name([string]$Name) { return ($Name -match $NameRe) -and ($Name -ne 'default') }
+
+# account names, ids and e-mails: scripts/team-accounts.py, shared with the bash launcher
+function Invoke-Names {
+  $out = & $Py -I $Helper $State $Global @args
+  $script:NamesCode = $LASTEXITCODE
+  return $out
+}
 
 # Claude Code itself is called at script level, never from a function whose result is kept: that would capture its
 # output and take the console away from it
@@ -50,11 +60,7 @@ function Initialize-Account([string]$Name) {
   $config = Join-Path $dir '.claude.json'
   if (-not (Test-Path -LiteralPath $config)) {
     # the shared global config without its sign-in, so the account starts signed out of the shared login
-    $data = $null
-    try { $data = Get-Content -Raw -LiteralPath $Global | ConvertFrom-Json } catch { $data = $null }
-    if ($null -eq $data) { $data = New-Object psobject }
-    foreach ($key in 'oauthAccount', 'primaryApiKey', 'customApiKeyResponses') { $data.PSObject.Properties.Remove($key) }
-    [IO.File]::WriteAllText($config, ($data | ConvertTo-Json -Depth 100))
+    Invoke-Names copy-config $Global $config | Out-Null
   }
   return $dir
 }
@@ -76,43 +82,68 @@ function Test-SignedIn([string]$Name) {
 $argv = @($args)
 $first = if ($argv.Count -gt 0) { [string]$argv[0] } else { '' }
 $second = if ($argv.Count -gt 1) { [string]$argv[1] } else { '' }
+$tail = if ($argv.Count -gt 1) { ($argv[1..($argv.Count - 1)] | ForEach-Object { [string]$_ }) -join ' ' } else { '' }
 switch ($first) {
   { $_ -in '-h', '--help', 'help' } {
     @'
-usage: team-claude [--account <name>] [claude options...]   run Claude Code on <name> (default: the shared login)
-       team-claude login <name>    sign <name> in once (the browser opens; finish the sign-in there)
-       team-claude list            the accounts and whether each is signed in
-       team-claude remove <name>   delete <name>'s folder and its login
-In a session: /ai-dev-team:account <name> switches, /ai-dev-team:account list lists, /ai-dev-team:account auto on|off sets the switch on a usage limit.
+usage: team-claude [--account <account>] [claude options...]   run Claude Code on an account (default: the shared login)
+       team-claude login [<name>]             sign an account in (the browser opens); without a name it is named by
+                                              its Claude e-mail; with the name of an existing account, sign it in again
+       team-claude list                       the accounts and whether each is signed in
+       team-claude rename <account> <name>    give an account (default included) another name
+       team-claude remove <account>           delete an account's folder and its login
+<account> is a name, the Claude e-mail or the folder id. In a session: /ai-dev-team:account (list, <account>,
+rename <name>, auto on|off).
 '@
     exit 0
   }
   'list' {
-    'default (the shared login)'
-    foreach ($dir in Get-ChildItem -Directory -LiteralPath $State -ErrorAction SilentlyContinue) {
-      if (-not (Test-Name $dir.Name)) { continue }
-      if (Test-Path -LiteralPath (Join-Path $dir.FullName $Mark)) { $dir.Name } else { "$($dir.Name) (not signed in)" }
+    foreach ($row in @(Invoke-Names list)) {
+      $id, $name, $email, $signed = ([string]$row).Split([char]0x1f)
+      $line = $name
+      if ($email -and $email -ne $name) { $line += " ($email)" }
+      if ($id -eq 'default') { $line += ', the shared login' }
+      if ($signed -ne 'yes') { $line += ', not signed in' }
+      $line
     }
     exit 0
   }
   'login' {
-    if (-not (Test-Name $second)) { Fail "login needs an account name: letters, digits, . _ - (not 'default')" }
-    $dir = Initialize-Account $second
+    $label = $tail
+    $id = if ($label) { [string](Invoke-Names resolve $label) } else { '' }
+    if ($id -eq 'default') { Fail 'the shared login is signed in with claude itself (/login), not here' }
+    if (-not $id) { $id = [string](Invoke-Names new-id) }
+    $dir = Initialize-Account $id
     Remove-Item -Force -LiteralPath (Join-Path $dir $Mark) -ErrorAction SilentlyContinue
-    [Console]::Error.WriteLine("team-claude: signing $second in; finish it in the browser.")
+    [Console]::Error.WriteLine('team-claude: signing in; finish it in the browser.')
     Set-Config $dir
     & $Bin auth login
     $code = $LASTEXITCODE
     Set-Config $OrigConfig
-    if ($code -ne 0) { Fail "sign-in of $second failed" 1 }
-    if (-not (Test-SignedIn $second)) { Fail "$second is still not signed in" 1 }
-    "team-claude: $second is signed in. Start it with: team-claude --account $second"
+    if ($code -ne 0) { Fail 'sign-in failed' 1 }
+    if (-not (Test-SignedIn $id)) { Fail 'still not signed in' 1 }
+    if ($id -like 'account-*') { $id = [string](Invoke-Names settle $id) }
+    if ($label -and [string](Invoke-Names resolve $label) -ne $id) {
+      Invoke-Names rename $id $label | Out-Null
+      if ($script:NamesCode -ne 0) { Fail 'signed in, but the name was refused' 1 }
+    }
+    $name = [string](Invoke-Names name $id)
+    "team-claude: $name is signed in. Start it with: team-claude --account `"$name`""
+    exit 0
+  }
+  'rename' {
+    if ($argv.Count -lt 3) { Fail 'usage: team-claude rename <account> <new name>' }
+    $new = ($argv[2..($argv.Count - 1)] | ForEach-Object { [string]$_ }) -join ' '
+    Invoke-Names rename $second $new | Out-Null
+    if ($script:NamesCode -ne 0) { exit $script:NamesCode }
+    "team-claude: $second is now called $new"
     exit 0
   }
   'remove' {
-    if (-not (Test-Name $second)) { Fail 'remove needs an account name' }
+    $second = [string](Invoke-Names resolve $tail)
+    if (-not $second) { Fail "no account $tail" 1 }
+    if ($second -eq 'default') { Fail 'the shared login is not removed here' }
     $dir = Join-Path $State $second
-    if (-not (Test-Path -LiteralPath $dir)) { Fail "no account $second" 1 }
     # links first, without following them, so nothing of the shared folder is deleted
     Get-ChildItem -Force -LiteralPath $dir | Where-Object { $_.LinkType } | ForEach-Object { $_.Delete() }
     Remove-Item -Recurse -Force -LiteralPath $dir
@@ -130,7 +161,9 @@ for ($i = 0; $i -lt $argv.Count; $i++) {
   elseif ($a -like '--account=*') { $account = $a.Substring(10) }
   else { $rest.Add($a) }
 }
-if ($account -ne 'default' -and -not (Test-Name $account)) { Fail "bad account name: $account" }
+$found = [string](Invoke-Names resolve $account)
+if (-not $found) { Fail "no account $account (team-claude list)" }
+$account = $found
 
 # what a restart keeps of the first command line: options and their values, never a prompt or another session
 $keep = New-Object System.Collections.Generic.List[string]
@@ -155,10 +188,14 @@ while ($true) {
   $env:TEAM_CLAUDE_ACCOUNT = $account
   $env:TEAM_CLAUDE_ROOT = $State
   $env:TEAM_CLAUDE_SWITCH = $switchFile
+  $env:TEAM_CLAUDE_GLOBAL = $Global
   $configDir = $OrigConfig
   if ($account -ne 'default') {
     $configDir = Initialize-Account $account
-    if (-not (Test-SignedIn $account)) { Fail "$account is not signed in: team-claude login $account" }
+    if (-not (Test-SignedIn $account)) {
+      $name = [string](Invoke-Names name $account)
+      Fail "$name is not signed in: team-claude login `"$name`""
+    }
   }
   Set-Config $configDir
   & $Bin @run
@@ -174,7 +211,7 @@ while ($true) {
   if (-not (($target -eq 'default' -or (Test-Name $target)) -and $session -match $SessionRe)) {
     Fail "ignored a broken switch request (account '$target', session '$session')" $code
   }
-  [Console]::Error.WriteLine("team-claude: $account -> $target, resuming the conversation")
+  [Console]::Error.WriteLine("team-claude: $([string](Invoke-Names name $account)) -> $([string](Invoke-Names name $target)), resuming the conversation")
   $account = $target
   $run = @($keep) + @('--resume', $session)
   if ($prompt) { $run += $prompt }

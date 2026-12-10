@@ -10,35 +10,108 @@ const BAR = 8
 const SPENT = 95 // a window at or past this percent counts as spent
 const AUTO_MAX = 4 // automatic switches per hour
 const RETRY_MS = 60 * 60 * 1000 // an account an automatic switch left is not picked again within this
-const SHORT: Record<string, string> = { five_hour: '5h', seven_day: '7d' }
+const SHORT: Record<string, string> = { five_hour: '5h', seven_day: '7d', fable: 'Fable' }
+const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1'
+const USAGE_EVERY = 5 * 60_000 // the usage API, for the Fable limit and the quota before the first answer
+const USAGE_BACKOFF = 10 * 60_000
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const INSTALL = 'https://raw.githubusercontent.com/mvanvu/ai-dev-team/master'
 const CONTINUE = 'The account was switched after a usage limit; continue the work where it stopped.'
 
 type Window = { kind: string; pct: number; resetsAt?: string }
 type Auto = { enabled: boolean; tried: Record<string, number>; switches: number[] }
 
-let account = 'default'
+let account = 'default' // the folder id; what the user sees is accountName
+let accountName = ''
+let sharedGlobal = '' // the shared login's .claude.json, for its e-mail
 let root = ''
 let switchFile = ''
-let windows: Window[] = []
+let windows: Window[] = [] // the session's own rate-limit figures (5h, 7d)
+let apiWindows: Window[] = [] // the usage API's (5h, 7d, Fable)
+let usageNext = 0
+const live = { model: '', effort: '' }
 
-function left(resetsAt?: string): string {
-  const ms = resetsAt ? Date.parse(resetsAt) - Date.now() : NaN
-  if (!(ms > 0)) return ''
-  const h = Math.floor(ms / 3_600_000)
-  const m = Math.floor((ms % 3_600_000) / 60_000)
-  return h >= 24 ? `${Math.floor(h / 24)}d${h % 24}h` : h > 0 ? `${h}h${m}m` : `${m}m`
+// when a window resets, on the local clock: "3:40 PM", "tomorrow 9:00 AM", "Mon 9:00 AM", "Dec 17 9:00 AM"
+function resetClock(resetsAt?: string): string {
+  const at = resetsAt ? new Date(resetsAt) : null
+  if (!at || isNaN(at.getTime()) || at.getTime() <= Date.now()) return ''
+  const h = at.getHours()
+  const time = `${h % 12 || 12}:${String(at.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  const days = Math.round((day(at) - day(new Date())) / 86_400_000)
+  if (days <= 0) return time
+  if (days === 1) return `tomorrow ${time}`
+  if (days < 7) return `${DAYS[at.getDay()]} ${time}`
+  return `${MONTHS[at.getMonth()]} ${at.getDate()} ${time}`
 }
 
+// "claude-opus-5-5[1m]" -> "Opus 5.5 [1m]"
+function shortModel(id: string): string {
+  const bare = id.replace(/^claude-/, '').replace(/-\d{8}$/, '')
+  const m = bare.match(/^([a-z]+)-(\d+)-(\d+)(.*)$/)
+  if (!m) return bare
+  return `${m[1]!.charAt(0).toUpperCase()}${m[1]!.slice(1)} ${m[2]}.${m[3]}${m[4] ? ` ${m[4]}` : ''}`
+}
+
+// green below 50%, yellow from 50, orange from 80, red from 95
+function loadColor(pct: number): string {
+  return pct >= 95 ? 'red' : pct >= 80 ? '#ff8700' : pct >= 50 ? 'yellow' : 'green'
+}
+
+// 5h and 7d from the session's own figures when it has them (fresher), else from the usage API; then Fable
+function shownWindows(): { name: string; pct: number; until: string }[] {
+  const pick = (kind: string) => windows.find(w => w.kind === kind) ?? apiWindows.find(w => w.kind === kind)
+  return ['five_hour', 'seven_day', 'fable'].map(pick).filter((w): w is Window => !!w).map(w => ({
+    name: SHORT[w.kind] ?? w.kind,
+    pct: Math.max(0, Math.min(100, Math.round(w.pct))),
+    until: resetClock(w.resetsAt),
+  }))
+}
+
+async function fetchUsage($: any): Promise<void> {
+  if (Date.now() < usageNext) return
+  usageNext = Date.now() + USAGE_EVERY
+  const auth = await $.session.authorize().catch(() => null)
+  if (!auth || auth.kind !== 'bearer') return
+  const res = await $.http
+    .fetch(USAGE_URL, { auth: auth.handle, headers: { 'anthropic-beta': 'oauth-2025-04-20' }, timeoutMs: 10_000 })
+    .catch(() => null)
+  if (!res || !res.ok) {
+    usageNext = Date.now() + USAGE_BACKOFF
+    return
+  }
+  let data: any
+  try {
+    data = JSON.parse(res.text)
+  } catch {
+    return
+  }
+  const found: Window[] = []
+  for (const kind of ['five_hour', 'seven_day']) {
+    const lim = data?.[kind]
+    if (lim && lim.utilization !== undefined && lim.utilization !== null) {
+      found.push({ kind, pct: Number(lim.utilization), resetsAt: lim.resets_at ?? undefined })
+    }
+  }
+  for (const lim of Array.isArray(data?.limits) ? data.limits : []) {
+    if (lim?.kind === 'weekly_scoped' && /fable/i.test(String(lim.scope?.model?.display_name ?? '')) && lim.percent !== undefined) {
+      found.push({ kind: 'fable', pct: Number(lim.percent), resetsAt: lim.resets_at ?? undefined })
+    }
+  }
+  apiWindows = found
+  $.ui.invalidate('ui.render')
+}
+
+// the plain-text form, for /ai-dev-team:account list
 function line(): string {
-  const head = `👤 ${account}${switchFile ? '' : ' (not via team-claude)'}`
-  const shown = windows.filter(w => SHORT[w.kind])
+  const model = live.model ? ` │ 🤖 ${shortModel(live.model)}${live.effort ? ` · ${live.effort}` : ''}` : ''
+  const head = `👤 ${accountName || account}${switchFile ? '' : ' (not via team-claude)'}${model}`
+  const shown = shownWindows()
   if (shown.length === 0) return `${head} │ quota after the first answer`
   return [head, ...shown.map(w => {
-    const pct = Math.max(0, Math.min(100, Math.round(w.pct)))
-    const filled = Math.round((pct / 100) * BAR)
-    const until = left(w.resetsAt)
-    return `${SHORT[w.kind]} ${'█'.repeat(filled)}${'░'.repeat(BAR - filled)} ${pct}%${pct >= 80 ? ' 🔥' : ''}${until ? ` ⏳${until}` : ''}`
+    const filled = Math.round((w.pct / 100) * BAR)
+    return `${w.name} ${'█'.repeat(filled)}${'░'.repeat(BAR - filled)} ${w.pct}%${w.pct >= 80 ? ' 🔥' : ''}${w.until ? ` ⏳${w.until}` : ''}`
   })].join(' │ ')
 }
 
@@ -50,21 +123,61 @@ async function readJson<T>($: any, path: string, fallback: T): Promise<T> {
   }
 }
 
-async function accounts($: any): Promise<{ name: string; signedIn: boolean }[]> {
-  const found = [{ name: 'default', signedIn: true }]
-  if (!root) return found
-  let entries: { name: string; kind: string }[] = []
-  try {
-    entries = await $.fs.list(root)
-  } catch {
-    return found
+type Account = { id: string; name: string; email: string; signedIn: boolean }
+const RESERVED = new Set(['list', 'auto', 'cancel', 'setup', 'rename', 'login', 'remove', 'help'])
+
+// the e-mail of the Claude account signed in there: `oauthAccount` of its .claude.json, which holds no token
+async function emailOf($: any, id: string): Promise<string> {
+  const path = id === 'default' ? sharedGlobal : `${root}/${id}/.claude.json`
+  const data = await readJson<any>($, path, {})
+  const email = data?.oauthAccount?.emailAddress
+  return typeof email === 'string' ? email : ''
+}
+
+// every account with its name: the label set with rename, else its Claude e-mail, else its id (scripts/team-accounts.py)
+async function accounts($: any): Promise<Account[]> {
+  const labels = await readJson<Record<string, string>>($, `${root}/.names.json`, {})
+  const ids = ['default']
+  if (root) {
+    let entries: { name: string; kind: string }[] = []
+    try {
+      entries = await $.fs.list(root)
+    } catch {
+      entries = []
+    }
+    for (const entry of entries) {
+      if (entry.kind === 'dir' && NAME.test(entry.name) && entry.name !== 'default') ids.push(entry.name)
+    }
   }
-  for (const entry of entries) {
-    if (entry.kind !== 'dir' || !NAME.test(entry.name) || entry.name === 'default') continue
-    const signedIn = await $.fs.exists(`${root}/${entry.name}/.team-signed-in`).catch(() => false)
-    found.push({ name: entry.name, signedIn })
+  const found: Account[] = []
+  for (const id of ids) {
+    const email = await emailOf($, id)
+    const signedIn = id === 'default' || (await $.fs.exists(`${root}/${id}/.team-signed-in`).catch(() => false))
+    found.push({ id, name: labels[id] || email || id, email, signedIn })
   }
   return found
+}
+
+function findAccount(list: Account[], query: string): Account | undefined {
+  const q = query.trim().replace(/\s+/g, ' ').toLowerCase()
+  return q ? list.find(a => [a.id, a.name, a.email].some(v => v.toLowerCase() === q)) : undefined
+}
+
+async function rename($: any, id: string, wanted: string): Promise<string> {
+  const name = wanted.trim().replace(/\s+/g, ' ')
+  if (!name || name.length > 40 || RESERVED.has(name.toLowerCase()) || /[\x00-\x1f]/.test(name)) {
+    return `"${name}" cannot be a name (1-40 characters, not a command word).`
+  }
+  const list = await accounts($)
+  const other = findAccount(list, name)
+  if (other && other.id !== id) return `"${name}" already names another account.`
+  const path = `${root}/.names.json`
+  const labels = await readJson<Record<string, string>>($, path, {})
+  labels[id] = name
+  await $.fs.write(path, JSON.stringify(labels, null, 2))
+  if (id === account) accountName = name
+  $.ui.invalidate('ui.render')
+  return `Renamed to ${name}.`
 }
 
 async function saveQuota($: any): Promise<void> {
@@ -73,23 +186,24 @@ async function saveQuota($: any): Promise<void> {
 }
 
 async function measure($: any, rateLimits: readonly { kind: string; percentUsed: number; resetsAt?: string }[]): Promise<void> {
+  if (rateLimits.length === 0) return
   windows = rateLimits.map(r => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt }))
-  $.ui.status(line())
+  $.ui.invalidate('ui.render')
   await saveQuota($)
 }
 
 // the launcher sees the request when this process exits, and resumes the same session on `target`
-async function requestSwitch($: any, target: string, prompt = ''): Promise<string> {
+async function requestSwitch($: any, target: string, prompt = '', shown = target): Promise<string> {
   if (!switchFile) {
     return `Switching needs the launcher: start Claude Code with team-claude (install line: /ai-dev-team:account setup).`
   }
   const session = await $.session.id()
   await $.fs.write(switchFile, JSON.stringify({ account: target, session, prompt }))
-  $.ui.toast(`⇄ switching to ${target}…`)
+  $.ui.toast(`⇄ switching to ${shown}…`)
   $.clock.after(400, () => {
-    void $.command.run({ command: 'exit' }).catch(() => $.ui.toast(`Type /exit: team-claude then resumes on ${target}.`))
+    void $.command.run({ command: 'exit' }).catch(() => $.ui.toast(`Type /exit: team-claude then resumes on ${shown}.`))
   })
-  return `Switching to ${target}: Claude Code restarts on it and resumes this conversation.`
+  return `Switching to ${shown}: Claude Code restarts on it and resumes this conversation.`
 }
 
 async function spent($: any, name: string): Promise<number | undefined> {
@@ -111,39 +225,100 @@ async function autoSwitch($: any): Promise<void> {
   const now = Date.now()
   auto.switches = auto.switches.filter(t => now - t < 3_600_000)
   if (auto.switches.length >= AUTO_MAX) {
-    $.ui.toast(`Usage limit on ${account}: ${AUTO_MAX} automatic switches this hour already, so none now.`)
+    $.ui.toast(`Usage limit on ${accountName || account}: ${AUTO_MAX} automatic switches this hour already, so none now.`)
     return
   }
   auto.tried[account] = now
   windows = windows.map(w => (w.kind === 'five_hour' ? { ...w, pct: Math.max(w.pct, 100) } : w))
   await saveQuota($)
-  let best: { name: string; load: number } | undefined
+  let best: { id: string; name: string; load: number } | undefined
   for (const a of await accounts($)) {
-    if (a.name === account || !a.signedIn || now - (auto.tried[a.name] ?? 0) < RETRY_MS) continue
-    const load = await spent($, a.name)
-    if (load !== undefined && (!best || load < best.load)) best = { name: a.name, load }
+    if (a.id === account || !a.signedIn || now - (auto.tried[a.id] ?? 0) < RETRY_MS) continue
+    const load = await spent($, a.id)
+    if (load !== undefined && (!best || load < best.load)) best = { id: a.id, name: a.name, load }
   }
   if (!best) {
     await $.fs.write(path, JSON.stringify(auto)).catch(() => undefined)
-    $.ui.toast(`Usage limit on ${account}: no other signed-in account has quota left.`)
+    $.ui.toast(`Usage limit on ${accountName || account}: no other signed-in account has quota left.`)
     return
   }
   auto.switches.push(now)
   await $.fs.write(path, JSON.stringify(auto)).catch(() => undefined)
-  await requestSwitch($, best.name, `${CONTINUE} (${account} → ${best.name}; if a dev-team run is open, add one line to decisions.md first.)`)
+  const from = accountName || account
+  await requestSwitch($, best.id, `${CONTINUE} (${from} → ${best.name}; if a dev-team run is open, add one line to decisions.md first.)`, best.name)
 }
 
 // run by the plugin's one session.start hook (register.tsx)
 export async function accountsStart($: any): Promise<void> {
   account = (await $.env.get('TEAM_CLAUDE_ACCOUNT')) || 'default'
   switchFile = (await $.env.get('TEAM_CLAUDE_SWITCH')) || ''
-  root = (await $.env.get('TEAM_CLAUDE_ROOT')) || `${(await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))}/.local/state/ai-dev-team/accounts`
+  const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
+  root = (await $.env.get('TEAM_CLAUDE_ROOT')) || `${home}/.local/state/ai-dev-team/accounts`
+  const configDir = await $.env.get('CLAUDE_CONFIG_DIR')
+  sharedGlobal = (await $.env.get('TEAM_CLAUDE_GLOBAL')) || (configDir && account === 'default' ? `${configDir}/.claude.json` : `${home}/.claude.json`)
+  accountName = findAccount(await accounts($).catch(() => []), account)?.name ?? account
   const usage = await $.session.usage().catch(() => undefined)
   await measure($, usage?.rateLimits ?? [])
-  $.clock.every(60_000, () => $.ui.status(line()))
+  live.model = await $.session.model().catch(() => '')
+  void fetchUsage($).catch(() => undefined)
+  $.clock.every(60_000, () => {
+    $.ui.invalidate('ui.render') // the day words of the reset times
+    void fetchUsage($).catch(() => undefined)
+  })
 }
 
 export const registerAccounts = (on: Parameters<Register>[0]) => {
+  // the account line under the prompt, below the person's own status line when there is one
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    // what the engine and the mods beneath draw here (the person's status line among it) stays above
+    const beneath = await next(e)
+    if (e.props.maxRows < 1) return beneath
+    const { Box, Text } = $.ui.resolve(e)
+    const shown = shownWindows()
+    const compact = e.props.columns < 130 // a narrow terminal keeps the percents and drops the bars
+    return (
+      <Box flexDirection="column">
+        {beneath}
+        <Box flexDirection="row">
+          <Text color="cyan" weight="bold">{`👤 ${accountName || account}`}</Text>
+          {switchFile ? null : <Text dimColor> (not via team-claude)</Text>}
+          {live.model ? <Text color="gray"> │ </Text> : null}
+          {live.model ? <Text color="magenta" weight="bold">{`🤖 ${shortModel(live.model)}`}</Text> : null}
+          {live.model && live.effort ? <Text color="magenta">{` · ${live.effort}`}</Text> : null}
+          {shown.length === 0 ? <Text dimColor> │ quota after the first answer</Text> : null}
+          {shown.map(w => {
+            const filled = Math.round((w.pct / 100) * BAR)
+            const color = loadColor(w.pct)
+            return (
+              <Box key={w.name} flexDirection="row">
+                <Text color="gray"> │ </Text>
+                <Text color="cyan" weight="bold">{`${w.name} `}</Text>
+                {compact ? null : <Text color={color}>{'█'.repeat(filled)}</Text>}
+                {compact ? null : <Text color="gray">{`${'░'.repeat(BAR - filled)} `}</Text>}
+                <Text color={color} weight="bold">{`${w.pct}%`}</Text>
+                {w.pct >= 80 ? <Text> 🔥</Text> : null}
+                {w.until ? <Text color="cyan">{` ⏳${w.until}`}</Text> : null}
+              </Box>
+            )
+          })}
+        </Box>
+      </Box>
+    )
+  }).catch(($, e, next) => next(e))
+
+  // the main loop's model and effort; a subagent's request is not the session's
+  on('turn.step', async function* ($, e, next) {
+    if (e.agentId === undefined) {
+      const effort = e.effort === undefined ? '' : String(e.effort)
+      if (live.model !== e.model || live.effort !== effort) {
+        live.model = e.model
+        live.effort = effort
+        $.ui.invalidate('ui.render')
+      }
+    }
+    return yield* next(e)
+  })
+
   on('session.measure', async ($, e, next) => {
     await measure($, e.rateLimits)
     return next(e)
@@ -156,10 +331,13 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
   }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'ai-dev-team:account' }, async ($, e) => {
-    const [verb = 'list', arg = ''] = e.args.trim().split(/\s+/).filter(Boolean)
+    const words = e.args.trim().split(/\s+/).filter(Boolean)
+    const [verb = 'list', arg = ''] = words
+    const rest = words.slice(1).join(' ')
     if (verb === 'list') {
       const rows = (await accounts($)).map(a =>
-        `${a.name === account ? '●' : '○'} ${a.name}${a.signedIn ? '' : ' (not signed in: team-claude login ' + a.name + ')'}`)
+        `${a.id === account ? '●' : '○'} ${a.name}${a.email && a.email !== a.name ? ` (${a.email})` : ''}` +
+        `${a.id === 'default' ? ', the shared login' : ''}${a.signedIn ? '' : `, not signed in: team-claude login "${a.name}"`}`)
       const auto = await readJson<Auto>($, `${root}/.auto.json`, { enabled: true, tried: {}, switches: [] })
       return { text: [...rows, `auto switch on a usage limit: ${auto.enabled ? 'on' : 'off'}`, line()].join('\n') }
     }
@@ -169,7 +347,7 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
           'Install team-claude (and update the plugin) with one command, then open a new terminal:',
           `Linux / macOS:  curl -fsSL ${INSTALL}/install.sh | bash`,
           `Windows:        irm ${INSTALL}/install.ps1 | iex`,
-          'Then start Claude Code with team-claude, and sign another account in once: team-claude login <name>',
+          'Then start Claude Code with team-claude, and sign another account in once: team-claude login [<name>]',
         ].join('\n'),
       }
     }
@@ -185,11 +363,19 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
       await $.fs.write(path, JSON.stringify(auto))
       return { text: `Automatic switch on a usage limit: ${arg}.` }
     }
-    const target = verb
-    if (target === account) return { text: `This session already runs on ${target}.` }
-    const known = (await accounts($)).find(a => a.name === target)
-    if (!known) return { text: `No account ${target}. Sign it in first, in a terminal of its own: team-claude login ${target}` }
-    if (!known.signedIn) return { text: `${target} is not signed in: team-claude login ${target}` }
-    return { text: await requestSwitch($, target) }
+    if (verb === 'rename') {
+      // rename <new name> names this session's account; rename <account> = <new name> names another
+      const [left, right] = rest.includes('=') ? rest.split('=', 2).map(v => v.trim()) : ['', rest]
+      if (!right) return { text: 'Usage: /ai-dev-team:account rename <new name>, or rename <account> = <new name>' }
+      const target = left ? findAccount(await accounts($), left) : { id: account }
+      if (!target) return { text: `No account ${left}.` }
+      return { text: await rename($, target.id, right) }
+    }
+    const query = words.join(' ')
+    const known = findAccount(await accounts($), query)
+    if (!known) return { text: `No account ${query}. Sign it in first, in a terminal: team-claude login "${query}"` }
+    if (known.id === account) return { text: `This session already runs on ${known.name}.` }
+    if (!known.signedIn) return { text: `${known.name} is not signed in: team-claude login "${known.name}"` }
+    return { text: await requestSwitch($, known.id, '', known.name) }
   }).catch(($, e, next) => next(e)) // a failed answer falls back to the skill's own text
 }

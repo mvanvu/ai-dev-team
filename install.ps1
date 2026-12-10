@@ -105,7 +105,7 @@ if (-not ($userPath.Split(';') -contains $BinDir)) {
 Write-Host @"
 
 Done. Start Claude Code with:   team-claude            (or: team-claude --account <name>)
-Add another Claude account:     team-claude login <name>
+Add another Claude account:     team-claude login [<name>]   (named by its Claude e-mail when no name is given)
 In a session:                   /ai-dev-team:account list | <name> | auto on|off
 Running sessions: type /reload-plugins when no agent runs.
 "@

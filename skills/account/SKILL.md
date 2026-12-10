@@ -1,7 +1,7 @@
 ---
 name: account
-description: "Claude account of this session: list, switch, auto switch on a usage limit, install line. Typed by the user only."
-argument-hint: "[list | <name> | auto on|off | cancel | setup]"
+description: "Claude account of this session: list, switch, rename, auto switch on a usage limit, install line. Typed by the user only."
+argument-hint: "[list | <account> | rename [<account> =] <name> | auto on|off | cancel | setup]"
 disable-model-invocation: true
 ---
 

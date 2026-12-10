@@ -1,0 +1,125 @@
+import { expect, test } from 'claude-code/testing'
+
+const LINE = {
+  plugin: 'ai-dev-team',
+  surface: 'terminal',
+  component: 'StatusLine',
+  props: { text: null, isManaged: false, isWorking: false, maxRows: 3, columns: 160 },
+} as const
+
+test('each quota window takes the colour of its load', async ($, on) => {
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  await $.session.measure({
+    context: {} as any,
+    rateLimits: [
+      { kind: 'five_hour', percentUsed: 30 },
+      { kind: 'seven_day', percentUsed: 85 },
+    ],
+    changed: ['rateLimits'],
+  } as any)
+  const ui = await $.ui.mount(LINE as any)
+  const low = await ui.find({ type: 'Text', text: '30%' })
+  const high = await ui.find({ type: 'Text', text: '85%' })
+  expect((low as any)?.props?.color).toBe('green')
+  expect((high as any)?.props?.color).toBe('#ff8700')
+  await ui.unmount()
+})
+
+test('the thresholds: yellow from 50, red from 95', async ($, on) => {
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  await $.session.measure({
+    context: {} as any,
+    rateLimits: [
+      { kind: 'five_hour', percentUsed: 50 },
+      { kind: 'seven_day', percentUsed: 96 },
+    ],
+    changed: ['rateLimits'],
+  } as any)
+  const ui = await $.ui.mount(LINE as any)
+  expect(((await ui.find({ type: 'Text', text: '50%' })) as any)?.props?.color).toBe('yellow')
+  expect(((await ui.find({ type: 'Text', text: '96%' })) as any)?.props?.color).toBe('red')
+  await ui.unmount()
+})
+
+test('reset times read as a clock, with the day when it is not today', async ($, on) => {
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  const soon = new Date(Date.now() + 30 * 60_000)
+  const later = new Date(Date.now() + 3 * 86_400_000)
+  await $.session.measure({
+    context: {} as any,
+    rateLimits: [
+      { kind: 'five_hour', percentUsed: 10, resetsAt: soon.toISOString() },
+      { kind: 'seven_day', percentUsed: 20, resetsAt: later.toISOString() },
+    ],
+    changed: ['rateLimits'],
+  } as any)
+  const ui = await $.ui.mount(LINE as any)
+  const clocks = ((await ui.findAll({ type: 'Text', text: /⏳/ })) as any[]).map(t => t.text)
+  const time = /\d{1,2}:\d{2} (AM|PM)$/
+  expect(clocks.length).toBe(2)
+  expect(time.test(clocks[0]) && !/tomorrow|Sun|Mon|Tue|Wed|Thu|Fri|Sat/.test(clocks[0].replace(/^ ⏳(tomorrow )?/, ''))).toBe(true)
+  expect(/⏳(Sun|Mon|Tue|Wed|Thu|Fri|Sat) \d{1,2}:\d{2} (AM|PM)$/.test(clocks[1])).toBe(true)
+  await ui.unmount()
+})
+
+test('the Fable limit comes from the usage API', async ($, on) => {
+  on('session.authorize', () => ({ value: { handle: 'h', kind: 'bearer' } }))
+  on('http.fetch', () => ({
+    value: {
+      status: 200, ok: true, headers: {},
+      text: JSON.stringify({
+        five_hour: { utilization: 12, resets_at: null },
+        limits: [{ kind: 'weekly_scoped', percent: 97, scope: { model: { display_name: 'Fable' } } }],
+      }),
+    },
+  }))
+  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('env.get', () => ({ value: '' }))
+  on('clock.every', () => ({ value: undefined }))
+  on('session.start', (_, e) => ({ cwd: (e as any).cwd }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  for (let i = 0; i < 50; i++) await Promise.resolve() // the usage fetch the start leaves running
+  const ui = await $.ui.mount(LINE as any)
+  expect(((await ui.find({ type: 'Text', text: '97%' })) as any)?.props?.color).toBe('red')
+  expect(((await ui.find({ type: 'Text', text: /Fable/ })) as any)?.text).toBe('Fable ')
+  expect(((await ui.find({ type: 'Text', text: /🤖/ })) as any)?.text).toBe('🤖 Opus 5.5')
+  await ui.unmount()
+})
+
+test('an account without a name shows its Claude e-mail; rename names it', async ($, on) => {
+  const files: Record<string, string> = {
+    '/h/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }),
+    '/s/work/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'work@example.com' } }),
+    '/s/work/.team-signed-in': '',
+  }
+  const env: Record<string, string> = { HOME: '/h', TEAM_CLAUDE_ROOT: '/s', TEAM_CLAUDE_SWITCH: '/s/.switch/1.json' }
+  on('env.get', (_, e) => ({ value: env[e.name] }))
+  on('fs.read', (_, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }) as any)
+  on('fs.write', (_, e) => ((files[e.path] = e.text), { value: undefined }))
+  on('fs.exists', (_, e) => ({ value: e.path in files }))
+  on('fs.list', () => ({ value: [{ name: 'work', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }] }))
+  on('session.usage', () => ({ value: { rateLimits: [] } }))
+  on('session.model', () => ({ value: '' }))
+  on('session.authorize', () => ({ value: null }))
+  on('clock.every', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('session.start', (_, e) => ({ cwd: (e as any).cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  const ui = await $.ui.mount(LINE as any)
+  expect(((await ui.find({ type: 'Text', text: /👤/ })) as any)?.text).toBe('👤 me@example.com')
+  await ui.unmount()
+
+  const listed = await $.command.run({ command: 'ai-dev-team:account', args: 'list' })
+  expect(listed.text).toContain('● me@example.com, the shared login')
+  expect(listed.text).toContain('○ work@example.com')
+  await $.command.run({ command: 'ai-dev-team:account', args: 'rename Personal' })
+  await $.command.run({ command: 'ai-dev-team:account', args: 'rename work@example.com = Work' })
+  expect(JSON.parse(files['/s/.names.json']!)).toEqual({ default: 'Personal', work: 'Work' })
+  const again = await $.ui.mount(LINE as any)
+  expect(((await again.find({ type: 'Text', text: /👤/ })) as any)?.text).toBe('👤 Personal')
+  await again.unmount()
+})
