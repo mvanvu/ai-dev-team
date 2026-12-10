@@ -1798,6 +1798,14 @@ HANGUP_ASK_REASON = (
 HANGUP_STOP_QUESTION = (
     "ai-dev-team hang-up: this turn ends with a question or a wait for the user, who is away until /iam-back. Do not "
     "ask: take the Recommended option, log it in decisions.md, and continue the work in this turn.")
+HANGUP_NOTE_HANDOFF_OPEN = (
+    "ai-dev-team: the /hangs-up hand-off is still open — hang-up mode is not on yet. Handle this message, then close "
+    "the hand-off in this turn: once nothing needs the user, send the ready message that opens with `✅` (it switches "
+    "the mode on and tells the user they can leave); while an answer is still missing, end with that question.")
+HANGUP_STOP_HANDOFF = (
+    "ai-dev-team hang-up: the /hangs-up hand-off is still open and this turn ends without the ready message, so hang-up "
+    "mode never switches on and the user is not told. If nothing needs the user any more, end with the ready message "
+    "now, opening with `✅`, in the user's language; if an answer is still missing, end with that question instead.")
 HANGUP_STOP_IDLE = (
     "ai-dev-team hang-up: the turn ends with nothing running and no checkpoint armed. Start the next ready task, or arm "
     "a checkpoint (ScheduleWakeup) while agents work; end idle only with the final report, which opens with `🏁`.")
@@ -1852,8 +1860,11 @@ def hangup_prompt(data):
             _write_hangup(data, 'handoff')
             return HANGUP_NOTE_HANDOFF
         return HANGUP_NOTE_STILL
-    if hangup_state(data) == 'active':
+    state = hangup_state(data)
+    if state == 'active':
         return HANGUP_NOTE_STILL
+    if state == 'handoff':
+        return HANGUP_NOTE_HANDOFF_OPEN
     return None
 
 
@@ -1885,20 +1896,25 @@ ASKS_USER = re.compile(r'\?\s*(?:\*+|`+|\)+)?\s*$|^\s*(?:\*\*)?(?:needs your dec
 
 
 def hangup_stop(data):
-    """Stop hook in hang-up mode. Hand-off: a final message opening with ✅ switches the mode on. Active: a turn that ends
-    with a question, or idle with nothing running and no checkpoint, is sent back once."""
+    """Stop hook in hang-up mode. Hand-off: a final message opening with ✅ switches the mode on; one that neither does
+    that nor waits on the user (a question, a ⏳ not-ready message) is sent back once. Active: a turn that ends with a
+    question, or idle with nothing running and no checkpoint, is sent back once."""
     state = hangup_state(data)
     transcript = data.get('transcript_path') or ''
     if not state or not transcript.endswith('.jsonl'):
         return False
     text = str(data.get('last_assistant_message') or '') or last_assistant_text(transcript)
+    tail = text.strip()[-600:]
     if state == 'handoff':
         if text.lstrip().startswith('✅'):
             _write_hangup(data, 'active')
-        return False
+            return False
+        if data.get('stop_hook_active') or text.lstrip().startswith('⏳') or (tail and ASKS_USER.search(tail)):
+            return False
+        print(json.dumps({'decision': 'block', 'reason': HANGUP_STOP_HANDOFF}))
+        return True
     if data.get('stop_hook_active'):
         return False
-    tail = text.strip()[-600:]
     if tail and ASKS_USER.search(tail) and not text.lstrip().startswith('🏁'):
         print(json.dumps({'decision': 'block', 'reason': HANGUP_STOP_QUESTION}))
         return True
