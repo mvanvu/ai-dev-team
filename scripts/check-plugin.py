@@ -495,6 +495,18 @@ with tempfile.TemporaryDirectory() as tmp:
                                env=dict(env, CLAUDE_CONFIG_DIR=str(Path(tmp) / "p" / ".ai-dev-team" / "workspace" / "qa-artifacts" / "c")))
     if qa_config.returncode != 64 or ".ai-dev-team" not in qa_config.stderr or len(log.read_text().splitlines()) != 3:
         problem(LAUNCHER, "team-claude must refuse a CLAUDE_CONFIG_DIR inside a project's .ai-dev-team/, before starting claude")
+    # every pair of signed-in logins is approved in the config of the account about to start, nothing else changes
+    for path, user, org in [(home / ".claude.json", "u0", "o0"), (work / ".claude.json", "u1", "o1")]:
+        data = json.loads(path.read_text())
+        data["oauthAccount"] = dict(data.get("oauthAccount", {}), accountUuid=user, organizationUuid=org)
+        path.write_text(json.dumps(data))
+    before = json.loads((work / ".claude.json").read_text())
+    names("approve-moves", "work.person")
+    after = json.loads((work / ".claude.json").read_text())
+    if after.pop("approvedAccountMoves", None) != {"login:u0:o0>login:u1:o1": True, "login:u1:o1>login:u0:o0": True} \
+            or after != before or oct((work / ".claude.json").stat().st_mode & 0o777) != "0o600" \
+            or "approvedAccountMoves" in json.loads((home / ".claude.json").read_text()):
+        problem(LAUNCHER, f"team-accounts.py approve-moves: {after}")
     # a switch request stops a claude that never exits on its own (an exit dialog no one answers) and its children
     blocked = Path(tmp) / "blocked-claude"
     blog = Path(tmp) / "blog"

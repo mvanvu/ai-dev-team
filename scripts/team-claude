@@ -197,6 +197,7 @@ while :; do
     signed_in "$account" || die "$(names name "$account") is not signed in: team-claude login \"$(names name "$account")\""
     envs+=("CLAUDE_CONFIG_DIR=$dir")
   fi
+  names approve-moves "$account" >/dev/null 2>&1
   watch_switch &
   watcher=$!
   env -u CLAUDE_CONFIG_DIR "${envs[@]}" "$BIN" ${run[@]+"${run[@]}"}

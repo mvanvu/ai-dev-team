@@ -15,6 +15,7 @@ usage: team-accounts.py <state> <shared global config> <command> [args]
   settle <id>                 after a sign-in: move the folder to an id made from the e-mail; print the final id
   copy-config <src> <dst>     write the global config without its sign-in
   read-switch <file>          print the switch request's account, session and prompt, one per line
+  approve-moves <id>          let a session another of the accounts started go on in <id> without Claude Code asking
 """
 import json
 import os
@@ -54,10 +55,40 @@ class Accounts:
     def labels(self):
         return {k: v for k, v in load_json(self.names_path, {}).items() if isinstance(v, str)}
 
+    def config(self, account):
+        return self.shared_global if account == 'default' else os.path.join(self.state, account, '.claude.json')
+
     def email(self, account):
-        path = self.shared_global if account == 'default' else os.path.join(self.state, account, '.claude.json')
-        value = (load_json(path, {}).get('oauthAccount') or {}).get('emailAddress')
+        value = (load_json(self.config(account), {}).get('oauthAccount') or {}).get('emailAddress')
         return value if isinstance(value, str) else ''
+
+    # Claude Code's own name for a login, as its `approvedAccountMoves` keys spell it
+    def login_key(self, account):
+        found = load_json(self.config(account), {}).get('oauthAccount') or {}
+        user, org = found.get('accountUuid'), found.get('organizationUuid')
+        return f'login:{user}:{org}' if isinstance(user, str) and isinstance(org, str) and user and org else ''
+
+    # a switch resumes a session another of the user's logins started, and Claude Code asks before it goes on under
+    # the new login; no one answers while the user is away, so the "don't ask again" choice is recorded for every pair
+    # of the accounts the user signed in (the user chose this, knowing each organization's admins may read what moves)
+    def approve_moves(self, account):
+        path = self.config(account)
+        data = load_json(path, {})
+        if not data:
+            return
+        keys = sorted({key for key in map(self.login_key, self.ids()) if key})
+        moves = data.get('approvedAccountMoves')
+        moves = dict(moves) if isinstance(moves, dict) else {}
+        wanted = {f'{src}>{dst}' for src in keys for dst in keys if src != dst}
+        if all(moves.get(key) is True for key in wanted):
+            return
+        moves.update({key: True for key in wanted})
+        data['approvedAccountMoves'] = moves
+        tmp = f'{path}.team-{os.getpid()}'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            json.dump(data, fh, indent=2)
+        os.replace(tmp, path)
 
     def signed_in(self, account):
         return account == 'default' or os.path.exists(os.path.join(self.state, account, MARK))
@@ -163,6 +194,9 @@ def main(argv):
         return 0
     if command == 'copy-config' and len(args) == 2:
         copy_config(args[0], args[1])
+        return 0
+    if command == 'approve-moves' and args:
+        accounts.approve_moves(args[0])
         return 0
     if command == 'read-switch' and args:
         read_switch(args[0])

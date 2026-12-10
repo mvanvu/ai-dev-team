@@ -203,6 +203,7 @@ while ($true) {
       Fail "$name is not signed in: team-claude login `"$name`""
     }
   }
+  Invoke-Names approve-moves $account | Out-Null
   Set-Config $configDir
   # once the session asks for a switch, a hidden watcher stops Claude Code and every process under it (agents,
   # background shells, builds): its own exit asks a person about running tasks, and no one answers while they are away
