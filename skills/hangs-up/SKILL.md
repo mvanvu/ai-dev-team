@@ -8,10 +8,12 @@ disable-model-invocation: true
 
 The user typed `/hangs-up`. The leader guard (`hooks/leader-guard.py`) recorded it for this session as **hand-off**; only the user's own `/hangs-up` and `/iam-back` prompts set or clear that state, and no tool call may touch it.
 
+**Language**: every question, header, option label and description, the ready message, the final report and the return summary are written in the user's language — the language of the user's own messages in this conversation (else of their CLAUDE.md instructions), never the English of this skill or of the guard's notes; only code, paths, commands and rule IDs stay as they are.
+
 ## 1. Hand-off: ask everything once
 In this turn, before anything else:
 1. Collect every open point the rest of the work needs from the user — open scope and acceptance points, product decisions (data deletion, lifecycle, public-API changes, writes to another repository, access trade-offs), visible UI assumptions, designs still waiting for approval (`ai-dev-team:ui-ux-design` → `references/design-gate.md` §4), the Fable policy, the full suite, commit / push when done, logins or keys the user must provide, tools the plan needs, and the run-specific items of `ai-dev-team:dev-team` → `references/hang-up.md` (design gate, plugin update).
-2. Ask them **in one round**, one after another, with AskUserQuestion (up to 4 questions per call, the Recommended option first). Do not split them over several turns of work, and do not start long work before they are answered.
+2. Ask them **in one round**, one after another, with AskUserQuestion (up to 4 questions per call, the Recommended option first), in the user's language (**Language** above). Do not split them over several turns of work, and do not start long work before they are answered.
 3. Check every step the user had to do themselves with a command (`gh auth status`, `command -v <tool>`, `env-drift`).
 4. Outward or out-of-project steps the rest of the run needs (a push, a pull request, a deploy, a write to another repository or system) are approved now or listed as held for the user's return — once hang-up mode is on, the guard refuses any of them that would show a permission prompt.
 

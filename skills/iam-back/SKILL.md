@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 The leader guard cleared hang-up mode for this session: questions, dialogs and permission prompts reach the user again, and the `💡 Hangs up` label leaves the prompt footer.
 
-Reply first with the return message, before acting on anything else the user asks:
+Reply first with the return message, in the user's language (`ai-dev-team:hangs-up` → **Language**), before acting on anything else the user asks:
 1. The board line and, when work remains, the critical path with an estimated finish time.
 2. Every decision taken while away (`decisions.md`), `confirm-on-return` entries first.
 3. Every item held for the user (`held for user:`): outward steps refused by the guard, designs waiting for approval, questions that waited.
