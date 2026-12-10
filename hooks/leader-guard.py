@@ -243,11 +243,12 @@ def transcript_loads_skill(path):
     return False
 
 
-def leading_run(data):
-    """True when this session loaded the dev-team skill; a positive is cached per session.
+def leading_run(data, honour_switch=True):
+    """True when this session loaded the dev-team skill; a positive is cached per session. The user's team switch
+    (/ai-dev-team:on, /ai-dev-team:off) decides first unless `honour_switch` is false.
 
     The cache name carries a version: files written by the older rule (any mention of the skill) are ignored."""
-    switch = team_switch(data)
+    switch = team_switch(data) if honour_switch else None
     if switch:
         return switch == 'on'
     session = _session(data)
@@ -280,7 +281,7 @@ STATE_REASON = (
     "/ai-dev-team:off, /hangs-up and /iam-back; no tool call may create, change or remove them.")
 ACCOUNTS_REASON = (
     "ai-dev-team guard: the account folders (~/.local/state/ai-dev-team/accounts) hold the logins of the user's Claude "
-    "accounts; no tool call reads, lists, changes or removes anything there. Accounts are the user's: /team-account in the "
+    "accounts; no tool call reads, lists, changes or removes anything there. Accounts are the user's: /ai-dev-team:account in the "
     "session, `team-claude login|list|remove` in a terminal.")
 
 
@@ -497,8 +498,31 @@ def team_session(data):
         return True
     if data.get('agent_id'):
         leader = _leader_transcript(data)
-        return bool(leader) and leader != data.get('transcript_path') and leading_run(dict(data, transcript_path=leader))
+        if not leader or leader == data.get('transcript_path'):
+            return False
+        if leading_run(dict(data, transcript_path=leader)):
+            return True
+        # an agent the team started before /ai-dev-team:off keeps every agent rule until it finishes
+        return started_before_off(data) and leading_run(dict(data, transcript_path=leader), honour_switch=False)
     return False
+
+
+def started_before_off(data):
+    """True for an agent whose transcript began before the team was switched off (unknown start counts as before)."""
+    try:
+        with open(team_marker(data), encoding='utf-8') as fh:
+            record = json.load(fh)
+        if record.get('state') != 'off':
+            return False
+        off_at = int(record.get('since') or 0)
+    except (OSError, TypeError, ValueError, AttributeError):
+        return False
+    try:
+        with open(data.get('transcript_path') or '', encoding='utf-8') as fh:
+            started = _ts(str(json.loads(fh.readline() or '{}').get('timestamp') or ''))
+    except (OSError, TypeError, ValueError, AttributeError):
+        started = None
+    return started is None or started < off_at
 
 
 SETTINGS_REASON = (

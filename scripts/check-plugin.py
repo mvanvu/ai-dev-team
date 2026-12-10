@@ -368,6 +368,8 @@ if not (guard.HANGUP_PREFIX in label_src and os.path.join(".local", "state", "ai
     problem(LABEL_MODULE, "hang-up: the footer label must read the guard's state file (folder, prefix, active / handoff) "
                           "and draw on SessionMode")
 
+SKILL_LOAD_LINE = json.dumps({"type": "assistant", "message": {"content": [
+    {"type": "tool_use", "name": "Skill", "input": {"skill": "ai-dev-team:dev-team"}}]}}) + "\n"
 # 9c: team switch — a typed /ai-dev-team:on or /ai-dev-team:off sets it; off ends leader rules and refuses the team
 team = {"session_id": f"check-plugin-team-{os.getpid()}", "cwd": str(ROOT)}
 try:
@@ -385,6 +387,19 @@ try:
     ]:
         if guard.team_off_denied(dict(team, tool_name=tool, tool_input=inp)) != want:
             problem(GUARD, f"team switch off: {tool} {inp} should be {'denied' if want else 'allowed'}")
+    # an agent started before the switch keeps its agent rules; one started after it does not
+    with tempfile.TemporaryDirectory() as tmp:
+        leader_tr = Path(tmp) / "lead.jsonl"
+        leader_tr.write_text(SKILL_LOAD_LINE)
+        (Path(tmp) / "lead" / "subagents").mkdir(parents=True)
+        off_at = json.loads(Path(guard.team_marker(team)).read_text())["since"]
+        for name, offset, want in (("before", -60, True), ("after", 60, False)):
+            agent_tr = Path(tmp) / "lead" / "subagents" / f"agent-{name}.jsonl"
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(off_at + offset))
+            agent_tr.write_text(json.dumps({"type": "user", "timestamp": stamp}) + "\n")
+            if guard.team_session(dict(team, agent_id=name, transcript_path=str(agent_tr))) != want:
+                problem(GUARD, f"team switch off: an agent started {name} the switch should "
+                               f"{'keep' if want else 'lose'} its agent rules")
     guard.team_prompt(dict(team, prompt="<command-message>ai-dev-team:on</command-message>\n<command-name>/ai-dev-team:on</command-name>"))
     if guard.team_switch(team) != "on" or not guard.leading_run(team):
         problem(GUARD, "team switch: a typed /ai-dev-team:on should make the session a leader")
@@ -491,7 +506,7 @@ for path, names in ((ROOT / "scripts" / "team-claude.ps1", ("auth login", "Junct
                     (ROOT / "install.ps1", ("plugin install $Plugin --scope user", "team-claude.ps1", "'User'", "-Uninstall"))):
     if not all(n in path.read_text() for n in names):
         problem(path, f"Windows script must keep {names}")
-for name in ("accountsStart", "registerAccounts", "'team-account'", "classic.StopFailure", "session.measure", "TEAM_CLAUDE_SWITCH"):
+for name in ("accountsStart", "registerAccounts", "'ai-dev-team:account'", "classic.StopFailure", "session.measure", "TEAM_CLAUDE_SWITCH"):
     if name not in (ROOT / "hooks" / "accounts.tsx").read_text():
         problem(ROOT / "hooks" / "accounts.tsx", f"accounts module must carry {name}")
 

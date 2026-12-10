@@ -10,5 +10,6 @@ The user typed `/ai-dev-team:off`. The leader guard (`hooks/leader-guard.py`) re
 
 Reply in the user's language, in a few lines:
 1. When a run is open, its board line (`$TEAM_WS/board.md`): the board, notes and decisions stay as they are, and `/ai-dev-team:on` resumes from them.
-2. Agents of this session that still run finish their current step; start no new one and arm no watchdog checkpoint for them. Name them.
-3. From now on, work on the user's requests directly as a plain session, without the team.
+2. Agents of this session that still run finish their task under every agent rule (the guard keeps judging an agent started before the switch); start no new one and arm no watchdog checkpoint for them. Name them.
+3. Each result that arrives later goes into the board notes at once, one line per agent: task, role, `DONE` / `BLOCKED` / verdict, changed files or worktree branch, and `not reviewed` for a developer result. Leave the task's status as it is: the next `/ai-dev-team:on` resumes from the board and sends that work through review and qc, never takes it as done.
+4. From now on, work on the user's requests directly as a plain session, without the team.
