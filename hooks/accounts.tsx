@@ -134,8 +134,7 @@ async function fetchProfile($: any, handle: string): Promise<void> {
 
 // the label set with rename wins; else the credential's e-mail, else the folder's, else the id
 async function refreshName($: any): Promise<void> {
-  const known = findAccount(await accounts($).catch(() => []), account)
-  fileEmail = known?.email ?? ''
+  fileEmail = await emailOf($, account).catch(() => '')
   const labels = await readJson<Record<string, string>>($, `${root}/.names.json`, {})
   accountName = labels[account] || liveEmail || fileEmail || account
   $.ui.invalidate('ui.render')
@@ -196,7 +195,8 @@ async function accounts($: any): Promise<Account[]> {
   }
   const found: Account[] = []
   for (const id of ids) {
-    const email = await emailOf($, id)
+    // this session's account goes by the login it really uses, so its folder's stale e-mail names no other account
+    const email = id === account && liveEmail ? liveEmail : await emailOf($, id)
     const signedIn = id === 'default' || (await $.fs.exists(`${root}/${id}/.team-signed-in`).catch(() => false))
     found.push({ id, name: labels[id] || email || id, email, signedIn })
   }
@@ -426,13 +426,11 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
     const query = words.join(' ')
     await fetchUsage($, true).catch(() => undefined)
     const known = findAccount(await accounts($), query)
-    if (!known) return { text: `No account ${query}. Sign it in first, in a terminal: team-claude login "${query}"` }
-    if (known.id === account) {
-      if (liveEmail && known.email && liveEmail.toLowerCase() !== known.email.toLowerCase()) {
-        return { text: `This session's login is ${liveEmail}, not ${known.email}: type /login and sign in as ${known.email}.` }
-      }
-      return { text: `This session already runs on ${known.name}.` }
+    if (!known && mismatch() && mismatch().toLowerCase() === query.toLowerCase()) {
+      return { text: `This session's login is ${liveEmail}, not ${fileEmail}: type /login and sign in as ${fileEmail}.` }
     }
+    if (!known) return { text: `No account ${query}. Sign it in first, in a terminal: team-claude login "${query}"` }
+    if (known.id === account) return { text: `This session already runs on ${known.name}.` }
     if (!known.signedIn) return { text: `${known.name} is not signed in: team-claude login "${known.name}"` }
     return { text: await requestSwitch($, known.id, '', known.name) }
   }).catch(($, e, next) => next(e)) // a failed answer falls back to the skill's own text
