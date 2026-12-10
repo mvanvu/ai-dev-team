@@ -321,9 +321,18 @@ try:
         problem(GUARD, "hang-up: /hangs-up should start the hand-off")
     if hang_stop("⏳ Not ready yet: which branch?") or guard.hangup_state(hang) != "handoff":
         problem(GUARD, "hang-up: questions are allowed during the hand-off and a ⏳ message keeps it")
+    if not guard.hangup_banner(hang).startswith("⏳"):
+        problem(GUARD, "hang-up: the hand-off should show a ⏳ banner in the terminal")
     hang_stop("✅ You can leave now. Only /iam-back ends it.")
     if guard.hangup_state(hang) != "active":
         problem(GUARD, "hang-up: a message opening with ✅ should turn the mode on")
+    if "HANG-UP ON" not in guard.hangup_banner(hang) or "Bash allowed" not in guard.hangup_banner(hang, "Bash allowed"):
+        problem(GUARD, "hang-up: an active mode should show the HANG-UP ON banner in the terminal")
+    for event, extra in [("UserPromptSubmit", {"prompt": "status?"}), ("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "ls"}})]:
+        run = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "hooks" / "leader-guard.py")], capture_output=True, text=True,
+                             input=json.dumps(dict(hang, hook_event_name=event, **extra)), timeout=20)
+        if "HANG-UP ON" not in (json.loads(run.stdout or "{}").get("systemMessage") or ""):
+            problem(GUARD, f"hang-up: {event} should carry the HANG-UP ON banner as systemMessage, got {run.stdout!r}")
     if guard.hangup_prompt(dict(hang, prompt="I'm back, what happened?")) != guard.HANGUP_NOTE_STILL or guard.hangup_state(hang) != "active":
         problem(GUARD, "hang-up: a typed message must keep the mode on")
     if '"block"' not in hang_stop("Which option do you prefer?"):
@@ -332,6 +341,13 @@ try:
         problem(GUARD, "hang-up: a second stop in a row must pass (no loop)")
     if hang_stop("🏁 Run complete. Anything else?"):
         problem(GUARD, "hang-up: the final 🏁 report may end the turn")
+    with tempfile.TemporaryDirectory() as tmp:
+        tr = Path(tmp) / "t.jsonl"
+        tr.write_text(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "🏁 Done."}]}}) + "\n")
+        run = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "hooks" / "leader-guard.py")], capture_output=True, text=True,
+                             input=json.dumps(dict(hang, hook_event_name="Stop", transcript_path=str(tr))), timeout=20)
+        if "HANG-UP ON" not in (json.loads(run.stdout or "{}").get("systemMessage") or ""):
+            problem(GUARD, f"hang-up: a turn that ends should show the HANG-UP ON banner, got {run.stdout!r}")
     for tool, inp, want in [
         ("AskUserQuestion", {}, "deny"),
         ("Bash", {"command": "npm test -- --run src/x.test.ts"}, "allow"),
@@ -349,6 +365,8 @@ try:
         problem(GUARD, "hang-up: a tool call that touches the hang-up marker should be denied")
     if guard.hangup_prompt(dict(hang, prompt="/ai-dev-team:iam-back")) != guard.HANGUP_NOTE_OFF or guard.hangup_state(hang):
         problem(GUARD, "hang-up: /iam-back should end the mode")
+    if guard.hangup_banner(hang):
+        problem(GUARD, "hang-up: no banner once the mode is off")
     if hang_perm("Bash", {"command": "git push"}) is not None:
         problem(GUARD, "hang-up: no permission decision once the mode is off")
 finally:
