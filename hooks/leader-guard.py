@@ -20,6 +20,8 @@ Team switch (UserPromptSubmit): a typed `/ai-dev-team:on` makes the session a te
 ends that until the next `on`: while off the leader rules, the watchdog check and the hotfix marker no longer apply, and
 the dev-team skill and team agents are refused. Accounts: no tool call of any session may touch the launcher's account
 folder (`~/.local/state/ai-dev-team/accounts`, logins included); only `scripts/team-claude` and `hooks/accounts.tsx` do.
+An account's `plugins` and `projects` entries are links to the shared Claude folder (plugin scripts, memory) and stay open,
+in a call with no `..` and no `dirname`.
 
 Hotfix (UserPromptSubmit): a user prompt naming a hotfix writes a per-session marker; while it stands the leader may change
 project files directly and the Stop watchdog check is skipped. Only the user's prompt sets it (no tool call may touch the
@@ -335,7 +337,12 @@ def team_off_denied(data):
     return False
 
 
-ACCOUNTS_PATH = re.compile(r'ai-dev-team[\\/]+accounts(?![\w-])|TEAM_CLAUDE_(?:SWITCH|ROOT|STATE)\b')
+ACCOUNTS_PATH = re.compile(r'ai-dev-team[\\/]+accounts(?![\w-])')
+ACCOUNTS_ENV = re.compile(r'TEAM_CLAUDE_(?:SWITCH|ROOT|STATE)\b')
+# an account's links to the shared Claude folder: plugin scripts (a skill's base directory) and the session's memory
+ACCOUNTS_SHARED = re.compile(r'[\\/]+[A-Za-z0-9][A-Za-z0-9_-]{0,31}[\\/]+(?:plugins|projects)(?:[\\/]|$)')
+# what climbs from a shared link back into the account folder
+ACCOUNTS_CLIMB = re.compile(r'\.\.|\bdirname\b')
 
 
 def accounts_touched(data):
@@ -343,7 +350,14 @@ def accounts_touched(data):
     if not isinstance(tool_input, dict):
         return False
     text = ' '.join(str(tool_input.get(k) or '') for k in ('command', 'file_path', 'notebook_path', 'path', 'pattern'))
-    return bool(ACCOUNTS_PATH.search(text))
+    if ACCOUNTS_ENV.search(text):
+        return True
+    found = list(ACCOUNTS_PATH.finditer(text))
+    if not found:
+        return False
+    if ACCOUNTS_CLIMB.search(text):
+        return True
+    return any(not ACCOUNTS_SHARED.match(text, m.end()) for m in found)
 
 
 HOTFIX_PREFIX = 'ai-dev-team-hotfix-'
