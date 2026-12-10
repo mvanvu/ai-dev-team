@@ -1,5 +1,5 @@
 # team-claude for Windows (PowerShell 5.1 or 7): the same launcher as scripts/team-claude.
-# Runs Claude Code on one of the user's accounts and, when the ai-dev-team plugin asks (/team-account <name>, or a
+# Runs Claude Code on one of the user's accounts and, when the ai-dev-team plugin asks (/ai-dev-team:account <name>, or a
 # usage limit), starts it again on another account with the same conversation resumed. Each account keeps its own
 # login in its own folder; every other entry of the Claude folder is linked to the shared one (folders by junction,
 # files by symbolic link, or a hard link where Windows allows no symbolic link), so a switch touches no other session.
@@ -59,7 +59,7 @@ function Initialize-Account([string]$Name) {
   return $dir
 }
 
-# an account counts as signed in once `claude auth status` said so; the mark is what /team-account reads
+# an account counts as signed in once `claude auth status` said so; the mark is what /ai-dev-team:account reads
 function Test-SignedIn([string]$Name) {
   $dir = Join-Path $State $Name
   if (Test-Path -LiteralPath (Join-Path $dir $Mark)) { return $true }
@@ -83,7 +83,7 @@ usage: team-claude [--account <name>] [claude options...]   run Claude Code on <
        team-claude login <name>    sign <name> in once (the browser opens; finish the sign-in there)
        team-claude list            the accounts and whether each is signed in
        team-claude remove <name>   delete <name>'s folder and its login
-In a session: /team-account <name> switches, /team-account list lists, /team-account auto on|off sets the switch on a usage limit.
+In a session: /ai-dev-team:account <name> switches, /ai-dev-team:account list lists, /ai-dev-team:account auto on|off sets the switch on a usage limit.
 '@
     exit 0
   }

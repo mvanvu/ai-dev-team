@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# team-claude: runs Claude Code on one of the user's accounts and, when the ai-dev-team plugin asks (/team-account <name>,
+# team-claude: runs Claude Code on one of the user's accounts and, when the ai-dev-team plugin asks (/ai-dev-team:account <name>,
 # or a usage limit), starts it again on another account with the same conversation resumed.
 # Each account keeps its own login in its own folder; every other entry of the Claude folder is linked to the shared
 # one, so skills, plugins, settings, memory and conversations are the same on every account and no other session is
@@ -24,13 +24,13 @@ usage: team-claude [--account <name>] [claude options...]   run Claude Code on <
        team-claude login <name>    sign <name> in once (the browser opens; finish the sign-in there)
        team-claude list            the accounts and whether each is signed in
        team-claude remove <name>   delete <name>'s folder and its login
-In a session: /team-account <name> switches, /team-account list lists, /team-account auto on|off sets the switch on a usage limit.
+In a session: /ai-dev-team:account <name> switches, /ai-dev-team:account list lists, /ai-dev-team:account auto on|off sets the switch on a usage limit.
 EOF
 }
 
 die() { printf 'team-claude: %s\n' "$1" >&2; exit "${2:-64}"; }
 # an account counts as signed in once `claude auth status` said so (the login may live in a file or a keychain);
-# the mark is the plugin's, so /team-account reads it on every system
+# the mark is the plugin's, so /ai-dev-team:account reads it on every system
 MARK=.team-signed-in
 signed_in() {
   [ -f "$STATE/$1/$MARK" ] && return 0

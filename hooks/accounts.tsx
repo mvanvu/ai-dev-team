@@ -1,6 +1,6 @@
 import type { Register } from 'claude-code'
 
-// The account line under the prompt and the /team-account command.
+// The account line under the prompt and the /ai-dev-team:account command.
 // scripts/team-claude (the launcher) owns the account folders and restarts Claude Code on another account; this
 // module reads what the launcher put in the environment, writes only switch requests and quota notes into the
 // accounts folder, and never reads a login.
@@ -81,7 +81,7 @@ async function measure($: any, rateLimits: readonly { kind: string; percentUsed:
 // the launcher sees the request when this process exits, and resumes the same session on `target`
 async function requestSwitch($: any, target: string, prompt = ''): Promise<string> {
   if (!switchFile) {
-    return `Switching needs the launcher: start Claude Code with team-claude (install line: /team-account setup).`
+    return `Switching needs the launcher: start Claude Code with team-claude (install line: /ai-dev-team:account setup).`
   }
   const session = await $.session.id()
   await $.fs.write(switchFile, JSON.stringify({ account: target, session, prompt }))
@@ -138,11 +138,6 @@ export async function accountsStart($: any): Promise<void> {
   account = (await $.env.get('TEAM_CLAUDE_ACCOUNT')) || 'default'
   switchFile = (await $.env.get('TEAM_CLAUDE_SWITCH')) || ''
   root = (await $.env.get('TEAM_CLAUDE_ROOT')) || `${(await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))}/.local/state/ai-dev-team/accounts`
-  await $.command.register({
-    name: 'team-account',
-    description: 'Claude account of this session: /team-account [list | <name> | auto on|off | cancel | setup]',
-    immediate: true,
-  })
   const usage = await $.session.usage().catch(() => undefined)
   await measure($, usage?.rateLimits ?? [])
   $.clock.every(60_000, () => $.ui.status(line()))
@@ -160,7 +155,7 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
     return result
   }).catch(($, e, next) => next(e))
 
-  on('command.run', { command: 'team-account' }, async ($, e) => {
+  on('command.run', { command: 'ai-dev-team:account' }, async ($, e) => {
     const [verb = 'list', arg = ''] = e.args.trim().split(/\s+/).filter(Boolean)
     if (verb === 'list') {
       const rows = (await accounts($)).map(a =>
@@ -183,7 +178,7 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
       return { text: 'No switch pending.' }
     }
     if (verb === 'auto') {
-      if (arg !== 'on' && arg !== 'off') return { text: 'Usage: /team-account auto on|off' }
+      if (arg !== 'on' && arg !== 'off') return { text: 'Usage: /ai-dev-team:account auto on|off' }
       const path = `${root}/.auto.json`
       const auto = await readJson<Auto>($, path, { enabled: true, tried: {}, switches: [] })
       auto.enabled = arg === 'on'
@@ -196,5 +191,5 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
     if (!known) return { text: `No account ${target}. Sign it in first, in a terminal of its own: team-claude login ${target}` }
     if (!known.signedIn) return { text: `${target} is not signed in: team-claude login ${target}` }
     return { text: await requestSwitch($, target) }
-  })
+  }).catch(($, e, next) => next(e)) // a failed answer falls back to the skill's own text
 }

@@ -30,10 +30,10 @@ Open a project and start Claude Code with `team-claude` (or plain `claude`).
 |---|---|
 | `/ai-dev-team:on <request>` | turn the team on in this session and start the work, e.g. `/ai-dev-team:on add a login screen` |
 | `/ai-dev-team:off` | turn the team off; the session works as a plain Claude session |
-| `/hangs-up` | leave the machine running: the leader asks everything once, then works without questions or permission prompts; a `💡 Hangs up` label shows in the footer |
-| `/iam-back` | end hang-up mode and get a summary of what was decided and held (pushes and deploys wait for you) |
+| `/ai-dev-team:hangs-up` | leave the machine running: the leader asks everything once, then works without questions or permission prompts; a `💡 Hangs up` label shows in the footer |
+| `/ai-dev-team:iam-back` | end hang-up mode and get a summary of what was decided and held (pushes and deploys wait for you) |
 | `/ai-dev-team:update` | download the newest plugin version, then type `/reload-plugins` when no agent runs |
-| `/team-account <name>` | switch this session to another Claude account (see below) |
+| `/ai-dev-team:account <name>` | switch this session to another Claude account (see below) |
 
 Without a command, requests such as "build feature X", "fix this bug" or "review this branch" also start the team. Say `hotfix` to let the session edit files directly for a small fix, and `hotfix off` to end it.
 
@@ -49,7 +49,7 @@ team-claude --account work      # start Claude Code on it
 team-claude list                # accounts and whether each is signed in
 ```
 
-In a session, `/team-account work` restarts Claude Code on that account and resumes the same conversation. When an account hits its usage limit, the session moves to the signed-in account with the most quota left and continues (`/team-account auto off` stops that). The line under the prompt shows the account and its 5-hour and 7-day quota. Skills, plugins, settings, memory and conversations are shared by all accounts; only the logins are kept apart, in `~/.local/state/ai-dev-team/accounts/`.
+In a session, `/ai-dev-team:account work` restarts Claude Code on that account and resumes the same conversation. When an account hits its usage limit, the session moves to the signed-in account with the most quota left and continues (`/ai-dev-team:account auto off` stops that). The line under the prompt shows the account and its 5-hour and 7-day quota. Skills, plugins, settings, memory and conversations are shared by all accounts; only the logins are kept apart, in `~/.local/state/ai-dev-team/accounts/`.
 
 ## Where things live
 

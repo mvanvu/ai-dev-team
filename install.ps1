@@ -106,6 +106,6 @@ Write-Host @"
 
 Done. Start Claude Code with:   team-claude            (or: team-claude --account <name>)
 Add another Claude account:     team-claude login <name>
-In a session:                   /team-account list | <name> | auto on|off
+In a session:                   /ai-dev-team:account list | <name> | auto on|off
 Running sessions: type /reload-plugins when no agent runs.
 "@
