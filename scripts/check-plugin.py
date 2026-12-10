@@ -472,10 +472,23 @@ with tempfile.TemporaryDirectory() as tmp:
         problem(LAUNCHER, f"team-claude login without a name: {login.returncode} {login.stdout!r} {login.stderr!r}")
     if run("rename", "work.person@example.com", "Work").returncode != 0 or names("resolve", "work").stdout.strip() != "work.person":
         problem(LAUNCHER, "team-claude rename should name the account, and the name should find it")
-    if run("list").stdout.splitlines() != ["x, the shared login", "Work (work.person@example.com)"]:
+    if run("list").stdout.splitlines() != ["x ⭐, the shared login", "Work (work.person@example.com)"]:
         problem(LAUNCHER, f"team-claude list: {run('list').stdout!r}")
     if names("name", "default").stdout.strip() != "x" or run("rename", "default", "list").returncode != 2:
         problem(LAUNCHER, "the shared login shows its Claude e-mail, and a command word is no name")
+    # an e-mail two accounts share resolves to neither: the id picks one
+    clash_home = home.parent / "clash"
+    (clash_home / "state" / "dup").mkdir(parents=True)
+    shared = json.dumps({"oauthAccount": {"emailAddress": "same@example.com"}})
+    (clash_home / ".claude.json").write_text(shared)
+    (clash_home / "state" / "dup" / ".claude.json").write_text(shared)
+    (clash_home / "state" / "dup" / ".team-signed-in").write_text("")
+    clash = lambda *a: subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "team-accounts.py"),
+                                       str(clash_home / "state"), str(clash_home / ".claude.json"), *a],
+                                      capture_output=True, text=True)
+    fits = clash("resolve", "same@example.com")
+    if fits.returncode != 2 or "default, dup" not in fits.stderr or clash("resolve", "dup").stdout.strip() != "dup":
+        problem(LAUNCHER, f"a shared e-mail must be refused, and the id must still resolve: {fits.returncode} {fits.stderr!r}")
     run("--model", "opus", "--dangerously-skip-permissions", "first prompt")
     lines = log.read_text().splitlines() if log.exists() else []
     want = [f"default|shared|--model opus --dangerously-skip-permissions first prompt",

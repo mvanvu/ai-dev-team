@@ -154,7 +154,7 @@ function line(): string {
   const model = live.model ? ` │ 🤖 ${shortModel(live.model)}${live.effort ? ` · ${live.effort}` : ''}` : ''
   const other = mismatch()
   const warn = other ? ` ⚠ login is not ${other}` : ''
-  const head = `👤 ${accountName || account}${warn}${switchFile ? '' : ' (not via team-claude)'}${model}`
+  const head = `👤 ${accountName || account}${star(account)}${warn}${switchFile ? '' : ' (not via team-claude)'}${model}`
   const shown = shownWindows()
   if (shown.length === 0) return `${head} │ quota after the first answer`
   return [head, ...shown.map(w => {
@@ -207,10 +207,26 @@ async function accounts($: any): Promise<Account[]> {
   return found
 }
 
-function findAccount(list: Account[], query: string): Account | undefined {
+// an id match wins; else every account the name or e-mail fits, so a shared e-mail is never resolved by order
+function findAccounts(list: Account[], query: string): Account[] {
   const q = query.trim().replace(/\s+/g, ' ').toLowerCase()
-  return q ? list.find(a => [a.id, a.name, a.email].some(v => v.toLowerCase() === q)) : undefined
+  if (!q) return []
+  const exact = list.filter(a => a.id.toLowerCase() === q)
+  return exact.length ? exact : list.filter(a => [a.name, a.email].some(v => v.toLowerCase() === q))
 }
+
+function findAccount(list: Account[], query: string): Account | undefined {
+  const found = findAccounts(list, query)
+  return found.length === 1 ? found[0] : undefined
+}
+
+function clash(list: Account[], query: string): string {
+  const found = findAccounts(list, query)
+  return found.length > 1 ? `"${query}" fits more than one account: ${found.map(a => a.id).join(', ')}. Type the id.` : ''
+}
+
+// the shared login is marked with a yellow star wherever an account is named
+const star = (id: string): string => (id === 'default' ? ' ⭐' : '')
 
 async function rename($: any, id: string, wanted: string): Promise<string> {
   const name = wanted.trim().replace(/\s+/g, ' ')
@@ -218,8 +234,7 @@ async function rename($: any, id: string, wanted: string): Promise<string> {
     return `"${name}" cannot be a name (1-40 characters, not a command word).`
   }
   const list = await accounts($)
-  const other = findAccount(list, name)
-  if (other && other.id !== id) return `"${name}" already names another account.`
+  if (findAccounts(list, name).some(a => a.id !== id)) return `"${name}" already names another account.`
   const path = `${root}/.names.json`
   const labels = await readJson<Record<string, string>>($, path, {})
   labels[id] = name
@@ -335,7 +350,7 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
       <Box flexDirection="column">
         {beneath}
         <Box flexDirection="row">
-          <Text color="cyan" weight="bold">{`👤 ${accountName || account}`}</Text>
+          <Text color="cyan" weight="bold">{`👤 ${accountName || account}${star(account)}`}</Text>
           {mismatch() ? <Text color="yellow">{` ⚠ login is not ${mismatch()}`}</Text> : null}
           {switchFile ? null : <Text dimColor> (not via team-claude)</Text>}
           {live.model ? <Text color="gray"> │ </Text> : null}
@@ -393,7 +408,7 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
     if (verb === 'list') {
       await fetchUsage($, true).catch(() => undefined)
       const rows = (await accounts($)).map(a =>
-        `${a.id === account ? '●' : '○'} ${a.name}${a.email && a.email !== a.name ? ` (${a.email})` : ''}` +
+        `${a.id === account ? '●' : '○'} ${a.name}${star(a.id)}${a.email && a.email !== a.name ? ` (${a.email})` : ''}` +
         `${a.id === 'default' ? ', the shared login' : ''}${a.signedIn ? '' : `, not signed in: team-claude login "${a.name}"`}`)
       const auto = await readJson<Auto>($, `${root}/.auto.json`, { enabled: true, tried: {}, switches: [] })
       return { text: [...rows, `auto switch on a usage limit: ${auto.enabled ? 'on' : 'off'}`, line()].join('\n') }
@@ -424,13 +439,17 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
       // rename <new name> names this session's account; rename <account> = <new name> names another
       const [left, right] = rest.includes('=') ? rest.split('=', 2).map(v => v.trim()) : ['', rest]
       if (!right) return { text: 'Usage: /ai-dev-team:account rename <new name>, or rename <account> = <new name>' }
-      const target = left ? findAccount(await accounts($), left) : { id: account }
-      if (!target) return { text: `No account ${left}.` }
+      const list = await accounts($)
+      const target = left ? findAccount(list, left) : { id: account }
+      if (!target) return { text: clash(list, left) || `No account ${left}.` }
       return { text: await rename($, target.id, right) }
     }
     const query = words.join(' ')
     await fetchUsage($, true).catch(() => undefined)
-    const known = findAccount(await accounts($), query)
+    const list = await accounts($)
+    const ambiguous = clash(list, query)
+    if (ambiguous) return { text: ambiguous }
+    const known = findAccount(list, query)
     if (!known && mismatch() && mismatch().toLowerCase() === query.toLowerCase()) {
       return { text: `This session's login is ${liveEmail}, not ${fileEmail}: type /login and sign in as ${fileEmail}.` }
     }

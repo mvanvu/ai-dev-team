@@ -110,17 +110,17 @@ test('an account without a name shows its Claude e-mail; rename names it', async
   on('session.start', (_, e) => ({ cwd: (e as any).cwd }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
   const ui = await $.ui.mount(LINE as any)
-  expect(((await ui.find({ type: 'Text', text: /👤/ })) as any)?.text).toBe('👤 me@example.com')
+  expect(((await ui.find({ type: 'Text', text: /👤/ })) as any)?.text).toBe('👤 me@example.com ⭐')
   await ui.unmount()
 
   const listed = await $.command.run({ command: 'ai-dev-team:account', args: 'list' })
-  expect(listed.text).toContain('● me@example.com, the shared login')
+  expect(listed.text).toContain('● me@example.com ⭐, the shared login')
   expect(listed.text).toContain('○ work@example.com')
   await $.command.run({ command: 'ai-dev-team:account', args: 'rename Personal' })
   await $.command.run({ command: 'ai-dev-team:account', args: 'rename work@example.com = Work' })
   expect(JSON.parse(files['/s/.names.json']!)).toEqual({ default: 'Personal', work: 'Work' })
   const again = await $.ui.mount(LINE as any)
-  expect(((await again.find({ type: 'Text', text: /👤/ })) as any)?.text).toBe('👤 Personal')
+  expect(((await again.find({ type: 'Text', text: /👤/ })) as any)?.text).toBe('👤 Personal ⭐')
   await again.unmount()
 })
 
@@ -150,7 +150,7 @@ test('the line is named by the credential, warns when the folder records another
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
   for (let i = 0; i < 300; i++) await Promise.resolve() // the usage and profile fetches the start leaves running
   const ui = await $.ui.mount(LINE as any)
-  expect(((await ui.find({ type: 'Text', text: /👤/ })) as any)?.text).toBe('👤 other@example.com')
+  expect(((await ui.find({ type: 'Text', text: /👤/ })) as any)?.text).toBe('👤 other@example.com ⭐')
   expect(((await ui.find({ type: 'Text', text: /⚠/ })) as any)?.text).toBe(' ⚠ login is not me@example.com')
   await ui.unmount()
   await $.session.measure({ context: {} as any, rateLimits: [{ kind: 'five_hour', percentUsed: 40 }], changed: ['rateLimits'] } as any)
@@ -192,7 +192,7 @@ test('the account command reads the login again: a /login in the session shows a
   const right = await $.command.run({ command: 'ai-dev-team:account', args: 'me@example.com' })
   expect(right.text).toBe('This session already runs on me@example.com.')
   const ui = await $.ui.mount(LINE as any)
-  expect(((await ui.find({ type: 'Text', text: /👤/ })) as any)?.text).toBe('👤 me@example.com')
+  expect(((await ui.find({ type: 'Text', text: /👤/ })) as any)?.text).toBe('👤 me@example.com ⭐')
   expect(await ui.find({ type: 'Text', text: /⚠/ })).toBeFalsy()
   expect(await ui.find({ type: 'Text', text: /70%/ })).toBeFalsy()
   await ui.unmount()
@@ -229,10 +229,51 @@ test("the session's account goes by its live login, so another folder with the s
   for (let i = 0; i < 300; i++) await Promise.resolve()
 
   const listed = await $.command.run({ command: 'ai-dev-team:account', args: 'list' })
-  expect(listed.text).toContain('● other@example.com, the shared login')
+  expect(listed.text).toContain('● other@example.com ⭐, the shared login')
   const moved = await $.command.run({ command: 'ai-dev-team:account', args: 'me@example.com' })
   expect(moved.text).toBe('Switching to me@example.com: running agents and tasks are stopped, then Claude Code restarts on it and resumes this conversation.')
   const request = JSON.parse(files['/s/.switch/1.json']!)
   expect(request.account).toBe('me')
   expect(request.prompt).toContain('record where it stood')
+})
+
+test('the shared login carries a star, and an e-mail two accounts share switches by id only', async ($, on) => {
+  const files: Record<string, string> = {
+    '/h/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }),
+    '/s/me/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }),
+    '/s/me/.team-signed-in': '',
+  }
+  const env: Record<string, string> = { HOME: '/h', TEAM_CLAUDE_ROOT: '/s', TEAM_CLAUDE_SWITCH: '/s/.switch/1.json' }
+  on('env.get', (_, e) => ({ value: env[e.name] }))
+  on('fs.read', (_, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }) as any)
+  on('fs.write', (_, e) => ((files[e.path] = e.text), { value: undefined }))
+  on('fs.exists', (_, e) => ({ value: e.path in files }))
+  on('fs.list', () => ({ value: [{ name: 'me', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }] }))
+  on('session.usage', () => ({ value: { rateLimits: [] } as any }))
+  on('session.model', () => ({ value: '' }))
+  on('session.id', () => ({ value: 'sid' }))
+  on('session.authorize', () => ({ value: { handle: 'h', kind: 'bearer' } }))
+  on('http.fetch', (_, e) => ({
+    value: {
+      status: 200, ok: true, headers: {},
+      text: /profile/.test((e as any).url) ? JSON.stringify({ account: { email: 'me@example.com' } }) : '{}',
+    },
+  }))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.start', (_, e) => ({ cwd: (e as any).cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  for (let i = 0; i < 300; i++) await Promise.resolve()
+
+  const listed = await $.command.run({ command: 'ai-dev-team:account', args: 'list' })
+  expect(listed.text).toContain('● me@example.com ⭐, the shared login')
+  expect(listed.text).toContain('👤 me@example.com ⭐ ')
+  const fits = await $.command.run({ command: 'ai-dev-team:account', args: 'me@example.com' })
+  expect(fits.text).toBe('"me@example.com" fits more than one account: default, me. Type the id.')
+  expect(files['/s/.switch/1.json']).toBeUndefined()
+  const moved = await $.command.run({ command: 'ai-dev-team:account', args: 'me' })
+  expect(moved.text).toContain('Switching to me@example.com')
+  expect(JSON.parse(files['/s/.switch/1.json']!).account).toBe('me')
 })

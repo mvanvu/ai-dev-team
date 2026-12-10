@@ -108,7 +108,7 @@ rename <name>, auto on|off).
       $id, $name, $email, $signed = ([string]$row).Split([char]0x1f)
       $line = $name
       if ($email -and $email -ne $name) { $line += " ($email)" }
-      if ($id -eq 'default') { $line += ', the shared login' }
+      if ($id -eq 'default') { $line += ' ' + [char]::ConvertFromUtf32(0x2B50) + ', the shared login' }
       if ($signed -ne 'yes') { $line += ', not signed in' }
       $line
     }
@@ -168,6 +168,7 @@ for ($i = 0; $i -lt $argv.Count; $i++) {
   else { $rest.Add($a) }
 }
 $found = [string](Invoke-Names resolve $account)
+if ($script:NamesCode -eq 2) { exit 2 }
 if (-not $found) { Fail "no account $account (team-claude list)" }
 $account = $found
 

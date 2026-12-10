@@ -6,7 +6,7 @@ in there (`oauthAccount.emailAddress` of its `.claude.json`, which holds no toke
 id, a name or an e-mail. Labels live in `<state>/.names.json`.
 
 usage: team-accounts.py <state> <shared global config> <command> [args]
-  resolve <query>             print the id, exit 1 when none matches
+  resolve <query>             print the id, exit 1 when none matches, 2 when the name or e-mail fits several
   list                        one line per account: id, name, e-mail, signed-in (separated by \x1f: a tab would
                               fold an empty field away in a shell read)
   name <id>                   print the name
@@ -96,24 +96,34 @@ class Accounts:
     def name(self, account):
         return self.labels().get(account) or self.email(account) or account
 
-    def resolve(self, query):
+    def matches(self, query):
         query = ' '.join(query.split()).casefold()
         if not query:
-            return None
-        for account in self.ids():
-            if query in {account.casefold(), self.name(account).casefold(), self.email(account).casefold()}:
-                return account
-        return None
+            return []
+        ids = self.ids()
+        exact = [account for account in ids if account.casefold() == query]
+        if exact:
+            return exact
+        return [account for account in ids if query in {self.name(account).casefold(), self.email(account).casefold()}]
+
+    def resolve(self, query):
+        found = self.matches(query)
+        return found[0] if len(found) == 1 else None
+
+    def ambiguous(self, query):
+        found = self.matches(query)
+        if len(found) < 2:
+            return ''
+        return f'"{query}" fits more than one account: {", ".join(found)}; give the id'
 
     def rename(self, query, new):
         account = self.resolve(query)
         if not account:
-            return 1, f'no account {query}'
+            return 1, self.ambiguous(query) or f'no account {query}'
         new = ' '.join(new.split())
         if not new or len(new) > 40 or new.casefold() in RESERVED or any(ord(c) < 32 for c in new):
             return 2, f'"{new}" cannot be a name (1-40 characters, not a command word)'
-        other = self.resolve(new)
-        if other and other != account:
+        if any(other != account for other in self.matches(new)):
             return 2, f'"{new}" already names another account'
         labels = self.labels()
         labels[account] = new
@@ -170,10 +180,16 @@ def main(argv):
     state, shared_global, command, args = argv[0], argv[1], argv[2], argv[3:]
     accounts = Accounts(state, shared_global)
     if command == 'resolve':
-        found = accounts.resolve(' '.join(args))
+        query = ' '.join(args)
+        found = accounts.resolve(query)
         if found:
             print(found)
-        return 0 if found else 1
+            return 0
+        clash = accounts.ambiguous(query)
+        if clash:
+            print(f'team-claude: {clash}', file=sys.stderr)
+            return 2
+        return 1
     if command == 'list':
         for account in accounts.ids():
             print('\x1f'.join((account, accounts.name(account), accounts.email(account),

@@ -83,7 +83,7 @@ case ${1-} in
     names list | while IFS=$'\x1f' read -r id name email signed; do
       line=$name
       if [ -n "$email" ] && [ "$email" != "$name" ]; then line="$line ($email)"; fi
-      if [ "$id" = default ]; then line="$line, the shared login"; fi
+      if [ "$id" = default ]; then line="$line ⭐, the shared login"; fi
       if [ "$signed" != yes ]; then line="$line, not signed in"; fi
       printf '%s\n' "$line"
     done
@@ -128,7 +128,7 @@ while [ $# -gt 0 ]; do
     *) args+=("$1"); shift ;;
   esac
 done
-account=$(names resolve "$account") || die "no account $account (team-claude list)"
+account=$(names resolve "$account") || { [ $? -eq 2 ] && exit 2; die "no account $account (team-claude list)"; }
 
 # what a restart keeps of the first command line: options and their values, never a prompt or another session
 keep=()
