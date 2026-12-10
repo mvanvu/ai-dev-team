@@ -357,12 +357,143 @@ finally:
 # the footer label module reads the state file the guard writes
 LABEL_MODULE = ROOT / "hooks" / "hang-up-mode.tsx"
 label_src = LABEL_MODULE.read_text() if LABEL_MODULE.exists() else ""
-if "./hang-up-mode.tsx" not in json.loads((ROOT / "hooks" / "hooks.json").read_text()).get("modules", []):
-    problem(LABEL_MODULE, "hang-up: hooks.json must list ./hang-up-mode.tsx under modules")
+ENTRY_MODULE = ROOT / "hooks" / "register.tsx"
+entry_src = ENTRY_MODULE.read_text() if ENTRY_MODULE.exists() else ""
+if json.loads((ROOT / "hooks" / "hooks.json").read_text()).get("modules", []) != ["./register.tsx"]:
+    problem(ENTRY_MODULE, "hooks.json must list the one hooks module ./register.tsx under modules")
+if not all(name in entry_src for name in ("registerHangUp(on)", "registerAccounts(on)", "hangUpStart($)", "accountsStart($)")):
+    problem(ENTRY_MODULE, "register.tsx must register the hang-up label and the accounts module and run both starts")
 if not (guard.HANGUP_PREFIX in label_src and os.path.join(".local", "state", "ai-dev-team") in label_src
         and "'SessionMode'" in label_src and "active:" in label_src and "handoff:" in label_src):
     problem(LABEL_MODULE, "hang-up: the footer label must read the guard's state file (folder, prefix, active / handoff) "
                           "and draw on SessionMode")
+
+# 9c: team switch — a typed /ai-dev-team:on or /ai-dev-team:off sets it; off ends leader rules and refuses the team
+team = {"session_id": f"check-plugin-team-{os.getpid()}", "cwd": str(ROOT)}
+try:
+    if guard.team_prompt(dict(team, prompt="turn it on please")) or guard.team_switch(team):
+        problem(GUARD, "team switch: plain words must not set it")
+    if guard.team_prompt(dict(team, prompt="/ai-dev-team:onboarding")) or guard.team_switch(team):
+        problem(GUARD, "team switch: another command that starts with on must not set it")
+    if guard.team_prompt(dict(team, prompt="/ai-dev-team:off")) != guard.TEAM_NOTE_OFF or guard.leading_run(team):
+        problem(GUARD, "team switch: /ai-dev-team:off should end the leader rules")
+    for tool, inp, want in [
+        ("Skill", {"skill": "ai-dev-team:dev-team"}, True),
+        ("Agent", {"subagent_type": "ai-dev-team:developer", "prompt": "x"}, True),
+        ("Agent", {"subagent_type": "Explore", "prompt": "x"}, False),
+        ("Skill", {"skill": "superpowers:brainstorming"}, False),
+    ]:
+        if guard.team_off_denied(dict(team, tool_name=tool, tool_input=inp)) != want:
+            problem(GUARD, f"team switch off: {tool} {inp} should be {'denied' if want else 'allowed'}")
+    guard.team_prompt(dict(team, prompt="<command-message>ai-dev-team:on</command-message>\n<command-name>/ai-dev-team:on</command-name>"))
+    if guard.team_switch(team) != "on" or not guard.leading_run(team):
+        problem(GUARD, "team switch: a typed /ai-dev-team:on should make the session a leader")
+    if guard.team_off_denied(dict(team, tool_name="Skill", tool_input={"skill": "ai-dev-team:dev-team"})):
+        problem(GUARD, "team switch: the dev-team skill loads again once the team is on")
+    if not guard.hangup_marker_touched({"tool_input": {"command": f"rm ~/.local/state/ai-dev-team/team/{guard.TEAM_PREFIX}x"}}):
+        problem(GUARD, "team switch: a tool call that touches the switch record should be denied")
+finally:
+    with contextlib.suppress(OSError, TypeError):
+        os.remove(guard.team_marker(team))
+
+# 9d: accounts — no tool call reads or changes the launcher's account folders; the launcher keeps logins apart
+for inp, want in [
+    ({"command": "cat ~/.local/state/ai-dev-team/accounts/work/.credentials.json"}, True),
+    ({"file_path": "/home/u/.local/state/ai-dev-team/accounts/work/.claude.json"}, True),
+    ({"command": "ls $TEAM_CLAUDE_ROOT"}, True),
+    ({"pattern": "token", "path": "/home/u/.local/state/ai-dev-team/accounts"}, True),
+    ({"command": "type C:\\Users\\u\\.local\\state\\ai-dev-team\\accounts\\w\\.credentials.json"}, True),
+    ({"command": "ls ~/.local/state/ai-dev-team/hang-up-notes"}, False),
+    ({"command": "grep -n accounts README.md"}, False),
+]:
+    if guard.accounts_touched({"tool_input": inp}) != want:
+        problem(GUARD, f"accounts: {inp} should be {'denied' if want else 'allowed'}")
+LAUNCHER = ROOT / "scripts" / "team-claude"
+with tempfile.TemporaryDirectory() as tmp:
+    home = Path(tmp) / "home"
+    (home / ".claude" / "projects").mkdir(parents=True)
+    (home / ".claude" / "settings.json").write_text("{}")
+    (home / ".claude" / ".credentials.json").write_text('{"shared": 1}')
+    (home / ".claude.json").write_text('{"oauthAccount": {"emailAddress": "x"}, "projects": {}}')
+    log = Path(tmp) / "log"
+    fake = Path(tmp) / "fake-claude"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1" = auth ]; then\n'
+        '  [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ] && echo \'{"loggedIn": true}\' || echo \'{"loggedIn": false}\'\n'
+        '  exit 0\n'
+        'fi\n'
+        'echo "$TEAM_CLAUDE_ACCOUNT|${CLAUDE_CONFIG_DIR:-shared}|$*" >> "$LOG"\n'
+        'n=$(wc -l < "$LOG")\n'
+        'case $n in\n'
+        '  1) echo \'{"account":"work","session":"abcd1234-aaaa","prompt":""}\' > "$TEAM_CLAUDE_SWITCH" ;;\n'
+        '  2) echo \'{"account":"default","session":"abcd1234-aaaa","prompt":"go on"}\' > "$TEAM_CLAUDE_SWITCH" ;;\n'
+        '  3) echo \'{"account":"../x","session":"abcd1234-aaaa"}\' > "$TEAM_CLAUDE_SWITCH" ;;\n'
+        "esac\n")
+    fake.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CONFIG_DIR", "TEAM_CLAUDE", "XDG_STATE"))}
+    env.update(HOME=str(home), LOG=str(log), TEAM_CLAUDE_BIN=str(fake))
+    state = home / ".local" / "state" / "ai-dev-team" / "accounts"
+    run = lambda *a: subprocess.run(["bash", str(LAUNCHER), *a], env=env, capture_output=True, text=True)
+    if run("--account", "work").returncode != 64 or log.exists():
+        problem(LAUNCHER, "team-claude must refuse an account that is not signed in, before starting claude")
+    (state / "work" / ".credentials.json").write_text('{"work": 1}')
+    run("--model", "opus", "--dangerously-skip-permissions", "first prompt")
+    lines = log.read_text().splitlines() if log.exists() else []
+    want = [f"default|shared|--model opus --dangerously-skip-permissions first prompt",
+            f"work|{state / 'work'}|--model opus --dangerously-skip-permissions --resume abcd1234-aaaa",
+            "default|shared|--model opus --dangerously-skip-permissions --resume abcd1234-aaaa go on"]
+    if lines != want:
+        problem(LAUNCHER, f"team-claude restarts: got {lines}")
+    work = state / "work"
+    linked = {p.name for p in work.iterdir() if p.is_symlink()}
+    stored = json.loads((work / ".claude.json").read_text()) if (work / ".claude.json").exists() else {}
+    if (oct(state.stat().st_mode & 0o777), oct(work.stat().st_mode & 0o777)) != ("0o700", "0o700") \
+            or linked != {"projects", "settings.json"} or "oauthAccount" in stored or "projects" not in stored \
+            or json.loads((work / ".credentials.json").read_text()) != {"work": 1} or not (work / ".team-signed-in").exists():
+        problem(LAUNCHER, f"team-claude account folder: modes, links {linked}, config {stored} wrong")
+    if run("login", "../x").returncode != 64 or run("remove", "default").returncode != 64:
+        problem(LAUNCHER, "team-claude must refuse a path or 'default' as an account name")
+    # install.sh: adds the marketplace and plugin once, then updates them; links team-claude; one PATH block; uninstall
+    calls = Path(tmp) / "calls"
+    fake_cli = Path(tmp) / "fake-cli"
+    fake_cli.write_text(
+        "#!/usr/bin/env bash\n"
+        'echo "$*" >> "$CALLS"\n'
+        'case "$*" in\n'
+        '  "plugin marketplace list") [ -f "$HOME/.m" ] && echo "mvanvu" ;;\n'
+        '  "plugin marketplace add mvanvu/ai-dev-team") touch "$HOME/.m"\n'
+        '    mkdir -p "$HOME/.claude/plugins/marketplaces/mvanvu/scripts"\n'
+        '    touch "$HOME/.claude/plugins/marketplaces/mvanvu/scripts/team-claude" ;;\n'
+        '  "plugin list") [ -f "$HOME/.p" ] && echo "ai-dev-team@mvanvu" ;;\n'
+        '  "plugin install ai-dev-team@mvanvu --scope user") touch "$HOME/.p" ;;\n'
+        "esac\n")
+    fake_cli.chmod(0o755)
+    ihome = Path(tmp) / "ihome"
+    ihome.mkdir()
+    ienv = dict(env, HOME=str(ihome), CALLS=str(calls), TEAM_INSTALL_CLAUDE=str(fake_cli),
+                TEAM_INSTALL_NO_CLAUDE_INSTALL="1", PATH="/usr/bin:/bin", SHELL="/bin/zsh")
+    INSTALL = ROOT / "install.sh"
+    codes = [subprocess.run(["bash", str(INSTALL), *a], env=ienv, capture_output=True).returncode for a in ([], [])]
+    link = ihome / ".local" / "bin" / "team-claude"
+    rc = (ihome / ".zshrc").read_text() if (ihome / ".zshrc").exists() else ""
+    got = calls.read_text().splitlines() if calls.exists() else []
+    if codes != [0, 0] or got != [
+            "plugin marketplace list", "plugin marketplace add mvanvu/ai-dev-team", "plugin list",
+            "plugin install ai-dev-team@mvanvu --scope user", "plugin marketplace list", "plugin marketplace update mvanvu",
+            "plugin list", "plugin update ai-dev-team@mvanvu"] or not link.is_symlink() \
+            or rc.count("# >>> ai-dev-team >>>") != 1:
+        problem(INSTALL, f"install.sh: exits {codes}, calls {got}, link {link.is_symlink()}, PATH blocks in a new ~/.zshrc")
+    subprocess.run(["bash", str(INSTALL), "--uninstall"], env=ienv, capture_output=True)
+    if link.exists() or link.is_symlink() or "ai-dev-team" in (ihome / ".zshrc").read_text():
+        problem(INSTALL, "install.sh --uninstall must remove the link and the PATH block")
+for path, names in ((ROOT / "scripts" / "team-claude.ps1", ("auth login", "Junction", "HardLink", "$Mark", "--resume")),
+                    (ROOT / "install.ps1", ("plugin install $Plugin --scope user", "team-claude.ps1", "'User'", "-Uninstall"))):
+    if not all(n in path.read_text() for n in names):
+        problem(path, f"Windows script must keep {names}")
+for name in ("accountsStart", "registerAccounts", "'team-account'", "classic.StopFailure", "session.measure", "TEAM_CLAUDE_SWITCH"):
+    if name not in (ROOT / "hooks" / "accounts.tsx").read_text():
+        problem(ROOT / "hooks" / "accounts.tsx", f"accounts module must carry {name}")
 
 # 11: rule-checks.sh notes-table — one row per rule ID (PACK-n or PACK-<letter>n), never a pack; expected IDs checked
 RULE_CHECKS = SKILLS / "project-profiling" / "references" / "rule-checks.sh"

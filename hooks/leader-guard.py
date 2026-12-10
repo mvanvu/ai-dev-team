@@ -16,6 +16,11 @@ alone - nothing is denied and no note is added. A team session is the leader tha
 call or a typed `/ai-dev-team:dev-team`, not the skill listing), the agents it spawned (same session), or a session
 vr-ide started for its team (`AI_DEV_TEAM_NATIVE=1` for its leader, `AI_DEV_TEAM_WORKER` for its headless workers).
 
+Team switch (UserPromptSubmit): a typed `/ai-dev-team:on` makes the session a team session, a typed `/ai-dev-team:off`
+ends that until the next `on`: while off the leader rules, the watchdog check and the hotfix marker no longer apply, and
+the dev-team skill and team agents are refused. Accounts: no tool call of any session may touch the launcher's account
+folder (`~/.local/state/ai-dev-team/accounts`, logins included); only `scripts/team-claude` and `hooks/accounts.tsx` do.
+
 Hotfix (UserPromptSubmit): a user prompt naming a hotfix writes a per-session marker; while it stands the leader may change
 project files directly and the Stop watchdog check is skipped. Only the user's prompt sets it (no tool call may touch the
 marker); `hotfix off` / `hotfix done` / `end hotfix`, a typed `/ai-dev-team:dev-team`, or 6 hours without a hotfix prompt end it.
@@ -25,7 +30,7 @@ the session, the leader's message opening with `✅` turns the mode on, and only
 applies to the session whether or not a run is open: AskUserQuestion and plan-mode dialogs are denied, a turn that ends
 with a question or idle is sent back once, and permission prompts are answered — project scope allowed, outward steps
 refused with a hold note. No tool call may touch the state file. The user sees the state as a label at the right
-of the prompt footer, drawn by the hooks module `hang-up-mode.tsx` from the same state file.
+of the prompt footer, drawn by the hooks module (`register.tsx` → `hang-up-mode.tsx`) from the same state file.
 
 Native mode (`AI_DEV_TEAM_NATIVE=1`, which vr-ide sets for its team leader session only, or `AI_DEV_TEAM_WORKER` in a
 vr-ide headless worker): an Edit / Write, or a Bash write or removal of a known form, of a rendered board file
@@ -137,7 +142,7 @@ REASON = (
     "(`leader_guard: off` in .ai-dev-team/local.md), or allows direct edits for this session by asking for a "
     "hotfix (a prompt with the word `hotfix`; `hotfix off` ends it) - tell the user, never write the marker yourself. "
     f"Installed plugin: TEAM_BIN={TEAM_BIN} - use it in every brief; if the board notes hold another TEAM_BIN, "
-    "load /ai-dev-team:dev-team again (Phase 0 step 4) instead of searching the disk."
+    "load the dev-team skill again (Phase 0 step 4) instead of searching the disk."
 )
 
 
@@ -242,6 +247,9 @@ def leading_run(data):
     """True when this session loaded the dev-team skill; a positive is cached per session.
 
     The cache name carries a version: files written by the older rule (any mention of the skill) are ignored."""
+    switch = team_switch(data)
+    if switch:
+        return switch == 'on'
     session = _session(data)
     cache = os.path.join(tempfile.gettempdir(), f'ai-dev-team-leader-v2-{session}')
     if session and os.path.exists(cache):
@@ -252,15 +260,100 @@ def leading_run(data):
     return found
 
 
+STATE_ROOT = os.path.join(os.path.expanduser('~'), '.local', 'state', 'ai-dev-team')
+TEAM_DIR = os.path.join(STATE_ROOT, 'team')
+TEAM_PREFIX = 'ai-dev-team-team-'
+TEAM_ON = re.compile(r'^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?on(?![\w:-])')
+TEAM_OFF = re.compile(r'^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?off(?![\w:-])')
+TEAM_NOTE_ON = (
+    "ai-dev-team: the user typed /ai-dev-team:on, so this session is a dev-team session from now on: follow the "
+    "`ai-dev-team:on` skill (load `ai-dev-team:dev-team` with the Skill tool and lead the team).")
+TEAM_NOTE_OFF = (
+    "ai-dev-team: the user typed /ai-dev-team:off. This session no longer works as the dev-team leader until "
+    "/ai-dev-team:on: follow the `ai-dev-team:off` skill; the dev-team skill and team agents are refused meanwhile.")
+TEAM_OFF_REASON = (
+    "ai-dev-team guard: the user turned the team off in this session with /ai-dev-team:off, so the dev-team skill and "
+    "the team agents (ai-dev-team:developer, reviewer, qc) are not used. Do the work directly, or tell the user that "
+    "/ai-dev-team:on brings the team back.")
+STATE_REASON = (
+    "ai-dev-team guard: the session's team switch and hang-up marker are set only by the user's own /ai-dev-team:on, "
+    "/ai-dev-team:off, /hangs-up and /iam-back; no tool call may create, change or remove them.")
+ACCOUNTS_REASON = (
+    "ai-dev-team guard: the account folders (~/.local/state/ai-dev-team/accounts) hold the logins of the user's Claude "
+    "accounts; no tool call reads, lists, changes or removes anything there. Accounts are the user's: /team-account in the "
+    "session, `team-claude login|list|remove` in a terminal.")
+
+
+def team_marker(data):
+    session = _session(data)
+    return os.path.join(TEAM_DIR, TEAM_PREFIX + session) if session else None
+
+
+def team_switch(data):
+    """'on' or 'off' when the user typed /ai-dev-team:on or /ai-dev-team:off in this session, else None."""
+    marker = team_marker(data)
+    try:
+        with open(marker, encoding='utf-8') as fh:
+            state = json.load(fh).get('state')
+        return state if state in ('on', 'off') else None
+    except (OSError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def team_prompt(data):
+    """UserPromptSubmit: a typed /ai-dev-team:on or /ai-dev-team:off sets this session's team switch; off also ends a
+    hotfix. Returns the note to add, or None."""
+    marker = team_marker(data)
+    prompt = str(data.get('prompt') or '')
+    state = 'on' if TEAM_ON.search(prompt) else 'off' if TEAM_OFF.search(prompt) else None
+    if not marker or not state:
+        return None
+    os.makedirs(TEAM_DIR, exist_ok=True)
+    with open(marker, 'w', encoding='utf-8') as fh:
+        json.dump({'state': state, 'since': int(time.time())}, fh)
+    if state == 'off':
+        stale = (hotfix_marker(data), os.path.join(tempfile.gettempdir(), f'ai-dev-team-leader-v2-{_session(data)}'))
+        for path in stale:
+            try:
+                os.remove(path)
+            except (OSError, TypeError):
+                pass
+    return TEAM_NOTE_ON if state == 'on' else TEAM_NOTE_OFF
+
+
+def team_off_denied(data):
+    """While the team is off: a Skill call loading dev-team or a spawn of a team agent."""
+    if native_session() or team_switch(data) != 'off':
+        return False
+    tool_input = data.get('tool_input') if isinstance(data.get('tool_input'), dict) else {}
+    tool = data.get('tool_name')
+    if tool == 'Skill':
+        return str(tool_input.get('skill') or '') in LOAD_SKILLS
+    if tool == 'Agent':
+        return str(tool_input.get('subagent_type') or '').startswith('ai-dev-team:')
+    return False
+
+
+ACCOUNTS_PATH = re.compile(r'ai-dev-team[\\/]+accounts(?![\w-])|TEAM_CLAUDE_(?:SWITCH|ROOT|STATE)\b')
+
+
+def accounts_touched(data):
+    tool_input = data.get('tool_input')
+    if not isinstance(tool_input, dict):
+        return False
+    text = ' '.join(str(tool_input.get(k) or '') for k in ('command', 'file_path', 'notebook_path', 'path', 'pattern'))
+    return bool(ACCOUNTS_PATH.search(text))
+
+
 HOTFIX_PREFIX = 'ai-dev-team-hotfix-'
 HOTFIX_TTL = 6 * 3600
 HOTFIX_ON = re.compile(r'\bhot[- ]?fix(es|ing)?\b', re.I)
 HOTFIX_OFF = re.compile(
     r"\bhot[- ]?fix\s+(off|done|over|ended|end)\b|\b(end|stop|finish|no|not|without|don't)\s+(the\s+|a\s+)?hot[- ]?fix\b",
     re.I)
-DEV_TEAM_PROMPT = re.compile(r'(^|\s)/(ai-dev-team:)?dev-team\b')
+DEV_TEAM_PROMPT = re.compile(r'(^|\s)/(ai-dev-team:)?(dev-team|on)(?![\w:-])')
 HOTFIX_NOTE_ON = (
-    "ai-dev-team: the user asked for a hotfix. Until the user says `hotfix off` (or types /ai-dev-team:dev-team), the "
+    "ai-dev-team: the user asked for a hotfix. Until the user says `hotfix off` (or types /ai-dev-team:on), the "
     "leader guard lets this session change project files directly, with no board task, agents or watchdog required. "
     "Normal care still applies: keep the change small, run the related tests and verify the fix; when a run is open, "
     "add one line to decisions.md naming the hotfix and its files.")
@@ -1663,8 +1756,8 @@ HANGUP_PREFIX = 'ai-dev-team-hang-up-'
 HANGUP_ON = re.compile(r'^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?hangs-up\b')
 HANGUP_OFF = re.compile(r'^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?iam-back\b')
 HANGUP_NOTE_HANDOFF = (
-    "ai-dev-team: the user typed /hangs-up. Follow the `ai-dev-team:hangs-up` skill now: ask every open requirement "
-    "in one round (AskUserQuestion is still allowed during this hand-off), settle approvals and designs, then send the "
+    "ai-dev-team: the user typed /hangs-up. Follow the `ai-dev-team:hangs-up` skill now: ask every open requirement, "
+    "in the language of the user's own messages (not English unless they write English), in one round (AskUserQuestion is still allowed during this hand-off), settle approvals and designs, then send the "
     "ready message, which opens with `✅`. That message switches hang-up mode on: from then on no question, dialog or "
     "permission prompt reaches the user until they type /iam-back.")
 HANGUP_NOTE_STILL = (
@@ -1673,7 +1766,7 @@ HANGUP_NOTE_STILL = (
     "decisions.md, and never answer with a question or a wait for the user.")
 HANGUP_NOTE_OFF = (
     "ai-dev-team: the user typed /iam-back — hang-up mode is OFF. Follow the `ai-dev-team:iam-back` skill: the "
-    "return message (board line, decisions taken while away, held items) before anything else.")
+    "return message in the user's language (board line, decisions taken while away, held items) before anything else.")
 HANGUP_ASK_REASON = (
     "ai-dev-team hang-up: the user is away and no question may reach them until /iam-back. Take the Recommended "
     "option yourself, log it in decisions.md (`confirm-on-return` when it narrows access or is hard to undo) and go on; "
@@ -1831,7 +1924,8 @@ def hangup_marker_touched(data):
     if not isinstance(tool_input, dict):
         return False  # malformed input is judged by the rules below (the native rules deny it)
     text = ' '.join(str(tool_input.get(k) or '') for k in ('command', 'file_path', 'notebook_path'))
-    return HANGUP_PREFIX in text or 'ai-dev-team/hang-up' in text
+    return (HANGUP_PREFIX in text or 'ai-dev-team/hang-up' in text or TEAM_PREFIX in text
+            or 'ai-dev-team/team' in text)
 
 
 
@@ -1913,7 +2007,7 @@ def main():
         stop_check(data)  # leader sessions only (leading_run)
         return
     if event == 'UserPromptSubmit':
-        note = hangup_prompt(data)
+        note = team_prompt(data) or hangup_prompt(data)
         if note:
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': note}}))
             return
@@ -1927,8 +2021,13 @@ def main():
         return
     # Hang-up mode: the user opted in with /hangs-up, so it applies to this session whether or not a run is open.
     if hangup_marker_touched(data):
-        deny("ai-dev-team guard: the hang-up marker is set only by the user's /hangs-up and cleared only by /iam-back; "
-             "no tool call may create, change or remove it.")
+        deny(STATE_REASON)
+        return
+    if accounts_touched(data):
+        deny(ACCOUNTS_REASON)
+        return
+    if team_off_denied(data):
+        deny(TEAM_OFF_REASON)
         return
     if hangup_state(data) == 'active' and data.get('tool_name') in ('AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'):
         deny(HANGUP_ASK_REASON)

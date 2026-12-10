@@ -15,7 +15,16 @@ All agents and skills are namespaced by the plugin, e.g. `ai-dev-team:developer`
 
 ## Install
 
-From a local clone:
+One command installs or updates the plugin and the `team-claude` launcher for your user (and Claude Code itself when it is missing); run it again to update:
+```bash
+curl -fsSL https://raw.githubusercontent.com/mvanvu/ai-dev-team/master/install.sh | bash      # Linux, macOS
+```
+```powershell
+irm https://raw.githubusercontent.com/mvanvu/ai-dev-team/master/install.ps1 | iex             # Windows
+```
+`bash install.sh --uninstall [--purge]` (Windows: `install.ps1 -Uninstall [-Purge]`) removes the launcher, its PATH entry and the plugin; `--purge` also deletes the accounts' logins.
+
+By hand, from a local clone:
 ```bash
 claude --plugin-dir /path/to/ai-team            # try it for one session without installing
 ```
@@ -36,7 +45,7 @@ To have a project prompt teammates to install it, add to that project's `.claude
 
 ## Usage
 
-Describe the work in a project. The `ai-dev-team:dev-team` skill triggers on requests like "build feature X", "fix this bug", "add a screen", "make it a PWA", "add a new template", "review this branch", "security review", or invoke it explicitly with `/ai-dev-team:dev-team <request>`.
+Describe the work in a project. The `ai-dev-team:dev-team` skill triggers on requests like "build feature X", "fix this bug", "add a screen", "make it a PWA", "add a new template", "review this branch", "security review", or turn the team on explicitly with `/ai-dev-team:on <request>`. `/ai-dev-team:off` turns it off for the session: no leader rules, and the dev-team skill and team agents are not used until the next `/ai-dev-team:on`.
 
 The team keeps its state in one repo folder, `.ai-dev-team/`, so specs, plans and decisions travel with the repo to every machine (details: `skills/dev-team/references/team-paths.md`):
 - `.ai-dev-team/project-profile.md`: detected stack, verified commands and the resource budget, kept across runs.
@@ -46,6 +55,13 @@ The team keeps its state in one repo folder, `.ai-dev-team/`, so specs, plans an
 - To update the plugin, type `/ai-dev-team:update` (downloads the newest version), then `/reload-plugins` when no agent runs: only you can reload a session, and a new session starts on the downloaded version. Each run's Phase 0 checks the version (`plugin-update.sh version`) and, when an update is available and no agent runs, downloads it and tells you to reload; writing `off` in `~/.local/state/ai-dev-team/plugin-update` stops that download.
 
 The only hook is the **leader guard** (`hooks/leader-guard.py`): during a dev-team run it stops the main session from editing project files itself (also in another git repository the run changes) or staging whole folders or the whole `git status` list, or spawning a team agent without an explicit `model`, or changing its shell directory with `cd` outside a subshell, or chaining two `git merge` steps in one command (a worktree merge is checked before the merge into the main branch), or adding a board or decision note line whose time is ahead of the clock (note times come from `date`) (it finds the run from the paths a call names when the session started in a folder that was later renamed), so code always goes through a developer and a review; for everyone, agents included, it blocks commands that discard work on the shared tree (`git checkout --`, `restore`, `stash`, `--autostash`, `reset --hard`), kill processes by name or detach them (`nohup`, a trailing `&`, `( … & )`, `setsid`, `disown`) or wait on them in a `sleep` loop, it refuses the end of a leader turn while the session's background agents run and no watchdog checkpoint is armed, and it stops agents from editing files through a `python3 -` heredoc that re-types text (`COST-8`) or from adding a third browser script to one task's `qa-artifacts/` folder within 90 minutes, or from staging, committing or changing the index in any way (`git add`, `git update-index` and other index plumbing; the leader stages a resolved conflict file), and it blocks shell writes into `.ai-dev-team/` that would still run a backtick as a command; `leader_guard: off` in `.ai-dev-team/local.md` turns it off. A session counts as a leader only after it really loads the dev-team skill (a Skill call or a typed `/ai-dev-team:dev-team`), never because the skill is listed or quoted. **Hotfix**: when you ask for a hotfix (any prompt with the word `hotfix`), the guard lets that session edit project files directly, with no board task, agents or watchdog, until you say `hotfix off` / `hotfix done`, type `/ai-dev-team:dev-team`, or 6 hours pass without a hotfix prompt; the session still runs the related tests and verifies the fix. Only your prompt starts a hotfix.
+
+### Accounts (`team-claude`)
+Run Claude Code through the launcher to switch the Claude account of one session without touching the others:
+1. Install with the command above (`/team-account setup` prints it again); open a new terminal.
+2. Sign each extra account in once: `team-claude login <name>` opens the browser sign-in. Each account keeps its login in `~/.local/state/ai-dev-team/accounts/<name>/`; every other entry links to `~/.claude` (on Windows: junctions, and symbolic or hard links for files), so skills, plugins, settings, memory and conversations are shared.
+3. Start with `team-claude [--account <name>] [claude options]`. In the session, `/team-account <name>` restarts Claude Code on that account and resumes the same conversation; `/team-account list` lists the accounts. On a usage limit the session switches by itself to the signed-in account with the most quota left (each account once an hour, at most 4 switches an hour; `/team-account auto off` stops it) and goes on with the work.
+4. The line under the prompt shows the account and its 5-hour and 7-day quota, from the figures the session already receives (no extra request). No tool call of any session may read or change the account folders.
 
 Projects used with an older version get their `.claude/team/`, `_workspace/` or `~/.local/state/ai-dev-team/projects/<project>/` moved into `.ai-dev-team/` on the next run.
 

@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# team-claude: runs Claude Code on one of the user's accounts and, when the ai-dev-team plugin asks (/team-account <name>,
+# or a usage limit), starts it again on another account with the same conversation resumed.
+# Each account keeps its own login in its own folder; every other entry of the Claude folder is linked to the shared
+# one, so skills, plugins, settings, memory and conversations are the same on every account and no other session is
+# touched by a switch. The plugin writes the switch request to $TEAM_CLAUDE_SWITCH; this script alone acts on it.
+set -u
+
+STATE="${TEAM_CLAUDE_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/ai-dev-team/accounts}"
+SHARED="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then GLOBAL="$CLAUDE_CONFIG_DIR/.claude.json"; else GLOBAL="$HOME/.claude.json"; fi
+BIN="${TEAM_CLAUDE_BIN:-claude}"
+NAME_RE='^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$'
+SESSION_RE='^[A-Za-z0-9][A-Za-z0-9-]{7,63}$'
+# options whose value is the next argument; kept on a restart with their value
+VALUE_OPTS=' --model --permission-mode --plugin-dir --add-dir --settings --setting-sources --mcp-config --agent --agents
+  --effort --fallback-model --append-system-prompt --system-prompt --allowedTools --allowed-tools --disallowedTools
+  --disallowed-tools --tools --name -n --betas --debug-file '
+umask 077
+
+usage() {
+  cat <<'EOF'
+usage: team-claude [--account <name>] [claude options...]   run Claude Code on <name> (default: the shared login)
+       team-claude login <name>    sign <name> in once (the browser opens; finish the sign-in there)
+       team-claude list            the accounts and whether each is signed in
+       team-claude remove <name>   delete <name>'s folder and its login
+In a session: /team-account <name> switches, /team-account list lists, /team-account auto on|off sets the switch on a usage limit.
+EOF
+}
+
+die() { printf 'team-claude: %s\n' "$1" >&2; exit "${2:-64}"; }
+# an account counts as signed in once `claude auth status` said so (the login may live in a file or a keychain);
+# the mark is the plugin's, so /team-account reads it on every system
+MARK=.team-signed-in
+signed_in() {
+  [ -f "$STATE/$1/$MARK" ] && return 0
+  if CLAUDE_CONFIG_DIR="$STATE/$1" "$BIN" auth status --json 2>/dev/null | grep -q '"loggedIn": *true'; then
+    : >"$STATE/$1/$MARK"
+    return 0
+  fi
+  return 1
+}
+valid_name() { [[ ${1-} =~ $NAME_RE ]] && [ "$1" != default ]; }
+
+# prepare <name>: create or refresh the account's folder and print its path
+prepare() {
+  local dir="$STATE/$1" entry base
+  mkdir -p "$dir" "$STATE/.switch" "$STATE/.quota" || return 1
+  chmod 700 "$STATE" "$dir" || return 1
+  for entry in "$SHARED"/* "$SHARED"/.[!.]*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    base=${entry##*/}
+    case $base in .credentials.json | .claude.json | .claude.json.*) continue ;; esac
+    [ -e "$dir/$base" ] || [ -L "$dir/$base" ] || ln -s "$entry" "$dir/$base"
+  done
+  if [ ! -e "$dir/.claude.json" ]; then
+    # the shared global config without its sign-in, so the account starts signed out of the shared login
+    python3 -I - "$GLOBAL" "$dir/.claude.json" <<'PY' || return 1
+import json, os, sys
+try:
+    with open(sys.argv[1], encoding='utf-8') as fh:
+        data = json.load(fh)
+except (OSError, ValueError):
+    data = {}
+if not isinstance(data, dict):
+    data = {}
+for key in ('oauthAccount', 'primaryApiKey', 'customApiKeyResponses'):
+    data.pop(key, None)
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+    json.dump(data, fh, indent=2)
+PY
+  fi
+  printf '%s' "$dir"
+}
+
+case ${1-} in
+  -h | --help | help) usage; exit 0 ;;
+  list)
+    printf '%s\n' "default (the shared login)"
+    for dir in "$STATE"/*/; do
+      [ -d "$dir" ] || continue
+      name=${dir%/}; name=${name##*/}
+      valid_name "$name" || continue
+      if [ -f "$dir/$MARK" ]; then printf '%s\n' "$name"; else printf '%s\n' "$name (not signed in)"; fi
+    done
+    exit 0 ;;
+  login)
+    valid_name "${2-}" || die "login needs an account name: letters, digits, . _ - (not 'default')"
+    dir=$(prepare "$2") || die "cannot prepare $STATE/$2" 1
+    rm -f -- "$dir/$MARK"
+    printf 'team-claude: signing %s in; finish it in the browser.\n' "$2" >&2
+    CLAUDE_CONFIG_DIR="$dir" "$BIN" auth login || die "sign-in of $2 failed" 1
+    signed_in "$2" || die "$2 is still not signed in" 1
+    printf 'team-claude: %s is signed in. Start it with: team-claude --account %s\n' "$2" "$2"
+    exit 0 ;;
+  remove)
+    valid_name "${2-}" || die "remove needs an account name"
+    [ -d "$STATE/$2" ] || die "no account $2" 1
+    rm -rf -- "${STATE:?}/$2" "$STATE/.quota/$2.json"
+    printf 'team-claude: removed %s\n' "$2"
+    exit 0 ;;
+esac
+
+account=default
+args=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --account) account=${2-}; shift 2 || shift ;;
+    --account=*) account=${1#*=}; shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+[ "$account" = default ] || valid_name "$account" || die "bad account name: $account"
+
+# what a restart keeps of the first command line: options and their values, never a prompt or another session
+keep=()
+i=0
+while [ $i -lt ${#args[@]} ]; do
+  a=${args[$i]}
+  case $a in
+    -r | --resume | --from-pr)
+      next=${args[$((i + 1))]-}
+      if [ -n "$next" ] && [ "${next#-}" = "$next" ]; then i=$((i + 1)); fi ;;
+    --session-id) i=$((i + 1)) ;;
+    -c | --continue | --fork-session | -p | --print | --resume=* | --session-id=*) ;;
+    -*)
+      keep+=("$a")
+      if [[ $VALUE_OPTS == *" $a "* ]] && [ $((i + 1)) -lt ${#args[@]} ]; then i=$((i + 1)); keep+=("${args[$i]}"); fi ;;
+  esac
+  i=$((i + 1))
+done
+
+mkdir -p "$STATE/.switch" "$STATE/.quota" && chmod 700 "$STATE" || die "cannot create $STATE" 1
+switch="$STATE/.switch/$$.json"
+run=(${args[@]+"${args[@]}"})
+while :; do
+  rm -f -- "$switch"
+  envs=(TEAM_CLAUDE=1 "TEAM_CLAUDE_ACCOUNT=$account" "TEAM_CLAUDE_ROOT=$STATE" "TEAM_CLAUDE_SWITCH=$switch")
+  if [ "$account" = default ]; then
+    if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then envs+=("CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR"); fi
+  else
+    dir=$(prepare "$account") || die "cannot prepare $STATE/$account" 1
+    signed_in "$account" || die "$account is not signed in: team-claude login $account"
+    envs+=("CLAUDE_CONFIG_DIR=$dir")
+  fi
+  env -u CLAUDE_CONFIG_DIR "${envs[@]}" "$BIN" ${run[@]+"${run[@]}"}
+  rc=$?
+  [ -f "$switch" ] || exit $rc
+  parsed=$(python3 -I - "$switch" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding='utf-8') as fh:
+        d = json.load(fh)
+except (OSError, ValueError):
+    d = {}
+d = d if isinstance(d, dict) else {}
+for key in ('account', 'session', 'prompt'):
+    print(' '.join(str(d.get(key) or '').split()))
+PY
+  )
+  rm -f -- "$switch"
+  { IFS= read -r target; IFS= read -r session; IFS= read -r prompt; } <<<"$parsed"
+  if ! { [ "$target" = default ] || valid_name "$target"; } || ! [[ $session =~ $SESSION_RE ]]; then
+    die "ignored a broken switch request (account '${target}', session '${session}')" "$rc"
+  fi
+  printf 'team-claude: %s → %s, resuming the conversation\n' "$account" "$target" >&2
+  account=$target
+  run=(${keep[@]+"${keep[@]}"} --resume "$session")
+  if [ -n "$prompt" ]; then run+=("$prompt"); fi
+done
