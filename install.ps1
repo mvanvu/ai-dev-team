@@ -84,6 +84,11 @@ if ((& $Claude plugin list 2>$null) -match [regex]::Escape($Plugin)) {
 }
 
 # 3. the launcher
+# a folder marketplace stays where it is, not copied: take the launcher from its install location
+try {
+  $loc = (Get-Content -Raw -LiteralPath (Join-Path $Config 'plugins\known_marketplaces.json') | ConvertFrom-Json).$Market.installLocation
+  if ($loc -and (Test-Path -LiteralPath (Join-Path $loc 'scripts\ai-dev-team.ps1'))) { $Launcher = Join-Path $loc 'scripts\ai-dev-team.ps1' }
+} catch {}
 if (-not (Test-Path -LiteralPath $Launcher)) { Fail "the launcher is missing from the marketplace copy: $Launcher" }
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 if ((Test-Path -LiteralPath $Shim) -and -not ((Get-Content -Raw -LiteralPath $Shim) -match [regex]::Escape($ShimMark))) {

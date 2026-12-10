@@ -18,7 +18,15 @@ cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 version_of() { sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -1; }
 
 marketplace() {  # the marketplace name this installed plugin came from (cache/<marketplace>/ai-dev-team/<version>)
-  case "$plugin_root" in */plugins/cache/*/ai-dev-team/*) basename "$(dirname "$(dirname "$plugin_root")")" ;; esac
+  case "$plugin_root" in */plugins/cache/*/ai-dev-team/*) basename "$(dirname "$(dirname "$plugin_root")")"; return ;; esac
+  # a folder marketplace is not copied: the plugin is then read from the marketplace's install location
+  python3 -I -c 'import json, os, sys
+try:
+    for name, m in json.load(open(sys.argv[1])).items():
+        if os.path.realpath(m.get("installLocation", "")) == os.path.realpath(sys.argv[2]):
+            print(name); break
+except Exception:
+    pass' "$cfg/plugins/known_marketplaces.json" "$plugin_root"
 }
 
 repo_url() {  # clone URL of the marketplace this plugin was installed from

@@ -678,6 +678,47 @@ with tempfile.TemporaryDirectory() as tmp:
     launch("--model", "opus")
     if calls() != ["--model opus"]:
         problem(LAUNCHER, f"ai-dev-team start: no plugin update before a session: {calls()}")
+# a folder marketplace is read in place, never copied: install.sh, the launcher and plugin-update.sh find it there
+with tempfile.TemporaryDirectory() as tmp:
+    home = Path(tmp) / "home"
+    folder = Path(tmp) / "src"
+    (folder / "scripts").mkdir(parents=True)
+    shutil.copy(LAUNCHER, folder / "scripts" / "ai-dev-team")
+    shutil.copy(ROOT / "scripts" / "team-accounts.py", folder / "scripts" / "team-accounts.py")
+    refs = folder / "skills" / "project-profiling" / "references"
+    refs.mkdir(parents=True)
+    shutil.copy(SKILLS / "project-profiling" / "references" / "plugin-update.sh", refs / "plugin-update.sh")
+    (folder / ".claude-plugin").mkdir()
+    (folder / ".claude-plugin" / "plugin.json").write_text('{"version": "1.0.1"}')
+    plugins = home / ".claude" / "plugins"
+    plugins.mkdir(parents=True)
+    (plugins / "known_marketplaces.json").write_text(json.dumps(
+        {"mvanvu": {"source": {"source": "directory", "path": str(folder)}, "installLocation": str(folder)}}))
+    (plugins / "installed_plugins.json").write_text(json.dumps({"plugins": {"ai-dev-team@mvanvu": [{"version": "1.0.1"}]}}))
+    (home / ".claude.json").write_text("{}")
+    log = Path(tmp) / "log"
+    fake = Path(tmp) / "fake-claude"
+    fake.write_text("#!/usr/bin/env bash\n"
+                    'echo "$*" >> "$LOG"\n'
+                    'case "$*" in "plugin marketplace list") echo mvanvu ;; "plugin list") echo ai-dev-team@mvanvu ;; esac\n')
+    fake.chmod(0o755)
+    bindir = Path(tmp) / "bin"
+    bindir.mkdir()
+    (bindir / "claude").symlink_to(fake)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CONFIG_DIR", "AI_DEV_TEAM", "XDG_STATE"))}
+    env.update(HOME=str(home), LOG=str(log), PATH=f"{bindir}:/usr/bin:/bin")
+    inst = subprocess.run(["bash", str(ROOT / "install.sh")], env=dict(env, TEAM_INSTALL_CLAUDE=str(fake)),
+                          capture_output=True, text=True)
+    link = home / ".local" / "bin" / "ai-dev-team"
+    if inst.returncode != 0 or not link.is_symlink() or os.readlink(link) != str(folder / "scripts" / "ai-dev-team"):
+        problem(ROOT / "install.sh", f"install.sh must link the launcher of a folder marketplace: {inst.stderr!r}")
+    up = subprocess.run(["bash", str(folder / "scripts" / "ai-dev-team"), "update"], env=dict(env, AI_DEV_TEAM_BIN=str(fake)),
+                        capture_output=True, text=True)
+    if up.returncode != 0 or "checkout" in up.stdout or "plugin update ai-dev-team@mvanvu -y" not in log.read_text():
+        problem(LAUNCHER, f"ai-dev-team update must update a folder marketplace: {up.stdout!r}")
+    pu = subprocess.run(["bash", str(refs / "plugin-update.sh"), "update", "--force"], env=env, capture_output=True, text=True)
+    if pu.returncode != 0 or "checkout" in pu.stdout:
+        problem(SKILLS / "project-profiling" / "references" / "plugin-update.sh", f"plugin-update.sh must update a folder marketplace: {pu.stdout!r}")
 
 for path, names in ((ROOT / "scripts" / "ai-dev-team.ps1", ("auth login", "Junction", "HardLink", "$Mark", "--resume", "team-accounts.py",
                                                      "'rename'", "Invoke-Names settle", "AI_DEV_TEAM_GLOBAL", "Update-Plugin 0")),

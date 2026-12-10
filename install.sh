@@ -102,7 +102,11 @@ else
   say "installed $PLUGIN"
 fi
 
-# 3. the launcher
+# 3. the launcher: in the marketplace's install location (a folder marketplace stays where it is, not copied)
+LOC=$(python3 -c 'import json,sys
+try: print(json.load(open(sys.argv[1]))[sys.argv[2]]["installLocation"])
+except Exception: pass' "$CONFIG/plugins/known_marketplaces.json" "$MARKET" 2>/dev/null || true)
+if [ -n "$LOC" ] && [ -f "$LOC/scripts/ai-dev-team" ]; then LAUNCHER="$LOC/scripts/ai-dev-team"; fi
 [ -f "$LAUNCHER" ] || die "the launcher is missing from the marketplace copy: $LAUNCHER"
 chmod +x "$LAUNCHER" 2>/dev/null || true
 mkdir -p "$BIN_DIR"

@@ -63,7 +63,17 @@ valid_name() { [[ ${1-} =~ $NAME_RE ]] && [ "$1" != default ]; }
 names() { python3 -I "$HELPER" "$STATE" "$GLOBAL" "$@"; }
 
 # `ai-dev-team update` updates the plugin; this launcher is a file of the marketplace copy, so it is updated too
-market() { case $src in */plugins/marketplaces/*/scripts/ai-dev-team) local m=${src%/scripts/ai-dev-team}; printf '%s' "${m##*/}" ;; esac; }
+# a folder marketplace is not copied: the launcher then sits in the marketplace's install location
+market() {
+  case $src in */plugins/marketplaces/*/scripts/ai-dev-team) local m=${src%/scripts/ai-dev-team}; printf '%s' "${m##*/}"; return ;; esac
+  python3 -I -c 'import json, os, sys
+try:
+    for name, m in json.load(open(sys.argv[1])).items():
+        if os.path.realpath(m.get("installLocation", "")) == os.path.realpath(sys.argv[2]):
+            print(name, end=""); break
+except Exception:
+    pass' "$SHARED/plugins/known_marketplaces.json" "${src%/scripts/ai-dev-team}"
+}
 plugin_version() {
   python3 -I -c 'import json, sys
 try:

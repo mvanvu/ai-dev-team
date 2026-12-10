@@ -42,6 +42,15 @@ function Get-Market {
   if ((Split-Path -Leaf $PSScriptRoot) -eq 'scripts' -and (Split-Path -Leaf (Split-Path -Parent $top)) -eq 'marketplaces') {
     return (Split-Path -Leaf $top)
   }
+  # a folder marketplace is not copied: the launcher then sits in the marketplace's install location
+  try {
+    $known = Get-Content -Raw -LiteralPath (Join-Path $Shared 'plugins\known_marketplaces.json') | ConvertFrom-Json
+    $here = (Resolve-Path -LiteralPath $top).Path.TrimEnd('\')
+    foreach ($p in $known.PSObject.Properties) {
+      $loc = [string]$p.Value.installLocation
+      if ($loc -and (Test-Path -LiteralPath $loc) -and (Resolve-Path -LiteralPath $loc).Path.TrimEnd('\') -eq $here) { return $p.Name }
+    }
+  } catch {}
   return ''
 }
 function Get-PluginVersion([string]$Market) {
