@@ -19,7 +19,11 @@ const USAGE_BACKOFF = 10 * 60_000
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const INSTALL = 'https://raw.githubusercontent.com/mvanvu/ai-dev-team/master'
-const CONTINUE = 'The account was switched after a usage limit; continue the work where it stopped.'
+// the launcher stops every agent and background task of the old process, so the resumed turn records and restarts them
+const STOPPED = 'Every agent and background task of the previous process was stopped. If any was running, first record ' +
+  'where it stood (in an open dev-team run: one line in decisions.md and the board rows of the interrupted tasks), then start it again.'
+const CONTINUE = `The account was switched after a usage limit. ${STOPPED} Then continue the work where it stopped.`
+const MANUAL = `The account was switched by the user's command. ${STOPPED} If nothing was running, only wait for the user.`
 
 type Window = { kind: string; pct: number; resetsAt?: string }
 type Auto = { enabled: boolean; tried: Record<string, number>; switches: number[] }
@@ -248,10 +252,11 @@ async function requestSwitch($: any, target: string, prompt = '', shown = target
   const session = await $.session.id()
   await $.fs.write(switchFile, JSON.stringify({ account: target, session, prompt }))
   $.ui.toast(`⇄ switching to ${shown}…`)
-  $.clock.after(400, () => {
+  // the launcher stops the process itself; /exit is left for an older launcher, whose exit may still ask about tasks
+  $.clock.after(8_000, () => {
     void $.command.run({ command: 'exit' }).catch(() => $.ui.toast(`Type /exit: team-claude then resumes on ${shown}.`))
   })
-  return `Switching to ${shown}: Claude Code restarts on it and resumes this conversation.`
+  return `Switching to ${shown}: running agents and tasks are stopped, then Claude Code restarts on it and resumes this conversation.`
 }
 
 async function spent($: any, name: string, email: string): Promise<number | undefined> {
@@ -295,7 +300,7 @@ async function autoSwitch($: any): Promise<void> {
   auto.switches.push(now)
   await $.fs.write(path, JSON.stringify(auto)).catch(() => undefined)
   const from = accountName || account
-  await requestSwitch($, best.id, `${CONTINUE} (${from} → ${best.name}; if a dev-team run is open, add one line to decisions.md first.)`, best.name)
+  await requestSwitch($, best.id, `${CONTINUE} (${from} → ${best.name})`, best.name)
 }
 
 // run by the plugin's one session.start hook (register.tsx)
@@ -432,6 +437,6 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
     if (!known) return { text: `No account ${query}. Sign it in first, in a terminal: team-claude login "${query}"` }
     if (known.id === account) return { text: `This session already runs on ${known.name}.` }
     if (!known.signedIn) return { text: `${known.name} is not signed in: team-claude login "${known.name}"` }
-    return { text: await requestSwitch($, known.id, '', known.name) }
+    return { text: await requestSwitch($, known.id, MANUAL, known.name) }
   }).catch(($, e, next) => next(e)) // a failed answer falls back to the skill's own text
 }

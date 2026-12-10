@@ -495,6 +495,29 @@ with tempfile.TemporaryDirectory() as tmp:
                                env=dict(env, CLAUDE_CONFIG_DIR=str(Path(tmp) / "p" / ".ai-dev-team" / "workspace" / "qa-artifacts" / "c")))
     if qa_config.returncode != 64 or ".ai-dev-team" not in qa_config.stderr or len(log.read_text().splitlines()) != 3:
         problem(LAUNCHER, "team-claude must refuse a CLAUDE_CONFIG_DIR inside a project's .ai-dev-team/, before starting claude")
+    # a switch request stops a claude that never exits on its own (an exit dialog no one answers) and its children
+    blocked = Path(tmp) / "blocked-claude"
+    blog = Path(tmp) / "blog"
+    child_pid = Path(tmp) / "child.pid"
+    blocked.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1" = auth ]; then echo \'{"loggedIn": true}\'; exit 0; fi\n'
+        'echo "$TEAM_CLAUDE_ACCOUNT|$*" >> "$BLOG"\n'
+        'if [ "$(wc -l < "$BLOG")" -eq 1 ]; then\n'
+        '  sleep 300 & echo $! > "$CHILD_PID"\n'
+        '  echo \'{"account":"work.person","session":"abcd1234-aaaa","prompt":"record it"}\' > "$TEAM_CLAUDE_SWITCH"\n'
+        '  sleep 300\n'
+        'fi\n')
+    blocked.chmod(0o755)
+    started = time.monotonic()
+    stopped = subprocess.run(["bash", str(LAUNCHER)], capture_output=True, text=True, timeout=60,
+                             env=dict(env, TEAM_CLAUDE_BIN=str(blocked), BLOG=str(blog), CHILD_PID=str(child_pid)))
+    pid = int(child_pid.read_text()) if child_pid.exists() else 0
+    child_alive = pid > 0 and subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode == 0
+    if blog.read_text().splitlines() != ["default|", "work.person|--resume abcd1234-aaaa record it"] \
+            or child_alive or time.monotonic() - started > 20:
+        problem(LAUNCHER, f"team-claude must stop a blocked claude and its children on a switch request: "
+                          f"{blog.read_text()!r}, child alive {child_alive}, {stopped.stderr!r}")
     # install.sh: adds the marketplace and plugin once, then updates them; links team-claude; one PATH block; uninstall
     calls = Path(tmp) / "calls"
     fake_cli = Path(tmp) / "fake-cli"

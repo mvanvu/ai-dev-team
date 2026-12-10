@@ -204,8 +204,26 @@ while ($true) {
     }
   }
   Set-Config $configDir
+  # once the session asks for a switch, a hidden watcher stops Claude Code and every process under it (agents,
+  # background shells, builds): its own exit asks a person about running tasks, and no one answers while they are away
+  $watch = @"
+`$f = '$($switchFile -replace "'", "''")'
+while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
+  if (Test-Path -LiteralPath `$f) {
+    Start-Sleep -Seconds 1
+    Get-CimInstance Win32_Process -Filter "ParentProcessId=$PID" | Where-Object { `$_.ProcessId -ne `$PID } |
+      ForEach-Object { & taskkill.exe /PID `$_.ProcessId /T /F | Out-Null }
+    exit
+  }
+  Start-Sleep -Seconds 1
+}
+"@
+  $watcher = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -PassThru -ArgumentList @(
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand',
+    [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($watch)))
   & $Bin @run
   $code = $LASTEXITCODE
+  if ($watcher -and -not $watcher.HasExited) { Stop-Process -Id $watcher.Id -Force -ErrorAction SilentlyContinue }
   Set-Config $OrigConfig
   if (-not (Test-Path -LiteralPath $switchFile)) { exit $code }
   $request = $null
