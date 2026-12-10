@@ -321,18 +321,9 @@ try:
         problem(GUARD, "hang-up: /hangs-up should start the hand-off")
     if hang_stop("⏳ Not ready yet: which branch?") or guard.hangup_state(hang) != "handoff":
         problem(GUARD, "hang-up: questions are allowed during the hand-off and a ⏳ message keeps it")
-    if not guard.hangup_banner(hang).startswith("⏳"):
-        problem(GUARD, "hang-up: the hand-off should show a ⏳ banner in the terminal")
     hang_stop("✅ You can leave now. Only /iam-back ends it.")
     if guard.hangup_state(hang) != "active":
         problem(GUARD, "hang-up: a message opening with ✅ should turn the mode on")
-    if "HANG-UP ON" not in guard.hangup_banner(hang) or "Bash allowed" not in guard.hangup_banner(hang, "Bash allowed"):
-        problem(GUARD, "hang-up: an active mode should show the HANG-UP ON banner in the terminal")
-    for event, extra in [("UserPromptSubmit", {"prompt": "status?"}), ("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "ls"}})]:
-        run = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "hooks" / "leader-guard.py")], capture_output=True, text=True,
-                             input=json.dumps(dict(hang, hook_event_name=event, **extra)), timeout=20)
-        if "HANG-UP ON" not in (json.loads(run.stdout or "{}").get("systemMessage") or ""):
-            problem(GUARD, f"hang-up: {event} should carry the HANG-UP ON banner as systemMessage, got {run.stdout!r}")
     if guard.hangup_prompt(dict(hang, prompt="I'm back, what happened?")) != guard.HANGUP_NOTE_STILL or guard.hangup_state(hang) != "active":
         problem(GUARD, "hang-up: a typed message must keep the mode on")
     if '"block"' not in hang_stop("Which option do you prefer?"):
@@ -341,13 +332,6 @@ try:
         problem(GUARD, "hang-up: a second stop in a row must pass (no loop)")
     if hang_stop("🏁 Run complete. Anything else?"):
         problem(GUARD, "hang-up: the final 🏁 report may end the turn")
-    with tempfile.TemporaryDirectory() as tmp:
-        tr = Path(tmp) / "t.jsonl"
-        tr.write_text(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "🏁 Done."}]}}) + "\n")
-        run = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "hooks" / "leader-guard.py")], capture_output=True, text=True,
-                             input=json.dumps(dict(hang, hook_event_name="Stop", transcript_path=str(tr))), timeout=20)
-        if "HANG-UP ON" not in (json.loads(run.stdout or "{}").get("systemMessage") or ""):
-            problem(GUARD, f"hang-up: a turn that ends should show the HANG-UP ON banner, got {run.stdout!r}")
     for tool, inp, want in [
         ("AskUserQuestion", {}, "deny"),
         ("Bash", {"command": "npm test -- --run src/x.test.ts"}, "allow"),
@@ -365,13 +349,20 @@ try:
         problem(GUARD, "hang-up: a tool call that touches the hang-up marker should be denied")
     if guard.hangup_prompt(dict(hang, prompt="/ai-dev-team:iam-back")) != guard.HANGUP_NOTE_OFF or guard.hangup_state(hang):
         problem(GUARD, "hang-up: /iam-back should end the mode")
-    if guard.hangup_banner(hang):
-        problem(GUARD, "hang-up: no banner once the mode is off")
     if hang_perm("Bash", {"command": "git push"}) is not None:
         problem(GUARD, "hang-up: no permission decision once the mode is off")
 finally:
     with contextlib.suppress(OSError):
         os.remove(guard.hangup_marker(hang))
+# the footer label module reads the state file the guard writes
+LABEL_MODULE = ROOT / "hooks" / "hang-up-mode.tsx"
+label_src = LABEL_MODULE.read_text() if LABEL_MODULE.exists() else ""
+if "./hang-up-mode.tsx" not in json.loads((ROOT / "hooks" / "hooks.json").read_text()).get("modules", []):
+    problem(LABEL_MODULE, "hang-up: hooks.json must list ./hang-up-mode.tsx under modules")
+if not (guard.HANGUP_PREFIX in label_src and os.path.join(".local", "state", "ai-dev-team") in label_src
+        and "'SessionMode'" in label_src and "active:" in label_src and "handoff:" in label_src):
+    problem(LABEL_MODULE, "hang-up: the footer label must read the guard's state file (folder, prefix, active / handoff) "
+                          "and draw on SessionMode")
 
 # 11: rule-checks.sh notes-table — one row per rule ID (PACK-n or PACK-<letter>n), never a pack; expected IDs checked
 RULE_CHECKS = SKILLS / "project-profiling" / "references" / "rule-checks.sh"
@@ -394,6 +385,27 @@ with tempfile.TemporaryDirectory() as tmp:
                               capture_output=True).returncode
         if code != expected:
             problem(RULE_CHECKS, f"notes-table case {n} should exit {expected}, got {code}")
+    # COST-31: developer notes need ## Failure cases besides ## Rule compliance and ## Self-review
+    for n, (text, expected) in enumerate([(NOTES_HEAD + "## Self-review\n- ok\n", 1),
+                                          ("## Failure cases\n- n-a: x\n" + NOTES_HEAD + "## Self-review\n- ok\n", 0)]):
+        path = Path(tmp) / f"dev{n}.md"
+        path.write_text(text)
+        code = subprocess.run(["bash", str(RULE_CHECKS), "verdict-gate", "developer", str(path)], capture_output=True).returncode
+        if code != expected:
+            problem(RULE_CHECKS, f"verdict-gate developer case {n} should exit {expected}, got {code}")
+
+# COST-22 clean-task: deletes only the task's target/ and build/ (round folders too), keeps the rest, refuses bad ids
+with tempfile.TemporaryDirectory() as tmp:
+    ws = Path(tmp)
+    for rel in ("qa-artifacts/T7/target/a", "qa-artifacts/T7-r2/build/b", "qa-artifacts/T7/shot.png", "qa-artifacts/T8/target/c"):
+        (ws / rel).parent.mkdir(parents=True, exist_ok=True)
+        (ws / rel).write_text("x")
+    code = subprocess.run(["bash", str(RULE_CHECKS), "clean-task", str(ws), "T7"], capture_output=True).returncode
+    left = sorted(str(p.relative_to(ws)) for p in ws.rglob("*") if p.is_file())
+    if code != 0 or left != ["qa-artifacts/T7/shot.png", "qa-artifacts/T8/target/c"]:
+        problem(RULE_CHECKS, f"clean-task T7 should remove only T7's build output, exit {code}, left {left}")
+    if subprocess.run(["bash", str(RULE_CHECKS), "clean-task", str(ws), "../T8"], capture_output=True).returncode != 64:
+        problem(RULE_CHECKS, "clean-task must refuse a task id with a path in it")
 
 # 12-14 run the real hook entry point (`python3 -I -S hooks/leader-guard.py`) with a PreToolUse / Stop /
 # UserPromptSubmit event and the env the case names; the vr-ide env names are always removed first.
@@ -740,8 +752,8 @@ for role in ("developer", "reviewer", "qc"):
 BUDGETS = {"skills/dev-team/SKILL.md": 72_000, "skills/dev-team/references/rule-packs.md": 46_000}  # bytes; other files use the defaults below
 DEFAULT_BUDGET = {"agent": 8_000, "skill": 20_000, "reference": 40_000}
 DESCRIPTION_MAX = 260
-SHARED_OK = ("applies only when the tools", "without them nothing in this section applies", "team files go only there",
-             "condensed and adapted from")  # gated worker lines every agent must carry; third-party notices
+SHARED_OK = ("applies only when the tools", "without them nothing in this section applies", "team files go only there")
+# gated worker lines every agent must carry
 for path in docs:
     rel = str(path.relative_to(ROOT))
     kind = "agent" if rel.startswith("agents/") else "skill" if path.name == "SKILL.md" else "reference"

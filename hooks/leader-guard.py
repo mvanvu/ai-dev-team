@@ -24,8 +24,8 @@ Hang-up mode (UserPromptSubmit, Stop, PermissionRequest, PreToolUse): the user's
 the session, the leader's message opening with `✅` turns the mode on, and only a typed `/iam-back` ends it. While on, it
 applies to the session whether or not a run is open: AskUserQuestion and plan-mode dialogs are denied, a turn that ends
 with a question or idle is sent back once, and permission prompts are answered — project scope allowed, outward steps
-refused with a hold note. No tool call may touch the state file. The user sees the state in the terminal: a
-`systemMessage` banner on each typed prompt, at the end of each turn and on each permission prompt the guard answers.
+refused with a hold note. No tool call may touch the state file. The user sees the state as a label at the right
+of the prompt footer, drawn by the hooks module `hang-up-mode.tsx` from the same state file.
 
 Native mode (`AI_DEV_TEAM_NATIVE=1`, which vr-ide sets for its team leader session only, or `AI_DEV_TEAM_WORKER` in a
 vr-ide headless worker): an Edit / Write, or a Bash write or removal of a known form, of a rendered board file
@@ -45,10 +45,8 @@ A native session ignores that line entirely: vr-ide decides whether the guard ru
 switch it off.
 """
 import calendar
-import contextlib
 import fnmatch
 import glob
-import io
 import json
 import mmap
 import os
@@ -1689,9 +1687,6 @@ HANGUP_STOP_IDLE = (
 HANGUP_HOLD = (
     "ai-dev-team hang-up: an outward or out-of-project step is never approved for the user while they are away. "
     "Add it once to `held for user:` on the board and continue with other work.")
-HANGUP_BANNER_ON = "⏸  ai-dev-team HANG-UP ON{since}: no questions or prompts reach you; outward steps are held. /iam-back ends it."
-HANGUP_BANNER_HANDOFF = "⏳ ai-dev-team hang-up hand-off: answer the open questions; the mode turns on with the ✅ message."
-HANGUP_BANNER_OFF = "▶  ai-dev-team hang-up OFF: questions and permission prompts reach you again."
 OUTWARD_BASH = re.compile(
     r'\bgit\s+(?:-C\s+\S+\s+)?push\b|\bgh\s+(?:pr\s+(?:create|merge|close|comment|edit|review)|release|repo\s+(?:create|delete)'
     r'|issue\s+(?:create|close|comment|edit)|api\b[^|;&]*-X\s*(?:POST|PUT|PATCH|DELETE))|\bsudo\b|\b(?:npm|pnpm|yarn)\s+publish\b'
@@ -1714,28 +1709,6 @@ def hangup_state(data):
         return state if state in ('handoff', 'active') else None
     except (OSError, TypeError, ValueError, AttributeError):
         return None
-
-
-def hangup_since(data):
-    """Local HH:MM when the hang-up marker was last written, or ''."""
-    try:
-        with open(hangup_marker(data), encoding='utf-8') as fh:
-            return time.strftime('%H:%M', time.localtime(int(json.load(fh).get('since'))))
-    except (OSError, TypeError, ValueError, AttributeError):
-        return ''
-
-
-def hangup_banner(data, detail=''):
-    """The line shown to the user in the terminal (systemMessage) while hang-up mode is on or being handed off."""
-    state = hangup_state(data)
-    if state == 'handoff':
-        line = HANGUP_BANNER_HANDOFF
-    elif state == 'active':
-        since = hangup_since(data)
-        line = HANGUP_BANNER_ON.format(since=f' since {since}' if since else '')
-    else:
-        return ''
-    return f'{line} | {detail}' if detail else line
 
 
 def _write_hangup(data, state):
@@ -1932,26 +1905,17 @@ def main():
             behavior = {'behavior': decision[0]}
             if decision[1]:
                 behavior['message'] = decision[1]
-            what = 'allowed' if decision[0] == 'allow' else 'held for your return'
-            print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PermissionRequest', 'decision': behavior},
-                              'systemMessage': hangup_banner(data, f"{data.get('tool_name') or 'tool'} {what}")}))
+            print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PermissionRequest', 'decision': behavior}}))
         return
     if event == 'Stop':
         if hangup_stop(data):
             return
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            stop_check(data)  # leader sessions only (leading_run)
-        # the banner goes only on a turn that really ends, so a sent-back turn does not show it twice
-        banner = '' if out.getvalue().strip() else hangup_banner(data)
-        print(json.dumps({'systemMessage': banner}) if banner else out.getvalue(), end='')
+        stop_check(data)  # leader sessions only (leading_run)
         return
     if event == 'UserPromptSubmit':
         note = hangup_prompt(data)
         if note:
-            banner = HANGUP_BANNER_OFF if note == HANGUP_NOTE_OFF else hangup_banner(data)
-            print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': note},
-                              'systemMessage': banner}))
+            print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': note}}))
             return
         state = prompt_check(data)
         # the note goes only to a team session, or to one the prompt itself makes a leader (AC-T10)

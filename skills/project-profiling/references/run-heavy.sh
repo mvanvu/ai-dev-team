@@ -18,13 +18,17 @@
 #                               MAKEFLAGS=-jN and RUST_TEST_THREADS unless the caller set them.
 #        AI_DEV_TEAM_MIN_FREE_GB  available RAM a second or later concurrent heavy command needs before it starts
 #                               (default: `heavy_min_free_gb` in local.md, else 4); the first one always starts.
+#        AI_DEV_TEAM_IO_MAX     I/O pressure (% of the last 10 s every task stalled on I/O, /proc/pressure/io
+#                               `full avg10`) above which a heavy command waits before it starts (default 40)
+#        AI_DEV_TEAM_IO_WAIT    max seconds to wait for that pressure to fall; then it starts anyway (default 300)
 #        AI_DEV_TEAM_KEEP       regex of process names left running after the command (default: build daemons and
 #                               compiler caches); every other process the command leaves behind is stopped.
 #        AI_DEV_TEAM_KEEP_CHILDREN=1  leave every leftover process running (a command meant to start a daemon).
 # Exit:  the command's exit code, 75 when the wait for a slot timed out, 124 when the command ran past the timeout.
 # While waiting it prints, once to stderr, what holds each slot (command, directory = project, start time).
-# The command runs in its own systemd user scope (or its own session without systemd), so the processes it
-# leaves behind — a test fake that ignores SIGTERM, a server a failed test never stopped — are found and stopped
+# The command runs at low CPU and idle I/O priority (`nice`, `ionice -c3`) in its own systemd user scope with a
+# low CPU weight and a MemoryHigh of the RAM above `heavy_min_free_gb` (or its own session without systemd), so the
+# desktop keeps its memory and page cache while a build writes gigabytes, and the processes it leaves behind — a test fake that ignores SIGTERM, a server a failed test never stopped — are found and stopped
 # when it ends, and named on stderr as a leak to report.
 set -u
 
@@ -67,6 +71,12 @@ min_free_gb="${AI_DEV_TEAM_MIN_FREE_GB:-$(local_value heavy_min_free_gb)}"
 [ -n "$min_free_gb" ] || min_free_gb=4
 keep="${AI_DEV_TEAM_KEEP:-GradleDaemon|KotlinCompileDaemon|kotlin-daemon|sccache|ccache|flutter_tools|dart.*frontend_server}"
 
+io_max="${AI_DEV_TEAM_IO_MAX:-40}"
+io_wait_s="${AI_DEV_TEAM_IO_WAIT:-300}"
+# Percent of the last 10 s in which every task stalled on I/O; empty without PSI (macOS, old kernels).
+io_full() { awk '/^full/ {split($2, a, "="); print int(a[2])}' /proc/pressure/io 2>/dev/null; }
+io_busy() { local p; p=$(io_full); [ -n "$p" ] && [ "$p" -gt "$io_max" ]; }
+
 mem_avail_mb() { awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null; }
 mem_line() {
   [ -r /proc/meminfo ] || return 0
@@ -106,6 +116,8 @@ status() {
     i=$(( i + 1 ))
   done
   mem_line
+  [ -n "$(io_full)" ] && echo "io: pressure full avg10 $(io_full)% (start gate ${io_max}%)"
+  return 0
 }
 # Number of slots other than $1 that are held right now.
 others_busy() {
@@ -126,9 +138,10 @@ if [ "$1" = "--status" ]; then
   exit 0
 fi
 
-low_priority() {
-  if command -v nice >/dev/null 2>&1; then $limit nice -n 10 "$@"; else $limit "$@"; fi
-}
+prio=""
+command -v nice >/dev/null 2>&1 && prio="nice -n 10"
+command -v ionice >/dev/null 2>&1 && ionice -c3 true 2>/dev/null && prio="$prio ionice -c3"
+low_priority() { $limit $prio "$@"; }
 
 # Run the command in its own systemd user scope (every descendant stays in its cgroup, also one that called
 # setsid), else in its own session; stop what it leaves behind when it ends or when this wrapper is stopped.
@@ -136,6 +149,16 @@ scope=""
 if [ "${AI_DEV_TEAM_KEEP_CHILDREN:-0}" != "1" ] && command -v systemd-run >/dev/null 2>&1 \
   && systemd-run --user --scope --quiet true >/dev/null 2>&1; then
   scope="ai-dev-team-heavy-$$-$(date +%s)"
+fi
+# Scope limits, kept only where the user manager accepts them: MemoryHigh makes the command reclaim its own page
+# cache and memory before the desktop's (RAM above heavy_min_free_gb, at least 2 GB).
+scope_props=""
+if [ -n "$scope" ]; then
+  high=$(( $(mem_avail_mb || echo 0) - min_free_gb * 1024 ))
+  [ "$high" -ge 2048 ] || high=2048
+  if systemd-run --user --scope --quiet -p CPUWeight=20 -p MemoryHigh="${high}M" true >/dev/null 2>&1; then
+    scope_props="-p CPUWeight=20 -p MemoryHigh=${high}M"
+  fi
 fi
 child=""
 leftover_pids() {
@@ -171,15 +194,12 @@ stop_leftovers() {
 }
 run_command() {
   if [ -n "$scope" ]; then
-    if command -v nice >/dev/null 2>&1; then
-      systemd-run --user --scope --quiet --collect --unit="$scope" -- $limit nice -n 10 "$@" <&0 &
-    else
-      systemd-run --user --scope --quiet --collect --unit="$scope" -- $limit "$@" <&0 &
-    fi
+    # shellcheck disable=SC2086
+    systemd-run --user --scope --quiet --collect --unit="$scope" $scope_props -- $limit $prio "$@" <&0 &
   elif [ "${AI_DEV_TEAM_KEEP_CHILDREN:-0}" != "1" ] && command -v setsid >/dev/null 2>&1; then
     # A background child of this script is not a group leader, so setsid runs in it without forking:
     # its pid is the new session id.
-    setsid $limit nice -n 10 "$@" <&0 &
+    setsid $limit $prio "$@" <&0 &
   else
     low_priority "$@" <&0 &
   fi
@@ -204,6 +224,7 @@ if command -v flock >/dev/null 2>&1; then
   start=$(date +%s)
   announced=0
   mem_announced=0
+  io_announced=0
   got=0
   while [ "$got" -eq 0 ]; do
     i=1
@@ -222,8 +243,17 @@ if command -v flock >/dev/null 2>&1; then
         mem_announced=1
       fi
     fi
+    # The disk is already saturated (another build, a swap storm): starting now would stall the desktop too.
+    if [ "$got" -ne 0 ] && io_busy && [ $(( $(date +%s) - start )) -lt "$io_wait_s" ]; then
+      exec 9>&-
+      got=0
+      if [ "$io_announced" -eq 0 ]; then
+        echo "run-heavy: a slot is free but I/O pressure is $(io_full)% (over ${io_max}%), waiting up to ${io_wait_s}s" >&2
+        io_announced=1
+      fi
+    fi
     [ "$got" -ne 0 ] && break
-    if [ "$announced" -eq 0 ] && [ "$mem_announced" -eq 0 ]; then say_waiting; announced=1; fi
+    if [ "$announced" -eq 0 ] && [ "$mem_announced" -eq 0 ] && [ "$io_announced" -eq 0 ]; then say_waiting; announced=1; fi
     if [ $(( $(date +%s) - start )) -ge "$wait_s" ]; then
       echo "run-heavy: waited ${wait_s}s for a heavy slot" >&2
       exit 75

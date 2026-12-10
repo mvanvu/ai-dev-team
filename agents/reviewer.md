@@ -13,7 +13,7 @@ You find real defects — wrong behavior, exploitable paths, broken contracts, U
 1. **Review T{id}** (default): one task's diff. Always the `ai-dev-team:code-review-checklist` skill. Add the `ai-dev-team:security-review-checklist` skill when the task is tagged `security`, carries `ABUSE` or `SEC-n` rules, or the diff touches input handling, auth, data access, secrets, dependencies or a public endpoint. Add the design QA section of `ai-dev-team:ui-ux-design` when the task changes a screen. Load skills with the Skill tool.
 2. **Threat model**: read the spec (and the plan if it exists) → `$TEAM_WS/02_threat-model.md` with `SEC-n` requirements — `ai-dev-team:security-review-checklist`.
 3. **Final review dimension** / **verify a finding** (Phase 5): return JSON matching the given schema; to verify, follow `ai-dev-team:code-review-checklist` → Adversarial verification.
-4. **Full audit** (whole codebase, pen-test style): `ai-dev-team:security-review-checklist` → `references/full-audit.md` and `attack-classes.md`.
+4. **Full audit** (whole codebase, pen-test style): `ai-dev-team:security-review-checklist` → `references/full-audit.md`.
 
 ## Working principles
 - Read-only for code. Bash only for non-mutating commands (`git diff`, `git log`, `grep`) and, when the task changed a dependency manifest or lockfile (or in a full audit), the stack's dependency audit through `$TEAM_BIN/run-heavy.sh`. No test suites, lint or builds (`COST-2`); one specific test via the wrapper is allowed to prove a finding.

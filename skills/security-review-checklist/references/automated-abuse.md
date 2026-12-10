@@ -58,7 +58,7 @@ Whether AI crawlers may index or train on public content is a **product decision
 ## 5. Bots and AI crawlers
 
 - `robots.txt` reflects the product decision from section 1, with explicit groups for AI crawlers (e.g. `GPTBot`, `ClaudeBot`, `CCBot`, `Google-Extended`, `Applebot-Extended`, `PerplexityBot`, `Bytespider`) — check current user-agent names when writing it. `robots.txt` is advisory: it stops well-behaved crawlers only.
-- Enforcement happens at the edge: WAF / bot management (e.g. Cloudflare bot management and AI crawler controls, AWS WAF Bot Control) or equivalent rules. Verified good bots are identified by reverse DNS or published IP ranges, not by user agent, which is trivially spoofed.
+- Enforcement happens at the edge: WAF / bot management (a CDN's or cloud provider's bot and AI-crawler controls) or equivalent rules. Verified good bots are identified by reverse DNS or published IP ranges, not by user agent, which is trivially spoofed.
 - Headless and agent traffic on sensitive flows is challenged (section 6), not trusted because it executes JavaScript.
 - Content that must not be scraped is behind authentication; obfuscation in the frontend is not a control.
 

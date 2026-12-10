@@ -27,7 +27,7 @@ Paths are relative to the plugin's `skills/` directory. "Verified by" names the 
 |---|---|---|---|---|
 | `BASE` | always (implied, not written in the `Rules` column) | this file §3 | §3 | reviewer; `BASE-3`, `BASE-4`, `BASE-5`, `BASE-11`, `BASE-13`, `BASE-14`, `BASE-15`, `BASE-17`, `BASE-18`, `BASE-19`, `BASE-24`, `BASE-29`, `BASE-31`, `BASE-34`, `BASE-40`, `BASE-41`, `BASE-43`, `BASE-49`, `BASE-50`, `BASE-51`, `BASE-54` self-attested; qc too for `BASE-23`, `BASE-26` and `BASE-53` |
 | `COST` | always (implied, not written) — how tests, builds and other heavy commands are run | `dev-team/references/resource-budget.md` | §7 | self-attested; qc for its own runs |
-| `SWEEP` | builds or changes a web-rendered screen (web app, PWA, Capacitor WebView) — not Flutter or native, which qc covers with widget/golden tests | `dev-team/references/resource-budget.md` | `resource-budget.md` §8 | qc |
+| `SWEEP` | builds or changes a screen: items 1–4 for web-rendered screens (web app, PWA, Capacitor WebView), item 5 for Flutter or native | `dev-team/references/resource-budget.md` | `resource-budget.md` §8 | qc |
 | `TOOL` | scaffolds a new project, app or package | `technical-design/SKILL.md` → Latest-stable toolchain | this file §4 | reviewer |
 | `ARCH` | adds or changes web frontend code in a project that uses the headless core-component architecture (profile or plan says so) | `pwa-headless-ui/SKILL.md`, `pwa-headless-ui/references/architecture.md` | `architecture.md` §9 | reviewer |
 | `COMPACT` | builds or changes a phone-sized screen (mobile web, PWA, Capacitor, Flutter, native) | `pwa-headless-ui/references/compact-layout.md` | §7 | qc |
@@ -182,7 +182,7 @@ Rules a script can decide are decided by the script, not by reading. The scripts
 | — (verdict gate 28, team files off task branches) | `$TEAM_BIN/rule-checks.sh worktree-team-files <worktree> [<base>]` — files under `.ai-dev-team/` the worktree's branch changed since its merge-base with the base (default: the main tree's HEAD), plus uncommitted or untracked ones there | leader (before every commit on a worktree branch, before each merge back) |
 | `TOOL-2` | `$TEAM_BIN/rule-checks.sh prerelease` — hits are candidates; confirm each | developer, reviewer |
 | `COMPACT-1`, `COMPACT-2`, `COMPACT-7`, `COMPACT-9`, `REAL-10`, `REAL-11`, `SWEEP-1` | `$TEAM_BIN/run-heavy.sh node $TEAM_BIN/overflow-check.mjs --widths <ui_widths> --themes <ui_themes> --touch 44 --empty 24 --scrollbars --shots $TEAM_WS/qa-artifacts/T{id} --sheet [--init <ui_seed>] <url>...` on the screens and states the task changed, loaded with worst-case content (`resource-budget.md` §3) | developer (when the app can run), qc |
-| `COMPACT-6` (Flutter) | `$TEAM_BIN/rule-checks.sh flutter-overflow <saved flutter test output>` | developer, qc |
+| `COMPACT-6`, `SWEEP-5` (Flutter) | `$TEAM_BIN/rule-checks.sh flutter-overflow <saved flutter test output>` | developer, qc |
 | `REAL-2`, `REAL-4` | `$TEAM_BIN/rule-checks.sh ai-look` — hits are candidates (seed data in fixtures, a brief that asks for gradient text); confirm each | developer, reviewer |
 | `SWEEP-3` (build id) | `$TEAM_BIN/rule-checks.sh build-id` — same tree, same id | developer, qc |
 | — (stray team files) | `$TEAM_BIN/rule-checks.sh stray-team-files` — team or third-party skill files outside `.ai-dev-team/` (`.superpowers/`, `_workspace*/`, `.claude/team/`, mockup code in the source tree); Phase 0 of every run and before a commit | leader |

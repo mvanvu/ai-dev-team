@@ -43,6 +43,9 @@
 #                           the spawn description), per model and in total; reads the newest leader session, or
 #                           every session of the project changed since <since> (ISO date-time, e.g.
 #                           2026-12-09T14:05) so a resumed run counts all its sittings
+#   clean-task <TEAM_WS> <id>
+#                           COST-22   not a check: deletes the task's build output (target/, build/) under
+#                           qa-artifacts/<id> and <id>-r<n>; run by the leader the moment the task is done
 #   related-tests <id> | -- <files...>
 #                           not a check: test files that import or name a changed source file of task <id> (or of
 #                           the files given after --), found by the file's name stem across every test file of the
@@ -64,7 +67,7 @@
 #                           printed as paths to delete once their task is done; read only, it never deletes
 #   verdict-gate developer|reviewer|qc <file>
 #                           BASE / COST-26 / COST-31: the machine-checkable items of the DONE and verdict gates — a
-#                           developer's notes have ## Rule compliance and ## Self-review and run no whole suite; a
+#                           developer's notes have ## Rule compliance, ## Failure cases and ## Self-review and run no whole suite; a
 #                           reviewer verdict has ## Files read rows, ## Rule check and no APPROVED with a serious
 #                           finding; a qc report has a QC_ verdict, ## Rule check and no QC_PASS beside "not run"
 #   worktree-base <worktree> [base ref]
@@ -658,6 +661,18 @@ $(git -C "$repo" worktree list --porcelain)
 EOF_W
   disk_worktree "$repo" "$wt" "$head" || status=1
   [ "$DISK_TOTAL_KB" -gt 0 ] && echo "COST-22 merged worktrees hold $((DISK_TOTAL_KB / 1024)) MB of ignored output"
+  # Separate build output directories of tasks (a CARGO_TARGET_DIR or build folder under qa-artifacts): those of an
+  # archived workspace are always deletable; those of the live one once their task is merged or done.
+  local out kb
+  for out in "$repo"/.ai-dev-team/workspace*/qa-artifacts/*/target "$repo"/.ai-dev-team/workspace*/qa-artifacts/*/build; do
+    [ -d "$out" ] || continue
+    kb=$(du -sk "$out" 2>/dev/null | awk '{ print $1 }')
+    [ -n "$kb" ] && [ "$kb" -ge 102400 ] || continue
+    case "$out" in
+      */workspace_*/*) echo "COST-22 archived task build output: $out $((kb / 1024)) MB — delete it"; status=1 ;;
+      *) echo "COST-22 task build output: $out $((kb / 1024)) MB — delete it once its task is merged or done" ;;
+    esac
+  done
   if [ "$free_gb" -lt "$min_gb" ]; then
     echo "COST-22 disk: ${free_gb}G free (below ${min_gb}G) — waiting: start no new worktree task"
     status=1
@@ -665,6 +680,25 @@ EOF_W
     echo "COST-22 disk: ${free_gb}G free — ok"
   fi
   return "$status"
+}
+
+# clean_task <TEAM_WS> <task id>: COST-22, the one deleting mode — removes the task's own build output under
+# <TEAM_WS>/qa-artifacts (<id>/ and its round folders <id>-r<n>/: target/, build/) the moment the task is done;
+# screenshots, logs and notes stay.
+clean_task() {
+  local ws="${1:-}" id="${2:-}" dir out kb freed=0
+  if [ -z "$ws" ] || [ -z "$id" ] || [ ! -d "$ws/qa-artifacts" ] || ! printf '%s' "$id" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]*$'; then
+    echo "usage: $0 clean-task <TEAM_WS> <task id>" >&2; return 64
+  fi
+  for dir in "$ws/qa-artifacts/$id" "$ws/qa-artifacts/$id"-r*; do
+    [ -d "$dir" ] || continue
+    for out in "$dir/target" "$dir/build"; do
+      [ -d "$out" ] && [ ! -L "$out" ] || continue
+      kb=$(du -sk "$out" 2>/dev/null | awk '{ print $1 }')
+      rm -rf -- "$out" && freed=$((freed + ${kb:-0})) && echo "COST-22 removed $out $(( ${kb:-0} / 1024 )) MB"
+    done
+  done
+  echo "COST-22 clean-task $id: $((freed / 1024)) MB freed"
 }
 
 # disk_worktree <main tree> <worktree> <HEAD>: prints the ignored directories over 100 MB of a linked worktree
@@ -838,6 +872,7 @@ verdict_gate() {
     /^## Rule compliance/ { compliance = 1 }
     /^## Rule check/ { rulecheck = 1 }
     /^## Self-review/ { selfrev = 1 }
+    /^## Failure cases/ { failcases = 1 }
     /^## Files read/ { files = 1; infiles = 1; next }
     infiles && /^## / { infiles = 0 }
     infiles && /^[[:space:]]*(\||- )/ && $0 !~ /^[[:space:]]*\|[[:space:]]*:?-+/ && low !~ /\|[[:space:]]*file[[:space:]]*\|/ { filerows++ }
@@ -856,6 +891,7 @@ verdict_gate() {
       if (role == "developer") {
         if (!compliance) bad("BASE", "no ## Rule compliance section")
         if (!selfrev) bad("COST-31", "no ## Self-review section")
+        if (!failcases) bad("COST-31", "no ## Failure cases section")
       } else {
         if (!rulecheck) bad("BASE", "no ## Rule check table")
       }
@@ -897,6 +933,7 @@ case "$check" in
   agent-context) agent_context ${@+"$@"} ;;
   run-cost) run_cost ${@+"$@"} ;;
   disk) disk_check ${@+"$@"} ;;
+  clean-task) clean_task ${@+"$@"} ;;
   worktree-base) worktree_base ${@+"$@"} ;;
   worktree-team-files) worktree_team_files ${@+"$@"} ;;
   all)

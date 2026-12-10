@@ -83,7 +83,7 @@ An app screen explains itself through layout, labels and familiar controls. Ever
 - Web tile grids (`COMPACT-12`): `repeat(auto-fill, minmax(<min>, 1fr))` with `aspect-ratio`; switches inside a tile from container queries.
 
 ## 7. Checks
-Run at every width of the profile's `ui_widths` (Flutter and native: `ui_sizes`), then with font scale 130% and the longest locale:
+Run at every width of the profile's `ui_widths` (Flutter and native: `ui_sizes`), then with font scale 130% and 200% and the longest locale (Flutter and native: also phone landscape and the keyboard open, `SWEEP-5`):
 1. No horizontal page scroll: `document.documentElement.scrollWidth <= document.documentElement.clientWidth` (not `window.innerWidth`, which grows when a phone zooms out to fit overflowing content).
 2. No element sticks out of the viewport and no text is clipped (horizontally or vertically) without an ellipsis or line clamp. Items 1 and 2 are decided by `node $TEAM_BIN/overflow-check.mjs <url>...` (Playwright; every width, then font scale 130%; `--allow <selector>` for a deliberate exception). On Playwright MCP or Claude in Chrome, evaluate the `findOverflow` function from that file in the page instead. Content inside an intended horizontal scroller is skipped automatically.
 3. Adjacent button pairs whose labels fit share one row; no column of stacked full-width buttons where a row fits.

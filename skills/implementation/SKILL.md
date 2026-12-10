@@ -13,13 +13,19 @@ Your rules arrive as the brief's rule list (`BASE`, `COST`, the task's packs —
 3. Read the code you will touch and its existing tests. Match local conventions from the project profile. Check data or pages with the lightest tool (`COST-7`).
 4. **Reuse first** (`BASE-16`): `$TEAM_STATE/capabilities.md`, the brief's reuse notes, then a bounded search by name; record what you looked for in the notes' `## Reuse` table and add what you build that others can reuse to `capabilities.md`.
 5. **Notes from the start** (`BASE-19`): create `$TEAM_WS/04_dev_T{id}.md` before the first change and add a progress line after each step (and per case group in a long verification run, `COST-23`). In a worktree, notes and capability-index lines go to the main tree's `$TEAM_WS` / `$TEAM_STATE` by the absolute paths the brief gives, never under the worktree's `.ai-dev-team/` (`ai-dev-team:dev-team` → `references/worktrees.md`, **Team files stay off task branches**); only when that write is denied, follow its notes fallback (notes at the same path in the worktree, `notes: worktree copy <path>` in the hand-off).
-6. **Fakes cover the case being fixed**: a fake of another system (CRM, identity, payments) must be able to return the edge case the task handles (a masked field, a 429, a 500, an empty block); add that mode to the fake rather than leaving the case to manual testing.
+6. **Fakes cover the case being fixed and match the real answer**: a fake of another system (CRM, identity, payments) must be able to return the edge case the task handles (a masked field, a 429, a 500, an empty block); add that mode to the fake rather than leaving the case to manual testing. A fake adapter of an API that already runs is built from recorded real responses (types, nulls, a decimal sent as a string), and one contract test compares the fake's answer shapes with a recorded real one; before the server exists, from the plan's contract.
 7. **Removing things**: search every reference first, dynamically built names included (`BASE-20`).
 
 Work in few turns (`COST-8`).
 
+## Failure cases first (`COST-31`)
+Before the first line of code, write `## Failure cases` in the notes: every case below that applies to what the task builds, plus each item of the brief's `Failure cases:` line, one line each — `test <file>::<name>` or `n-a: <why it cannot happen here>`. Write those tests in the red phase with the acceptance tests; most fix rounds come from these cases, found by review after qc passed.
+- **Client screen or state**: the app goes to the background and back (a held or pending write survives; the screen reloads data that went stale); a call or notifier after the screen is disposed; network lost and back (reload; queued writes sent once); answers out of order (an older answer never replaces a newer one, and the time shown belongs to the data shown); sign-out then sign-in as another user (no data, held write, cache, toast or notice of the first user reaches the second); a double tap or repeated submit (one write); queues and lists that grow (toasts, retries, pending items) are capped.
+- **Server or API**: ownership checked on every path that reads or changes a record by ID (each entry path and flag, `BASE-23`); an error inside an auth, session or permission check denies (fail closed); size limits on input and on answers read from other systems; a time limit on every outward call and job.
+- **Files and shared data**: another writer between the check and the write (no lost or overwritten write); a crash halfway (temp file and rename, never a half-written file).
+
 ## TDD loop
-1. **Red**: write a test for the first acceptance behavior; run it; confirm it fails for the right reason (`BASE-3`).
+1. **Red**: write a test for the first acceptance behavior and for each `## Failure cases` line marked `test`; run them; confirm each fails for the right reason (`BASE-3`).
 2. **Green**: write the minimal code to pass.
 3. **Refactor**: clean up while green.
    A test added after its code is made red by a temporary mutation, undone from a copy (`BASE-51`).
@@ -62,10 +68,11 @@ Where a test is impractical (pure styling, config), state why in the task notes 
 |---|---|---|
 | e.g. error card with retry | capabilities.md, `grep -rn ErrorState src` | reused `src/ui/ErrorState.tsx` |
 
+## Failure cases
 ## Self-review
 ## Rule compliance
 ```
-`## Self-review`: `COST-31`. `## Rule compliance`: the table and `n-a:` lines of `ai-dev-team:dev-team` → `references/rule-packs.md` §6, checked with `$TEAM_BIN/rule-checks.sh notes-table <notes> <expected IDs>` until it prints `ok` before `DONE`.
+`## Failure cases` and `## Self-review`: `COST-31`. `## Rule compliance`: the table and `n-a:` lines of `ai-dev-team:dev-team` → `references/rule-packs.md` §6, checked with `$TEAM_BIN/rule-checks.sh notes-table <notes> <expected IDs>` until it prints `ok` before `DONE`.
 
 ## Applying feedback
 Fix each listed finding; reply per finding `fixed` / `disagree: <reason>`; update the `## Rule compliance` rows the fix touches; rerun only the related tests of the files changed in this round (and rebuild once if built output changed); report `DONE T{id}` again.

@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # /iam-back — the user is back
 
-The leader guard cleared hang-up mode for this session: questions, dialogs and permission prompts reach the user again, and the terminal shows `▶ ai-dev-team hang-up OFF`.
+The leader guard cleared hang-up mode for this session: questions, dialogs and permission prompts reach the user again, and the `💡 Hangs up` label leaves the prompt footer.
 
 Reply first with the return message, before acting on anything else the user asks:
 1. The board line and, when work remains, the critical path with an estimated finish time.

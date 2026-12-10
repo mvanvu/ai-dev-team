@@ -59,7 +59,7 @@ Projects used with an older version get their `.claude/team/`, `_workspace/` or 
 ### Talking to the leader
 - Every progress message opens with one board line (`done · running · waiting with reasons`), and a short update comes about every 5 minutes while agents run; nothing waits without a written reason.
 - Questions block only when nothing else can run. Otherwise the leader asks in plain text and keeps working. A tool call cut off by your new message is treated as an interruption, not a refusal.
-- Type `/hangs-up` to leave the machine running: the leader asks everything it still needs in one round, settles the UI design (Artifact approval), then says you can leave. From then on no question, dialog or permission prompt waits for you — choices take the recommended option and are logged in `decisions.md`, project-scope permissions are granted, and outward steps (push, pull requests, deploys, writes outside the project) are held. Anything you type meanwhile is handled without ending the mode; only `/iam-back` ends it and brings the summary of what was decided and held. While the mode is on, the terminal shows a `⏸ ai-dev-team HANG-UP ON since <time>` line on each prompt you type, at the end of each turn and on each permission prompt the guard answers (`⏳` during the hand-off, `▶ … OFF` after `/iam-back`).
+- Type `/hangs-up` to leave the machine running: the leader asks everything it still needs in one round, settles the UI design (Artifact approval), then says you can leave. From then on no question, dialog or permission prompt waits for you — choices take the recommended option and are logged in `decisions.md`, project-scope permissions are granted, and outward steps (push, pull requests, deploys, writes outside the project) are held. Anything you type meanwhile is handled without ending the mode; only `/iam-back` ends it and brings the summary of what was decided and held. While the mode is on, the right of the prompt footer shows a bold neon-green `💡 Hangs up` beside the other mode labels (`💡 Hangs up (hand-off)` during the hand-off); it disappears after `/iam-back`.
 - A new decision that makes running or queued tasks obsolete cancels or trims them. Small requests in the same area arriving together become one task. A queued task that blocks what you are trying gets offered to move up.
 - After about 5 finished tasks without commits, the leader asks once whether to commit locally, one commit per task (never a push without you).
 
@@ -107,8 +107,9 @@ The plugin installs nothing besides itself. When one of these is already install
 |---|---|---|
 | `superpowers` | leader, developer | `brainstorming` (spec with the user) and `writing-plans` (plan) in planning; `systematic-debugging` on hard bugs |
 
+
 ### Third-party material
-The full-audit procedure and attack-class catalog in `skills/security-review-checklist/references/` are condensed and adapted from Cloudflare's [`security-audit`](https://github.com/cloudflare/security-audit-skill) skill (MIT) — see `THIRD-PARTY-NOTICES.md`.
+The QR code encoder `skills/project-profiling/references/qr.mjs` is adapted from the Project Nayuki QR Code generator library (MIT) — see `THIRD-PARTY-NOTICES.md`.
 
 ## Structure
 

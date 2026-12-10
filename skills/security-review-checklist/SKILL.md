@@ -32,7 +32,7 @@ description: "Threat-model template and vulnerability checklist (OWASP, API Top 
 12. **Automated abuse & resource consumption** — raw data exposure (response allowlists, enumerable IDs, unbounded list/search/export), rate limits by IP and identity, size limits and timeouts, GraphQL limits, bot and AI-crawler controls, challenges on sensitive business flows, quotas and authorization for the app's own AI features and agent APIs. Read `references/automated-abuse.md` for the controls and severity guide.
 
 ## Full audit
-When the user asks to audit or pen-test the codebase, for a full / comprehensive / end-to-end security review, or for an audit report, read `references/full-audit.md` (modes, execution safety, principles, severity anchors, workflow, candidate gate, report) and pick what to hunt from `references/attack-classes.md` (core classes plus the domains matching the target). A per-task review stays on the checklist above and uses those files only to go deeper on one class.
+When the user asks to audit or pen-test the codebase, for a full / comprehensive / end-to-end security review, or for an audit report, follow `references/full-audit.md` (rules of engagement, what counts, severity, steps, classes to hunt, report). A per-task review stays on the checklist above and uses its §4 only to go deeper on one class.
 
 ## Rule check
 For a task review, return the `## Rule check T{id}` table (`ai-dev-team:dev-team` → `references/rule-packs.md` §7) with one row per `ABUSE` rule ID (its §2–§9, when the pack is assigned) and per threat-model requirement `SEC-n` attached to the task: `pass | fail | n-o` with evidence. A `fail` is also a finding with the rule ID in its title and means `ISSUES_FOUND`.

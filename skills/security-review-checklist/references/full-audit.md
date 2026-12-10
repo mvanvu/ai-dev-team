@@ -1,100 +1,51 @@
 # Full security audit
 
-Procedure for a whole-codebase audit or pen-test style review. Condensed and adapted from Cloudflare's `security-audit` skill (MIT — see `THIRD-PARTY-NOTICES.md` at the plugin root). Per-task reviews use the checklist in `SKILL.md`; this file is for "audit the codebase", "full / comprehensive security review", or a requested audit report.
+For "audit / pen-test the codebase", a full or end-to-end security review, or an audit report. A task review stays on the checklist in `SKILL.md` and opens §4 here only to go deeper on one class.
 
-Goal: find vulnerabilities that violate a real trust boundary, and give owners the source evidence, a safe reproduction, a priority and the smallest effective fix. Defensive and source-first.
+## 1. Rules of engagement
+- State the scope first (repo, paths, subsystem, diff) and the depth. Anything not examined is `out_of_scope`, never "fine"; a scoped pass is reported as partial coverage.
+- Target source is read-only. Target code runs only isolated: no external network, dummy users, data and secrets, writes in a scratch folder, bounded time, no installs or downloads. Nothing live, shared or third-party is probed, loaded, fuzzed or scanned.
+- Prove a defect with the smallest effect that shows it (a wrong return value, a dummy record read across tenants). Without isolation, do not run it: `needs_validation` with a safe plan.
 
-## Contents
-1. Modes
-2. Execution safety
-3. Principles
-4. Severity
-5. Workflow
-6. Candidate gate
-7. Record states
-8. Report
-9. Anti-patterns
+## 2. What counts
+A finding names who (the lower-trust principal), what they send or do, the control that fails, the boundary crossed, whose data or resource is hit, and the result. Not findings: a missing best practice with no victim (a hardening note), self-impact or intended same-user power, a guessed deployment behaviour, a crash with no stated damage. Never inflate (a crash is not code execution); one root cause is one record.
 
-## 1. Modes
-- **Guidance** (default): a security question, a focused review, triage of one finding → use only the relevant parts; write no audit files.
-- **Full audit**: only when the user explicitly asks for an audit, pen test, full/end-to-end review or report artifacts → run §5 completely. If the request could mean either, ask one question first.
-- Scope and depth are stated up front: whole repo, named paths, one subsystem, or a diff. A scoped or quick pass is reported as **partial coverage**; everything not examined is `out of scope`, never "fine".
+A deployment control outside the repo (proxy, CDN, IAM, broker ACL, headers) that decides the case is neither assumed present nor absent: `needs_validation`, naming the missing fact.
 
-## 2. Execution safety
-1. Source inspection is read-only; the audit never modifies target source.
-2. Run target code (builds, tests, fixtures, local servers) only when it is isolated: no external network, dummy principals / data / secrets, no real credentials or host secrets in its environment, writes confined to a scratch directory, bounded time and resources. No dependency installs or fetches for the audit.
-3. Never probe deployed endpoints, production identities, other users' data, shared infrastructure or third-party services. No load, stress, fuzzing or scanning against anything live or shared; no publishing, no paid API spend.
-4. Stop at the minimum effect that proves the defect (wrong return value, unauthorized dummy record, sanitizer hit). No persistence, concealment or impact expansion.
-5. When the isolation in item 2 is not available, do not execute: record the candidate as `needs_validation` with the missing capability and a safe validation plan.
-
-## 3. Principles
-1. **Boundary and result.** Every candidate names: the lower-trust principal, the input or action accepted, the control that should have stopped it, the boundary crossed, the affected principal or resource, and the concrete result. A missing best practice, a guessed deployment behavior, a generic crash or self-impact is not a finding.
-2. **Bounded local evidence.** Static analysis establishes the path; the narrowest local check settles behavior — an existing unit test, a minimal harness, a small fixture, a dummy-tenant call.
-3. **Source visibility.** Proxy, CDN, IAM, broker ACLs, browser headers and other deployment controls are real. When one is decisive and not in the repository, assume neither presence nor absence: `needs_validation` with the exact missing fact.
-4. **Priority is not certainty.** Only `confirmed` records get a severity, and it cannot exceed the demonstrated impact.
-5. **Smallest effective fix.** Name the invariant the code must enforce and the narrowest change at the last trusted decision point, plus a regression test. Prefer a specific file-level change over generic hardening advice.
-
-## 4. Severity
-| Level | Anchor |
-|---|---|
-| critical | An unauthenticated actor gains code execution, full data-store access, or takeover of arbitrary accounts |
-| high | An explicit security control is fully defeated with real consequences: auth bypass, cross-tenant read/write, stored script execution against other users, authenticated code execution, unauthenticated remote stop of a shared service |
-| medium | A real boundary violation with limited blast radius, uncommon preconditions, or a narrow resource set |
-| low | Disclosure of non-secret internals, or sustained effort for minimal gain |
-| informational | Confirmed but minimal impact; mainly a prerequisite for a larger finding |
-
-High vs medium: does the demonstrated result fully defeat a control for an action with real consequences, or only weaken it? If the concrete damage cannot be stated, the severity is lower than it feels.
-
-## 5. Workflow
-1. **Reconnaissance** — map, with `file:line` references and without running anything:
-   - product, users, operators, stack, entry points, subsystem boundaries, deployment modes visible in the repo;
-   - principals and controls: who each lower-trust principal is, how it is authenticated, per-resource authorization and tenant/owner scope, privilege changes, revocation, recovery and fallback paths;
-   - entry surfaces and sinks: HTTP/browser, RPC/messages, files/archives, CLI/env/config, plugins/dependencies/CI, cloud events, model context and tool arguments, mobile deep links/webviews, local IPC — each followed through transformations, stored copies and security-relevant sinks, including parallel paths to the same effect;
-   - which controls are source-visible and which depend on unobserved deployment facts;
-   - offline tests and fixtures usable for bounded validation.
-2. **Coverage plan** — a table of units: surface × boundary × attack class (from `attack-classes.md`, core classes plus the domains that match the target). Each unit ends as `covered`, `candidate`, `needs_validation`, `blocked`, `deferred` or `out_of_scope`. Nothing is silently dropped.
-3. **Hunting** — per unit, work from a concrete invariant:
-   1. name the principal and its starting capability;
-   2. name the value, action, state transition or resource selector it controls;
-   3. locate the control that should reject, bind, isolate, limit or revoke it;
-   4. trace the exact path after that decision, including sibling, legacy, batch, retry, cancellation, migration and error paths that reach the same effect; compare sibling controls for equivalence, not presence, and what one component guarantees with what the next assumes;
-   5. test sad paths where the interface accepts them: absent, empty, zero, negative, maximum, duplicate, mixed encoding, stale, revoked, reordered, concurrent, partially migrated, failed dependency, rollback;
-   6. stop when the invariant is settled either way and record the result.
-   A high or critical root cause triggers a search for lexical, structural and logical variants; each variant's conditions and impact are established on their own.
-4. **Independent validation** — every candidate is re-checked by a fresh reviewer who did not find it (a second agent when available; otherwise a separate pass that tries to refute it): full source trace, the strongest preventing control, the bounded local result.
-5. **Coverage critique** — after hunting, list surfaces, classes and paths the plan missed; hunt them or record them as `deferred` with the reason.
-6. **Report** — written only from validated records (§8).
-
-## 6. Candidate gate
-1. A candidate has a complete repository-relative source trace for the claimed root cause, including the strongest source-visible control.
-2. `confirmed` additionally needs a bounded observed result, meaningful impact across a stated boundary, complete conditions and no visible preventing layer.
-3. Do not strengthen a crash into code execution, ordinary work into shared-service unavailability, or a same-principal action into privilege gain.
-4. A decisive fact that is neither source-visible nor locally observable → `needs_validation`, with the exact blocker, no severity.
-5. A missing best practice with no affected principal or resource is a hardening note, not a finding. A candidate disproved by source is `rejected`, not `needs_validation`.
-6. The same root cause is one record, however many places or reviewers surfaced it.
-
-## 7. Record states
-| State | Meaning | Has severity |
+| State | Meaning | Severity |
 |---|---|---|
-| `confirmed` | Path, boundary and result established and independently validated | yes |
-| `needs_validation` | Source-grounded hypothesis blocked on one named external fact; includes a safe owner-run check | no |
-| `rejected` | Disproved; kept with the reason so it is not re-raised | no |
+| `confirmed` | traced in source, shown locally, and survived a second reviewer's attempt to refute it | yes |
+| `needs_validation` | grounded in source, blocked on one named fact; carries a safe check the owner can run | no |
+| `rejected` | disproved; kept with the reason | no |
 
-## 8. Report
-Write `$TEAM_WS/security-audit/REPORT.md` (or the path the user names), in this order:
-1. Scope, source ref (commit, dirty or not), depth, and a coverage statement: what was covered, deferred, out of scope. Never imply the audit exhausted the target.
-2. Confirmed findings, most severe first, each with: title, severity, `file:line`, principal → input → missing or weak control → boundary → result, conditions, safe local reproduction (command and input, dummy data only), smallest fix and regression test.
-3. Needs validation: hypothesis, the exact missing fact, the safe check the owner can run.
-4. Hardening notes (not findings), kept separate.
-No live-probe instructions, no real credentials, no data from outside the repository.
+Severity: **critical** — an unauthenticated actor gets code execution, the whole data store or any account. **high** — a control fully defeated with real consequences (auth bypass, cross-tenant read or write, stored XSS against others, authenticated code execution, unauthenticated stop of a shared service). **medium** — a real boundary crossed with limited reach or unusual preconditions. **low** — non-secret internals, or much effort for little. When the concrete damage cannot be stated, rate lower.
 
-## 9. Anti-patterns
-1. Checklist deviations presented as vulnerabilities.
-2. Defense-in-depth advice with no reachable boundary violation.
-3. Live or shared-environment testing when local evidence is not enough.
-4. Guessing provider, proxy, browser, identity or deployment behavior that is not in source.
-5. Treating intended same-principal authority or self-impact as a cross-boundary result.
-6. Reporting an effect stronger than the one observed.
-7. Prose-only findings that cannot be deduplicated or verified.
-8. Severity on `needs_validation` records.
-9. Writing the report before independent validation, or letting summary and details disagree.
+## 3. Steps
+1. **Map** without running anything, with `file:line`: entry points (HTTP, RPC, messages, files, CLI, config, CI, cloud events, model input, deep links, IPC), principals and how each authenticates, authorization and tenant scope, privilege changes, revocation and recovery, sinks; which controls live outside the repo; offline tests usable for proof.
+2. **Coverage table**: surface × boundary × class (§4). Every cell ends `covered`, `candidate`, `needs_validation`, `blocked`, `deferred` or `out_of_scope` — none dropped silently.
+3. **Hunt** each cell from an invariant: the principal and what it controls → the control that should stop it → every path after that control (sibling, legacy, batch, retry, cancel, error, migration routes to the same effect; compare controls for equivalence, not presence) → edge input (empty, zero, negative, max, duplicate, odd encoding, stale, revoked, reordered, concurrent, dependency down). A high or critical root cause → search its variants.
+4. **Refute**: a fresh reviewer who did not raise the candidate tries to disprove it from source and local evidence.
+5. **Gaps**: list what the plan missed; hunt it or mark it `deferred` with the reason.
+6. **Report** (§5).
+
+## 4. Classes to hunt beyond the checklist
+- **Access depth** — a second path to the same change with a weaker check; a body field overriding scope; batch, export and import skipping per-item checks; search, filter, sort, counts and autocomplete as oracles; enumeration through errors, sizes or timing; preview tokens opening more than one item; derived copies (indexes, caches, logs, analytics, backups, replicas) without the source's access rules; soft-deleted or revoked items still usable; restore or import setting owner, tenant or role.
+- **Logic and state** — steps skipped, repeated, reversed or replayed; check-then-act (double spend, lost update); negative, zero or overflowing amounts; expiry, clock and time-zone edges; behaviour when config is missing, a flag is off, a dependency is down or a migration is half done; one component's guarantee versus what the next assumes (truncation, normalization); second-order use (a name becomes a path, a string a URL, regex or template); scopes that grow after refresh or role change.
+- **Web and identity** — request smuggling, cache poisoning, private answers cached, untrusted `Host` and forwarded headers in links or routing; CSRF on every cookie-authenticated change; sessions rotated on login, MFA and impersonation, killed on logout, password change and disable; JWT signature, pinned algorithm and key, `exp`/`aud`/`iss`, `kid`/`jku` untrusted; OAuth exact `redirect_uri`, `state`, PKCE, nonce; SAML signs the element it uses; MFA changes need re-authentication, step-up bound to its action, account linking only by verified email, reset tokens single-use, short-lived and bound, no host-poisoned links; API keys scoped and never in URLs or logs; certificate identity is not the app user.
+- **Browser** — DOM XSS from URL, storage, `postMessage` or API data into HTML sinks; DOM clobbering, prototype pollution; `postMessage` and WebSocket origin checks; CORS reflecting origins with credentials; service-worker scope and caches serving another user or after logout; tokens in web storage; `window.opener`, clickjacking, open client-side redirects, cross-site state oracles.
+- **Availability** (bounded local proof only; `automated-abuse.md`) — catastrophic regex, decompression and nesting bombs, one request fanning out; unbounded buffers or pages, work that continues after cancel; costly work before auth, quotas that multiply per key or route, one tenant starving shared pools; poison messages, retry storms, fail-open recovery.
+- **AI and agents** — instructions hidden in retrieved content; memory or context shared across users; user text posing as system text; model-made tool arguments reaching SQL, shell, paths or URLs; an agent with more power than the requester; confirmation not bound to the final action; unbounded loops or spend; sub-agents and tool servers holding broad credentials, same-name tool confusion, tool descriptions trusted as policy; model output rendered unsanitized (data sent out through links or images); prompt and secret extraction.
+- **Messaging and RPC** — sender and receiver disagreeing on framing; unknown values taking a privileged branch; envelope identity differing from payload identity; middleware missing on some methods, auth once per stream instead of per item; topics readable or writable across tenants; secrets in dead letters; anyone sending control messages; no idempotency, out-of-order delivery, ack and commit in the wrong order; webhooks without signature, timestamp and replay check.
+- **Supply chain and CI** — dependency confusion, look-alike names, unpinned or mutable inputs, install scripts; fork pull requests running with secrets; injection from PR titles and branch names; caches shared between trusted and untrusted jobs; the released artifact not the reviewed one; release without approval; updates that allow rollback or substitution.
+- **Cloud** — roles wider than the workload, cross-account trust without conditions, authorization from labels a tenant can set; admin, metrics or internal services reachable, forgeable identity headers, metadata endpoints through SSRF; privileged containers, host mounts, the runtime socket, cluster-wide tokens; an overlay that disables a control, secrets in images or state files; public buckets, broad signed URLs, unverified event sources, edge and origin assuming different things.
+- **Desktop, mobile, IPC** (with MASVS in `SKILL.md`) — URL schemes another app can claim, deep links doing sensitive actions without confirmation, login handoff to the wrong app; webview bridges open to any page, file access on; IPC and exported components that do not check the caller; privileged helpers trusting the caller or writable paths; data and pending actions surviving logout or account switch.
+- **Native memory** (C/C++, unsafe Rust, parsers, FFI) — bounds, integer overflow and truncation, uninitialized data; use-after-free, double free, type confusion, races and TOCTOU; ownership or layout mismatches across FFI; library search-order hijack, unsigned plugins; device and syscall interfaces without authorization, double fetch.
+- **Quick wins, then odd corners** — hardcoded or seed credentials, reachable debug, admin, metrics or env routes, committed keys, `eval` on input, cookie flags, stack traces in answers (trace the impact before reporting); then legacy, fallback and experimental code, routes the UI never calls, undocumented parameters, features never meant to combine, secrets removed but still in git history, code no test covers.
+
+## 5. Report
+`$TEAM_WS/security-audit/REPORT.md` (or the user's path), written only after step 4:
+1. Scope, commit (clean or dirty), depth and coverage — never implying the target was exhausted.
+2. Confirmed findings, most severe first, in the `SKILL.md` finding format plus the conditions, a safe local reproduction with dummy data, the fix at the last trusted decision point and a regression test.
+3. `needs_validation` items: the hypothesis, the missing fact, the owner's safe check.
+4. Hardening notes, apart from findings.
+No live-probe steps and no real credentials in the report.

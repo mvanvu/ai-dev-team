@@ -10,7 +10,7 @@ description: "Checklist, severity anchors and output format for reviewing a code
 - Reuse (`BASE-16`): anything the task added that the project already had (`$TEAM_STATE/capabilities.md`, a search by name) is a finding — `major` when it duplicates logic that must stay in one place (access checks, money, validation), else `minor`.
 - Branch/PR review: `git diff <base>...HEAD`.
 
-Test, lint and build results come from the task notes; do not rerun them. Missing or failing output in the notes is itself a finding (`major`).
+Test, lint and build results come from the task notes; do not rerun them. Missing or failing output in the notes is itself a finding (`major`). Read the notes' `## Failure cases` against the diff: a case that applies but is marked `n-a` or missing, with the defect present, is a finding plus a `COST-31` fail.
 
 ## Rule check
 Check the rules `ai-dev-team:dev-team` → `references/rule-packs.md` §2 gives the reviewer and return the `## Rule check T{id}` table as §7 of that file sets it (rerun a rule's script when §9 lists one; they are light commands). Without a `Rules` column (branch/PR review), pick the packs from the "Applies when" table. Severity of a failed rule: `ARCH`, `LIST`, `LIFE`, `QUERY` and `BASE-2`/`BASE-9` are `major` or higher; `COMPACT` is `major` when content can overflow or clip and `minor` when it only wastes space; untruncated pagination is `minor`. Any `major` fail means `CHANGES_REQUESTED`.

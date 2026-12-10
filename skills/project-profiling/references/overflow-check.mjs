@@ -10,7 +10,8 @@
 //   --themes <list>    comma-separated themes, e.g. light,dark (default light)
 //   --theme-set <js>   function body run in the page after load with `theme` in scope, for apps that
 //                      switch theme by attribute or class instead of prefers-color-scheme
-//   --scale <n>        also run phone widths (< 768) with the root font size multiplied by n (default 1.3; 1 disables)
+//   --scale <list>     also run phone widths (< 768) with the root font size multiplied by each n of the
+//                      comma-separated list (default 1.3,2; 1 disables)
 //   --allow <selector> ignore elements matching this CSS selector and their descendants (repeatable)
 //   --touch <px>       on phone widths, report controls whose hit area is smaller than px x px (44 for the
 //                      web, 48 for Android-sized app screens); the hit area is probed with elementFromPoint, so
@@ -357,7 +358,7 @@ export function findOverflow(arg = []) {
 
 function parseArgs(argv) {
   const options = {
-    widths: [360, 390], themes: ['light'], themeSet: null, scale: 1.3, allow: [],
+    widths: [360, 390], themes: ['light'], themeSet: null, scale: [1.3, 2], allow: [],
     shots: null, sheet: false, storage: null, wait: 300, ready: null, urls: [], init: [], verbose: false, touch: 0, empty: 0, scrollbars: false, contrast: false,
   }
   for (let i = 0; i < argv.length; i++) {
@@ -366,7 +367,7 @@ function parseArgs(argv) {
     else if (arg === '--themes') options.themes = argv[++i].split(',').map((t) => t.trim()).filter(Boolean)
     else if (arg === '--theme-set') options.themeSet = argv[++i]
     else if (arg === '--sheet') options.sheet = true
-    else if (arg === '--scale') options.scale = Number(argv[++i])
+    else if (arg === '--scale') options.scale = argv[++i].split(',').map(Number)
     else if (arg === '--allow') options.allow.push(argv[++i])
     else if (arg === '--touch') options.touch = Number(argv[++i])
     else if (arg === '--empty') options.empty = Number(argv[++i])
@@ -381,7 +382,7 @@ function parseArgs(argv) {
     else if (arg.startsWith('--')) return null
     else options.urls.push(arg)
   }
-  const valid = options.urls.length && options.scale > 0 && options.themes.length
+  const valid = options.urls.length && options.scale.length && options.scale.every((n) => n > 0) && options.themes.length
     && options.widths.length && options.widths.every((w) => Number.isInteger(w) && w > 0)
     && Number.isFinite(options.wait) && options.wait >= 0 && Number.isFinite(options.touch) && options.touch >= 0 && Number.isFinite(options.empty) && options.empty >= 0 && (options.ready === null || Boolean(options.ready))
     && (!options.sheet || options.shots)
@@ -460,7 +461,7 @@ async function main() {
     process.exit(2)
   }
   if (options.shots) mkdirSync(options.shots, { recursive: true })
-  const fontScales = options.scale === 1 ? [1] : [1, options.scale]
+  const fontScales = [1, ...new Set(options.scale.filter((n) => n !== 1))]
   const names = shotNames(options.urls)
   const shotName = (url) => names.get(url)
   const sheetCells = new Map()
