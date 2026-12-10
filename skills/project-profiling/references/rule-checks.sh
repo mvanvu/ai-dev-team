@@ -46,6 +46,12 @@
 #   clean-task <TEAM_WS> <id>
 #                           COST-22   not a check: deletes the task's build output (target/, build/) under
 #                           qa-artifacts/<id> and <id>-r<n>; run by the leader the moment the task is done
+#   prune-archives <TEAM_STATE> [keep]
+#                           COST-22   not a check: in every archived workspace_*/, deletes qa-artifacts/ and
+#                           .task-base/; deletes whole archives beyond the newest <keep> (default 3); never touches
+#                           the live workspace, and skips any folder that holds a Claude config (.claude.json,
+#                           .credentials.json) or is the session's CLAUDE_CONFIG_DIR; prints the tracked paths the
+#                           leader commits as one prune commit
 #   related-tests <id> | -- <files...>
 #                           not a check: test files that import or name a changed source file of task <id> (or of
 #                           the files given after --), found by the file's name stem across every test file of the
@@ -682,7 +688,7 @@ EOF_W
   return "$status"
 }
 
-# clean_task <TEAM_WS> <task id>: COST-22, the one deleting mode — removes the task's own build output under
+# clean_task <TEAM_WS> <task id>: COST-22, a deleting mode (prune-archives is the other) — removes the task's own build output under
 # <TEAM_WS>/qa-artifacts (<id>/ and its round folders <id>-r<n>/: target/, build/) the moment the task is done;
 # screenshots, logs and notes stay.
 clean_task() {
@@ -699,6 +705,52 @@ clean_task() {
     done
   done
   echo "COST-22 clean-task $id: $((freed / 1024)) MB freed"
+}
+
+# holds_claude_config <dir>: true when <dir> is, holds or lies inside a Claude config folder; such a folder may be a
+# live session's (a test that pointed CLAUDE_CONFIG_DIR into qa-artifacts), so it is never deleted here.
+holds_claude_config() {
+  local dir="$1" cfg="${CLAUDE_CONFIG_DIR:-}" real conf
+  real=$(cd "$dir" && pwd -P) || return 0
+  if [ -n "$cfg" ] && conf=$(cd "$cfg" 2>/dev/null && pwd -P); then
+    case "$conf/" in "$real/"*) return 0 ;; esac
+    case "$real/" in "$conf/"*) return 0 ;; esac
+  fi
+  [ -n "$(find "$dir" \( -name .claude.json -o -name .credentials.json \) -print -quit 2>/dev/null)" ]
+}
+
+# prune_archives <TEAM_STATE> [keep]: COST-22 — archived workspaces lose their generated output (qa-artifacts/,
+# .task-base/) and only the newest <keep> stay; the live workspace is never touched.
+prune_archives() {
+  local state="${1:-}" keep="${2:-3}" dir out kb freed=0 n=0 total tracked=""
+  local target=()
+  if [ -z "$state" ] || [ ! -d "$state" ] || ! printf '%s' "$keep" | grep -Eq '^[0-9]+$'; then
+    echo "usage: $0 prune-archives <TEAM_STATE> [keep]" >&2; return 64
+  fi
+  local archives=()
+  for dir in "$state"/workspace_*; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] && archives+=("$dir")
+  done
+  total=${#archives[@]}
+  # workspace_<YYYYMMDD-HHMM> sorts by time; the glob already lists them in that order
+  for dir in ${archives[@]+"${archives[@]}"}; do
+    n=$((n + 1))
+    if [ $((total - n)) -ge "$keep" ]; then target=("$dir"); else target=("$dir/qa-artifacts" "$dir/.task-base"); fi
+    for out in "${target[@]}"; do
+      [ -d "$out" ] && [ ! -L "$out" ] || continue
+      if holds_claude_config "$out"; then
+        echo "COST-22 skipped $out: holds a Claude config folder (a session may run on it) — tell the user, never delete it"
+        continue
+      fi
+      kb=$(du -sk "$out" 2>/dev/null | awk '{ print $1 }')
+      if git -C "$state" ls-files --error-unmatch -- "$out" >/dev/null 2>&1; then tracked="$tracked${out}"$'\n'; fi
+      rm -rf -- "$out" && freed=$((freed + ${kb:-0})) && echo "COST-22 removed $out $(( ${kb:-0} / 1024 )) MB"
+    done
+  done
+  echo "COST-22 prune-archives: $total archives, newest $keep kept, $((freed / 1024)) MB freed"
+  if [ -n "$tracked" ]; then
+    printf 'COST-22 commit the removal of tracked files: %s\n' "$(printf '%s' "$tracked" | tr '\n' ' ')"
+  fi
 }
 
 # disk_worktree <main tree> <worktree> <HEAD>: prints the ignored directories over 100 MB of a linked worktree
@@ -934,6 +986,7 @@ case "$check" in
   run-cost) run_cost ${@+"$@"} ;;
   disk) disk_check ${@+"$@"} ;;
   clean-task) clean_task ${@+"$@"} ;;
+  prune-archives) prune_archives ${@+"$@"} ;;
   worktree-base) worktree_base ${@+"$@"} ;;
   worktree-team-files) worktree_team_files ${@+"$@"} ;;
   all)

@@ -491,6 +491,10 @@ with tempfile.TemporaryDirectory() as tmp:
         problem(LAUNCHER, f"team-claude account folder: modes, links {linked}, config {stored} wrong")
     if run("login", "default").returncode != 64 or run("remove", "default").returncode != 64:
         problem(LAUNCHER, "team-claude must leave the shared login to claude itself")
+    qa_config = subprocess.run(["bash", str(LAUNCHER)], capture_output=True, text=True,
+                               env=dict(env, CLAUDE_CONFIG_DIR=str(Path(tmp) / "p" / ".ai-dev-team" / "workspace" / "qa-artifacts" / "c")))
+    if qa_config.returncode != 64 or ".ai-dev-team" not in qa_config.stderr or len(log.read_text().splitlines()) != 3:
+        problem(LAUNCHER, "team-claude must refuse a CLAUDE_CONFIG_DIR inside a project's .ai-dev-team/, before starting claude")
     # install.sh: adds the marketplace and plugin once, then updates them; links team-claude; one PATH block; uninstall
     calls = Path(tmp) / "calls"
     fake_cli = Path(tmp) / "fake-cli"
@@ -575,6 +579,26 @@ with tempfile.TemporaryDirectory() as tmp:
         problem(RULE_CHECKS, f"clean-task T7 should remove only T7's build output, exit {code}, left {left}")
     if subprocess.run(["bash", str(RULE_CHECKS), "clean-task", str(ws), "../T8"], capture_output=True).returncode != 64:
         problem(RULE_CHECKS, "clean-task must refuse a task id with a path in it")
+
+# COST-22 prune-archives: archives lose qa-artifacts/ and .task-base/, only the newest <keep> stay, the live workspace
+# and any folder holding a Claude config are left alone
+with tempfile.TemporaryDirectory() as tmp:
+    st = Path(tmp)
+    for rel in ("workspace/qa-artifacts/T1/a.png", "workspace/.task-base/T1",
+                *(f"workspace_2026110{d}-1000/{f}" for d in range(1, 5) for f in ("02_tasks.md", "qa-artifacts/T1/a.png", ".task-base/T1")),
+                "workspace_20261104-1000/qa-artifacts/M5/cfg/.claude.json"):
+        (st / rel).parent.mkdir(parents=True, exist_ok=True)
+        (st / rel).write_text("x")
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+    code = subprocess.run(["bash", str(RULE_CHECKS), "prune-archives", str(st), "2"], capture_output=True, env=env).returncode
+    left = sorted(str(p.relative_to(st)) for p in st.rglob("*") if p.is_file())
+    want = ["workspace/.task-base/T1", "workspace/qa-artifacts/T1/a.png", "workspace_20261103-1000/02_tasks.md",
+            "workspace_20261104-1000/02_tasks.md", "workspace_20261104-1000/qa-artifacts/M5/cfg/.claude.json",
+            "workspace_20261104-1000/qa-artifacts/T1/a.png"]
+    if code != 0 or left != want:
+        problem(RULE_CHECKS, f"prune-archives 2 should keep two archives without generated output, exit {code}, left {left}")
+    if subprocess.run(["bash", str(RULE_CHECKS), "prune-archives", str(st), "x"], capture_output=True).returncode != 64:
+        problem(RULE_CHECKS, "prune-archives must refuse a keep count that is not a number")
 
 # 12-14 run the real hook entry point (`python3 -I -S hooks/leader-guard.py`) with a PreToolUse / Stop /
 # UserPromptSubmit event and the env the case names; the vr-ide env names are always removed first.
