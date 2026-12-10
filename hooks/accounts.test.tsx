@@ -156,3 +156,44 @@ test('the line is named by the credential, warns when the folder records another
   await $.session.measure({ context: {} as any, rateLimits: [{ kind: 'five_hour', percentUsed: 40 }], changed: ['rateLimits'] } as any)
   expect('/s/.quota/default.json' in files).toBe(false)
 })
+
+test('the account command reads the login again: a /login in the session shows at once, with no old figures', async ($, on) => {
+  const files: Record<string, string> = {
+    '/h/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }),
+  }
+  let login = 'other@example.com'
+  const env: Record<string, string> = { HOME: '/h', TEAM_CLAUDE_ROOT: '/s', TEAM_CLAUDE_SWITCH: '/s/.switch/1.json' }
+  on('env.get', (_, e) => ({ value: env[e.name] }))
+  on('fs.read', (_, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }) as any)
+  on('fs.write', (_, e) => ((files[e.path] = e.text), { value: undefined }))
+  on('fs.exists', (_, e) => ({ value: e.path in files }))
+  on('fs.list', () => ({ value: [] }))
+  on('session.usage', () => ({ value: { rateLimits: [] } as any }))
+  on('session.model', () => ({ value: '' }))
+  on('session.authorize', () => ({ value: { handle: 'h', kind: 'bearer' } }))
+  on('http.fetch', (_, e) => ({
+    value: {
+      status: 200, ok: true, headers: {},
+      text: /profile/.test((e as any).url) ? JSON.stringify({ account: { email: login } }) : '{}',
+    },
+  }))
+  on('clock.every', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('session.start', (_, e) => ({ cwd: (e as any).cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  for (let i = 0; i < 300; i++) await Promise.resolve()
+  await $.session.measure({ context: {} as any, rateLimits: [{ kind: 'five_hour', percentUsed: 70 }], changed: ['rateLimits'] } as any)
+
+  const wrong = await $.command.run({ command: 'ai-dev-team:account', args: 'me@example.com' })
+  expect(wrong.text).toBe("This session's login is other@example.com, not me@example.com: type /login and sign in as me@example.com.")
+
+  login = 'me@example.com' // the user signed in again inside the session
+  const right = await $.command.run({ command: 'ai-dev-team:account', args: 'me@example.com' })
+  expect(right.text).toBe('This session already runs on me@example.com.')
+  const ui = await $.ui.mount(LINE as any)
+  expect(((await ui.find({ type: 'Text', text: /👤/ })) as any)?.text).toBe('👤 me@example.com')
+  expect(await ui.find({ type: 'Text', text: /⚠/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /70%/ })).toBeFalsy()
+  await ui.unmount()
+})

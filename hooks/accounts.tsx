@@ -73,8 +73,8 @@ function shownWindows(): { name: string; pct: number; until: string }[] {
   }))
 }
 
-async function fetchUsage($: any): Promise<void> {
-  if (Date.now() < usageNext) return
+async function fetchUsage($: any, now = false): Promise<void> {
+  if (!now && Date.now() < usageNext) return
   usageNext = Date.now() + USAGE_EVERY
   const auth = await $.session.authorize().catch(() => null)
   if (!auth || auth.kind !== 'bearer') return
@@ -125,7 +125,9 @@ async function fetchProfile($: any, handle: string): Promise<void> {
   } catch {
     return
   }
-  if (typeof email !== 'string' || !email || email === liveEmail) return
+  if (typeof email !== 'string' || !email) return
+  // a new login (/login in the session): the session's own figures belong to the previous credential
+  if (liveEmail && email !== liveEmail) windows = []
   liveEmail = email
   await refreshName($)
 }
@@ -384,6 +386,7 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
     const [verb = 'list', arg = ''] = words
     const rest = words.slice(1).join(' ')
     if (verb === 'list') {
+      await fetchUsage($, true).catch(() => undefined)
       const rows = (await accounts($)).map(a =>
         `${a.id === account ? '●' : '○'} ${a.name}${a.email && a.email !== a.name ? ` (${a.email})` : ''}` +
         `${a.id === 'default' ? ', the shared login' : ''}${a.signedIn ? '' : `, not signed in: team-claude login "${a.name}"`}`)
@@ -421,9 +424,15 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
       return { text: await rename($, target.id, right) }
     }
     const query = words.join(' ')
+    await fetchUsage($, true).catch(() => undefined)
     const known = findAccount(await accounts($), query)
     if (!known) return { text: `No account ${query}. Sign it in first, in a terminal: team-claude login "${query}"` }
-    if (known.id === account) return { text: `This session already runs on ${known.name}.` }
+    if (known.id === account) {
+      if (liveEmail && known.email && liveEmail.toLowerCase() !== known.email.toLowerCase()) {
+        return { text: `This session's login is ${liveEmail}, not ${known.email}: type /login and sign in as ${known.email}.` }
+      }
+      return { text: `This session already runs on ${known.name}.` }
+    }
     if (!known.signedIn) return { text: `${known.name} is not signed in: team-claude login "${known.name}"` }
     return { text: await requestSwitch($, known.id, '', known.name) }
   }).catch(($, e, next) => next(e)) // a failed answer falls back to the skill's own text
