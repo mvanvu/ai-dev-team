@@ -36,6 +36,47 @@ function Fail([string]$Message, [int]$Code = 64) {
 
 function Test-Name([string]$Name) { return ($Name -match $NameRe) -and ($Name -ne 'default') }
 
+# the plugin update: `team-claude update`, and before a session starts at most once an hour (--no-update, or `off` in
+# the plugin-update file, skips that one); this launcher is a file of the marketplace copy, so it is updated too
+$UpdateState = Join-Path $Home0 '.local\state\ai-dev-team'
+$UpdateEvery = 3600
+function Get-Market {
+  $top = Split-Path -Parent $PSScriptRoot
+  if ((Split-Path -Leaf $PSScriptRoot) -eq 'scripts' -and (Split-Path -Leaf (Split-Path -Parent $top)) -eq 'marketplaces') {
+    return (Split-Path -Leaf $top)
+  }
+  return ''
+}
+function Get-PluginVersion([string]$Market) {
+  try {
+    $data = Get-Content -Raw -LiteralPath (Join-Path $Shared 'plugins\installed_plugins.json') | ConvertFrom-Json
+    return [string]@($data.plugins."ai-dev-team@$Market")[0].version
+  } catch { return '' }
+}
+# Update-Plugin <seconds, 0 for no limit>: "<old> -> <new>", "<version> is the newest" or why nothing ran
+function Update-Plugin([int]$Seconds) {
+  $m = Get-Market
+  if (-not $m) { return 'n-a (running from a checkout)' }
+  $old = Get-PluginVersion $m
+  $out = [IO.Path]::GetTempFileName()
+  $err = [IO.Path]::GetTempFileName()
+  try {
+    foreach ($step in @(, @('plugin', 'marketplace', 'update', $m)) + @(, @('plugin', 'update', "ai-dev-team@$m", '-y'))) {
+      $proc = Start-Process -FilePath $Bin -ArgumentList $step -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+      $done = if ($Seconds -gt 0) { $proc.WaitForExit($Seconds * 1000) } else { $proc.WaitForExit(); $true }
+      if (-not $done) { $proc.Kill() }
+      if (-not $done -or $proc.ExitCode -ne 0) {
+        return "failed (run: claude plugin marketplace update $m; claude plugin update ai-dev-team@$m)"
+      }
+    }
+  } finally {
+    Remove-Item -Force -LiteralPath $out, $err -ErrorAction SilentlyContinue
+  }
+  $new = Get-PluginVersion $m
+  if ($new -and $new -ne $old) { return "$(if ($old) { $old } else { '?' }) -> $new" }
+  return "$(if ($new) { $new } else { $old }) is the newest"
+}
+
 # account names, ids and e-mails: scripts/team-accounts.py, shared with the bash launcher
 function Invoke-Names {
   $out = & $Py -I $Helper $State $Global @args
@@ -90,9 +131,16 @@ $first = if ($argv.Count -gt 0) { [string]$argv[0] } else { '' }
 $second = if ($argv.Count -gt 1) { [string]$argv[1] } else { '' }
 $tail = if ($argv.Count -gt 1) { ($argv[1..($argv.Count - 1)] | ForEach-Object { [string]$_ }) -join ' ' } else { '' }
 switch ($first) {
+  'update' {
+    $result = Update-Plugin 0
+    "team-claude: plugin $result"
+    exit $(if ($result -like 'failed*') { 3 } else { 0 })
+  }
   { $_ -in '-h', '--help', 'help' } {
     @'
-usage: team-claude [--account <account>] [claude options...]   run Claude Code on an account (default: the shared login)
+usage: team-claude [--account <account>] [--no-update] [claude options...]   run Claude Code on an account (default: the
+                                              shared login); the plugin is updated first, at most once an hour
+       team-claude update                     update the ai-dev-team plugin (and this launcher) now
        team-claude login [<name>]             sign an account in (the browser opens); without a name it is named by
                                               its Claude e-mail; with the name of an existing account, sign it in again
        team-claude list                       the accounts and whether each is signed in
@@ -159,10 +207,36 @@ rename <name>, auto on|off).
   }
 }
 
+$rerun = $false
+if ($env:TEAM_CLAUDE_UPDATED) {
+  Remove-Item Env:TEAM_CLAUDE_UPDATED
+} elseif (-not ($argv -contains '--no-update') -and "$(Get-Content -Raw -LiteralPath (Join-Path $UpdateState 'plugin-update') -ErrorAction SilentlyContinue)".Trim() -ne 'off' -and (Get-Market)) {
+  $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+  $last = 0
+  [void][long]::TryParse("$(Get-Content -Raw -LiteralPath (Join-Path $UpdateState 'plugin-update.checked') -ErrorAction SilentlyContinue)".Trim(), [ref]$last)
+  if ($now - $last -ge $UpdateEvery) {
+    # the time is kept before the attempt, so a machine offline waits the hour too
+    New-Item -ItemType Directory -Force -Path $UpdateState | Out-Null
+    Set-Content -LiteralPath (Join-Path $UpdateState 'plugin-update.checked') -Value $now
+    $before = (Get-FileHash -LiteralPath $PSCommandPath).Hash
+    $result = Update-Plugin 15
+    if ($result -like 'failed*') { [Console]::Error.WriteLine("team-claude: plugin update $result") }
+    elseif ($result -like '* -> *') { "team-claude: plugin $result" }
+    # the script was read before the update: a launcher the update rewrote runs again, new
+    $rerun = (Get-FileHash -LiteralPath $PSCommandPath).Hash -ne $before
+  }
+}
+if ($rerun) {
+  $env:TEAM_CLAUDE_UPDATED = '1'
+  & $PSCommandPath @argv
+  exit $LASTEXITCODE
+}
+
 $account = 'default'
 $rest = New-Object System.Collections.Generic.List[string]
 for ($i = 0; $i -lt $argv.Count; $i++) {
   $a = [string]$argv[$i]
+  if ($a -eq '--no-update') { continue }
   if ($a -eq '--account') { $i++; $account = if ($i -lt $argv.Count) { [string]$argv[$i] } else { '' } }
   elseif ($a -like '--account=*') { $account = $a.Substring(10) }
   else { $rest.Add($a) }

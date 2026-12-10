@@ -34,6 +34,7 @@ import json
 import os
 import re
 import subprocess
+import shutil
 import sys
 import tempfile
 import time
@@ -425,6 +426,15 @@ for inp, want in [
     ({"command": "type C:\\Users\\u\\.local\\state\\ai-dev-team\\accounts\\w\\.credentials.json"}, True),
     ({"command": "ls ~/.local/state/ai-dev-team/hang-up-notes"}, False),
     ({"command": "grep -n accounts README.md"}, False),
+    ({"command": "bash ~/.local/state/ai-dev-team/accounts/work/plugins/cache/m/p/1.0.0/x.sh update --force"}, False),
+    ({"file_path": "/home/u/.local/state/ai-dev-team/accounts/work/projects/-repo/memory/MEMORY.md"}, False),
+    ({"command": "cat ~/.local/state/ai-dev-team/accounts/work/plugins/../.credentials.json"}, True),
+    ({"command": "cd ~/.local/state/ai-dev-team/accounts/work/plugins && cat ../.credentials.json"}, True),
+    ({"command": "ls $(dirname ~/.local/state/ai-dev-team/accounts/work/plugins)"}, True),
+    ({"command": "ls ~/.local/state/ai-dev-team/accounts/work/plugins ~/.local/state/ai-dev-team/accounts/work"}, True),
+    ({"command": "ls ~/.local/state/ai-dev-team/accounts/*/plugins"}, True),
+    ({"command": "ls ~/.local/state/ai-dev-team/accounts/work/plugins-old"}, True),
+    ({"command": "cat ~/.local/state/ai-dev-team/accounts/.switch/1.json"}, True),
 ]:
     if guard.accounts_touched({"tool_input": inp}) != want:
         problem(GUARD, f"accounts: {inp} should be {'denied' if want else 'allowed'}")
@@ -576,8 +586,57 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["bash", str(INSTALL), "--uninstall"], env=ienv, capture_output=True)
     if link.exists() or link.is_symlink() or "ai-dev-team" in (ihome / ".zshrc").read_text():
         problem(INSTALL, "install.sh --uninstall must remove the link and the PATH block")
+# the launcher updates the plugin: `update` now, a start at most once an hour, --no-update never; a rewritten launcher
+# starts again from its first line
+with tempfile.TemporaryDirectory() as tmp:
+    home = Path(tmp) / "home"
+    scripts = home / ".claude" / "plugins" / "marketplaces" / "mk" / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy(LAUNCHER, scripts / "team-claude")
+    shutil.copy(ROOT / "scripts" / "team-accounts.py", scripts / "team-accounts.py")
+    installed = home / ".claude" / "plugins" / "installed_plugins.json"
+    installed.write_text(json.dumps({"plugins": {"ai-dev-team@mk": [{"version": "1.0.1"}]}}))
+    (home / ".claude.json").write_text("{}")
+    log = Path(tmp) / "log"
+    fake = Path(tmp) / "fake-claude"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        'echo "$*" >> "$LOG"\n'
+        'if [ "$1 $2" = "plugin update" ]; then\n'
+        '  v=$(cat "$NEXT"); echo "{\\"plugins\\": {\\"ai-dev-team@mk\\": [{\\"version\\": \\"$v\\"}]}}" > "$INSTALLED"\n'
+        '  [ -n "${REWRITE:-}" ] && printf "\\n" >> "$REWRITE"\n'
+        "fi\n"
+        "exit 0\n")
+    fake.chmod(0o755)
+    nxt = Path(tmp) / "next"
+    nxt.write_text("1.0.2")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CONFIG_DIR", "TEAM_CLAUDE", "XDG_STATE"))}
+    env.update(HOME=str(home), LOG=str(log), TEAM_CLAUDE_BIN=str(fake), INSTALLED=str(installed), NEXT=str(nxt))
+    launch = lambda *a, **extra: subprocess.run(["bash", str(scripts / "team-claude"), *a], env=dict(env, **extra),
+                                                capture_output=True, text=True)
+    calls = lambda: log.read_text().splitlines() if log.exists() else []
+    now = launch("update")
+    if now.returncode != 0 or now.stdout.strip() != "team-claude: plugin 1.0.1 → 1.0.2" \
+            or calls() != ["plugin marketplace update mk", "plugin update ai-dev-team@mk -y"]:
+        problem(LAUNCHER, f"team-claude update: {now.returncode} {now.stdout!r} {calls()}")
+    log.unlink()
+    nxt.write_text("1.0.3")
+    first = launch("--model", "opus", REWRITE=str(scripts / "team-claude"))
+    stamp = home / ".local" / "state" / "ai-dev-team" / "plugin-update.checked"
+    if "team-claude: plugin 1.0.2 → 1.0.3" not in first.stdout or not stamp.exists() \
+            or calls() != ["plugin marketplace update mk", "plugin update ai-dev-team@mk -y", "--model opus"]:
+        problem(LAUNCHER, f"team-claude start: update once, then the session from the new launcher: {first.stdout!r} {calls()}")
+    log.unlink()
+    launch("--model", "opus")
+    launch("--no-update", "--model", "opus", TEAM_CLAUDE_UPDATED="")
+    stamp.write_text("0")
+    launch("--no-update", "--model", "opus")
+    if calls() != ["--model opus"] * 3:
+        problem(LAUNCHER, f"team-claude start: no update within the hour or with --no-update: {calls()}")
+
 for path, names in ((ROOT / "scripts" / "team-claude.ps1", ("auth login", "Junction", "HardLink", "$Mark", "--resume", "team-accounts.py",
-                                                     "'rename'", "Invoke-Names settle", "TEAM_CLAUDE_GLOBAL")),
+                                                     "'rename'", "Invoke-Names settle", "TEAM_CLAUDE_GLOBAL", "Update-Plugin 15",
+                                                     "--no-update", "plugin-update.checked")),
                     (ROOT / "install.ps1", ("plugin install $Plugin --scope user", "team-claude.ps1", "'User'", "-Uninstall"))):
     if not all(n in path.read_text() for n in names):
         problem(path, f"Windows script must keep {names}")
