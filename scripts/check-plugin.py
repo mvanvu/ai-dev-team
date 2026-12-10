@@ -321,6 +321,11 @@ try:
         problem(GUARD, "hang-up: /hangs-up should start the hand-off")
     if hang_stop("⏳ Not ready yet: which branch?") or guard.hangup_state(hang) != "handoff":
         problem(GUARD, "hang-up: questions are allowed during the hand-off and a ⏳ message keeps it")
+    if guard.hangup_prompt(dict(hang, prompt="agent report: task done")) != guard.HANGUP_NOTE_HANDOFF_OPEN:
+        problem(GUARD, "hang-up: a message during the hand-off should remind the leader to close it")
+    if '"block"' not in hang_stop("`12:19 · task done · running: two tasks`") or hang_stop("status", stop_hook_active=True) \
+            or guard.hangup_state(hang) != "handoff":
+        problem(GUARD, "hang-up: a hand-off turn ending with neither ✅ nor a question should be sent back once")
     hang_stop("✅ You can leave now. Only /iam-back ends it.")
     if guard.hangup_state(hang) != "active":
         problem(GUARD, "hang-up: a message opening with ✅ should turn the mode on")
@@ -434,6 +439,12 @@ with tempfile.TemporaryDirectory() as tmp:
     fake = Path(tmp) / "fake-claude"
     fake.write_text(
         "#!/usr/bin/env bash\n"
+        'if [ "$1 $2" = "auth login" ]; then\n'
+        '  echo \'{"t": 1}\' > "$CLAUDE_CONFIG_DIR/.credentials.json"\n'
+        '  python3 -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d[\'oauthAccount\']={\'emailAddress\': sys.argv[2]}; '
+        'json.dump(d, open(p, \'w\'))" "$CLAUDE_CONFIG_DIR/.claude.json" "$LOGIN_EMAIL"\n'
+        '  exit 0\n'
+        'fi\n'
         'if [ "$1" = auth ]; then\n'
         '  [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ] && echo \'{"loggedIn": true}\' || echo \'{"loggedIn": false}\'\n'
         '  exit 0\n'
@@ -441,34 +452,45 @@ with tempfile.TemporaryDirectory() as tmp:
         'echo "$TEAM_CLAUDE_ACCOUNT|${CLAUDE_CONFIG_DIR:-shared}|$*" >> "$LOG"\n'
         'n=$(wc -l < "$LOG")\n'
         'case $n in\n'
-        '  1) echo \'{"account":"work","session":"abcd1234-aaaa","prompt":""}\' > "$TEAM_CLAUDE_SWITCH" ;;\n'
+        '  1) echo \'{"account":"work.person","session":"abcd1234-aaaa","prompt":""}\' > "$TEAM_CLAUDE_SWITCH" ;;\n'
         '  2) echo \'{"account":"default","session":"abcd1234-aaaa","prompt":"go on"}\' > "$TEAM_CLAUDE_SWITCH" ;;\n'
         '  3) echo \'{"account":"../x","session":"abcd1234-aaaa"}\' > "$TEAM_CLAUDE_SWITCH" ;;\n'
         "esac\n")
     fake.chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CONFIG_DIR", "TEAM_CLAUDE", "XDG_STATE"))}
-    env.update(HOME=str(home), LOG=str(log), TEAM_CLAUDE_BIN=str(fake))
+    env.update(HOME=str(home), LOG=str(log), TEAM_CLAUDE_BIN=str(fake), LOGIN_EMAIL="work.person@example.com")
     state = home / ".local" / "state" / "ai-dev-team" / "accounts"
     run = lambda *a: subprocess.run(["bash", str(LAUNCHER), *a], env=env, capture_output=True, text=True)
+    names = lambda *a: subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "team-accounts.py"), str(state),
+                                       str(home / ".claude.json"), *a], capture_output=True, text=True)
     if run("--account", "work").returncode != 64 or log.exists():
-        problem(LAUNCHER, "team-claude must refuse an account that is not signed in, before starting claude")
-    (state / "work" / ".credentials.json").write_text('{"work": 1}')
+        problem(LAUNCHER, "team-claude must refuse an unknown account, before starting claude")
+    # a sign-in without a name takes its folder id from the Claude e-mail; the name shown is that e-mail
+    login = run("login")
+    work = state / "work.person"
+    if login.returncode != 0 or not (work / ".team-signed-in").exists() or "work.person@example.com" not in login.stdout:
+        problem(LAUNCHER, f"team-claude login without a name: {login.returncode} {login.stdout!r} {login.stderr!r}")
+    if run("rename", "work.person@example.com", "Work").returncode != 0 or names("resolve", "work").stdout.strip() != "work.person":
+        problem(LAUNCHER, "team-claude rename should name the account, and the name should find it")
+    if run("list").stdout.splitlines() != ["x, the shared login", "Work (work.person@example.com)"]:
+        problem(LAUNCHER, f"team-claude list: {run('list').stdout!r}")
+    if names("name", "default").stdout.strip() != "x" or run("rename", "default", "list").returncode != 2:
+        problem(LAUNCHER, "the shared login shows its Claude e-mail, and a command word is no name")
     run("--model", "opus", "--dangerously-skip-permissions", "first prompt")
     lines = log.read_text().splitlines() if log.exists() else []
     want = [f"default|shared|--model opus --dangerously-skip-permissions first prompt",
-            f"work|{state / 'work'}|--model opus --dangerously-skip-permissions --resume abcd1234-aaaa",
+            f"work.person|{work}|--model opus --dangerously-skip-permissions --resume abcd1234-aaaa",
             "default|shared|--model opus --dangerously-skip-permissions --resume abcd1234-aaaa go on"]
     if lines != want:
         problem(LAUNCHER, f"team-claude restarts: got {lines}")
-    work = state / "work"
     linked = {p.name for p in work.iterdir() if p.is_symlink()}
     stored = json.loads((work / ".claude.json").read_text()) if (work / ".claude.json").exists() else {}
     if (oct(state.stat().st_mode & 0o777), oct(work.stat().st_mode & 0o777)) != ("0o700", "0o700") \
-            or linked != {"projects", "settings.json"} or "oauthAccount" in stored or "projects" not in stored \
-            or json.loads((work / ".credentials.json").read_text()) != {"work": 1} or not (work / ".team-signed-in").exists():
+            or linked != {"projects", "settings.json"} or stored.get("oauthAccount") != {"emailAddress": "work.person@example.com"} \
+            or "projects" not in stored or json.loads((work / ".credentials.json").read_text()) != {"t": 1}:
         problem(LAUNCHER, f"team-claude account folder: modes, links {linked}, config {stored} wrong")
-    if run("login", "../x").returncode != 64 or run("remove", "default").returncode != 64:
-        problem(LAUNCHER, "team-claude must refuse a path or 'default' as an account name")
+    if run("login", "default").returncode != 64 or run("remove", "default").returncode != 64:
+        problem(LAUNCHER, "team-claude must leave the shared login to claude itself")
     # install.sh: adds the marketplace and plugin once, then updates them; links team-claude; one PATH block; uninstall
     calls = Path(tmp) / "calls"
     fake_cli = Path(tmp) / "fake-cli"
@@ -502,11 +524,12 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["bash", str(INSTALL), "--uninstall"], env=ienv, capture_output=True)
     if link.exists() or link.is_symlink() or "ai-dev-team" in (ihome / ".zshrc").read_text():
         problem(INSTALL, "install.sh --uninstall must remove the link and the PATH block")
-for path, names in ((ROOT / "scripts" / "team-claude.ps1", ("auth login", "Junction", "HardLink", "$Mark", "--resume")),
+for path, names in ((ROOT / "scripts" / "team-claude.ps1", ("auth login", "Junction", "HardLink", "$Mark", "--resume", "team-accounts.py",
+                                                     "'rename'", "Invoke-Names settle", "TEAM_CLAUDE_GLOBAL")),
                     (ROOT / "install.ps1", ("plugin install $Plugin --scope user", "team-claude.ps1", "'User'", "-Uninstall"))):
     if not all(n in path.read_text() for n in names):
         problem(path, f"Windows script must keep {names}")
-for name in ("accountsStart", "registerAccounts", "'ai-dev-team:account'", "classic.StopFailure", "session.measure", "TEAM_CLAUDE_SWITCH"):
+for name in ("'StatusLine'", "loadColor", "fetchUsage", "resetClock", "'turn.step'", "await next(e)", "accountsStart", "registerAccounts", "'ai-dev-team:account'", "classic.StopFailure", "session.measure", "TEAM_CLAUDE_SWITCH"):
     if name not in (ROOT / "hooks" / "accounts.tsx").read_text():
         problem(ROOT / "hooks" / "accounts.tsx", f"accounts module must carry {name}")
 

@@ -44,12 +44,14 @@ While it works, every message starts with a board line (done · running · waiti
 `team-claude` lets each session use its own Claude account, without touching your other sessions:
 
 ```bash
-team-claude login work          # sign an extra account in once (opens the browser)
-team-claude --account work      # start Claude Code on it
+team-claude login               # sign another account in (opens the browser); it is named by its Claude e-mail
+team-claude login Work          # the same, with a name of your own
+team-claude --account Work      # start Claude Code on it (a name, the e-mail, or default)
 team-claude list                # accounts and whether each is signed in
+team-claude rename default Me   # name an account, the shared login included
 ```
 
-In a session, `/ai-dev-team:account work` restarts Claude Code on that account and resumes the same conversation. When an account hits its usage limit, the session moves to the signed-in account with the most quota left and continues (`/ai-dev-team:account auto off` stops that). The line under the prompt shows the account and its 5-hour and 7-day quota. Skills, plugins, settings, memory and conversations are shared by all accounts; only the logins are kept apart, in `~/.local/state/ai-dev-team/accounts/`.
+An account with no name shows its Claude e-mail. In a session, `/ai-dev-team:account rename <name>` names the current account, and `/ai-dev-team:account Work` restarts Claude Code on that account and resumes the same conversation. When an account hits its usage limit, the session moves to the signed-in account with the most quota left and continues (`/ai-dev-team:account auto off` stops that). The line under the prompt shows the account, the model and effort in use, and the 5-hour, 7-day and Fable quota coloured by load, each with its reset time (`⏳3:40 PM`, `⏳tomorrow 9:00 AM`, `⏳Mon 9:00 AM`). Skills, plugins, settings, memory and conversations are shared by all accounts; only the logins are kept apart, in `~/.local/state/ai-dev-team/accounts/`.
 
 ## Where things live
 
