@@ -48,11 +48,12 @@ ai-dev-team login               # sign another account in (opens the browser); i
 ai-dev-team login Work          # the same, with a name of your own
 ai-dev-team --account Work      # start Claude Code on it (a name, the e-mail, or default)
 ai-dev-team list                # accounts and whether each is signed in
+ai-dev-team default             # pick, from the signed-in accounts, the one `ai-dev-team` starts without --account
 ai-dev-team rename default Me   # name an account, the shared login included
 ai-dev-team update              # update the plugin (and this launcher); nothing updates by itself
 ```
 
-An account with no name shows its Claude e-mail; ⭐ marks the shared login (`default`). When two accounts carry the same e-mail, type the account's id (`default` or its folder name). In a session, `/ai-dev-team:account rename <name>` names the current account, and `/ai-dev-team:account Work` restarts Claude Code on that account and resumes the same conversation. When an account hits its usage limit, the session moves to the signed-in account with the most quota left and continues (`/ai-dev-team:account auto off` stops that). The line under the prompt shows the account, the model and effort in use, and the 5-hour, 7-day and Fable quota coloured by load, each with its reset time (`⏳3:40 PM`, `⏳tomorrow 9:00 AM`, `⏳Mon 9:00 AM`). Skills, plugins, settings, memory and conversations are shared by all accounts; only the logins are kept apart, in `~/.local/state/ai-dev-team/accounts/`.
+An account with no name shows its Claude e-mail; ⭐ marks the shared login (`default`). Without `--account` the launcher starts the default account: the shared login until `ai-dev-team default` picks another (a menu of the other signed-in accounts: arrow keys and Enter, nothing to type; with a single one signed in it just says so). When two accounts carry the same e-mail, type the account's id (`default` or its folder name). In a session, `/ai-dev-team:account rename <name>` names the current account, and `/ai-dev-team:account Work` restarts Claude Code on that account and resumes the same conversation. When an account hits its usage limit, the session moves to the signed-in account with the most quota left and continues (`/ai-dev-team:account auto off` stops that). The line under the prompt shows the account, the model and effort in use, and the 5-hour, 7-day and Fable quota coloured by load, each with its reset time (`⏳3:40 PM`, `⏳tomorrow 9:00 AM`, `⏳Mon 9:00 AM`). Skills, plugins, settings, memory and conversations are shared by all accounts; only the logins are kept apart, in `~/.local/state/ai-dev-team/accounts/`.
 
 ## Where things live
 

@@ -28,7 +28,9 @@ umask 077
 
 usage() {
   cat <<'EOF'
-usage: ai-dev-team [--account <account>] [claude options...]   run Claude Code on an account (default: the shared login)
+usage: ai-dev-team [--account <account>] [claude options...]   run Claude Code on an account (without --account: the
+                                              default account, at first the shared login)
+       ai-dev-team default                    pick the default account from the signed-in ones
        ai-dev-team update                     update the ai-dev-team plugin (and this launcher) now
        ai-dev-team login [<name>]             sign an account in (the browser opens); without a name it is named by
                                               its Claude e-mail; with the name of an existing account, sign it in again
@@ -103,6 +105,35 @@ prepare() {
   printf '%s' "$dir"
 }
 
+# menu <line>...: draw the lines on the terminal, move with the arrow keys (or k/j), print the index Enter picks;
+# fails on q or Esc. Picking from a list leaves no name to mistype.
+menu() {
+  local n=$# sel=0 i key rest items=("$@")
+  trap 'printf "\e[?25h" >&2; exit 130' INT
+  printf '\e[?25l' >&2
+  while :; do
+    for ((i = 0; i < n; i++)); do
+      if [ $i -eq $sel ]; then printf '\e[7m> %s\e[0m\e[K\n' "${items[$i]}" >&2; else printf '  %s\e[K\n' "${items[$i]}" >&2; fi
+    done
+    IFS= read -rsn1 key || key=q
+    case $key in
+      $'\e')
+        rest=
+        IFS= read -rsn2 -t 1 rest || :
+        case $rest in
+          '[A') ((sel > 0)) && sel=$((sel - 1)) ;;
+          '[B') ((sel < n - 1)) && sel=$((sel + 1)) ;;
+          '') key=q ;;
+        esac ;;
+      k) ((sel > 0)) && sel=$((sel - 1)) ;;
+      j) ((sel < n - 1)) && sel=$((sel + 1)) ;;
+      '') printf '\e[?25h' >&2; printf '%d' "$sel"; return 0 ;;
+    esac
+    if [ "$key" = q ]; then printf '\e[?25h' >&2; return 1; fi
+    printf '\e[%dA' "$n" >&2
+  done
+}
+
 case ${1-} in
   -h | --help | help) usage; exit 0 ;;
   update)
@@ -111,13 +142,36 @@ case ${1-} in
     printf 'ai-dev-team: plugin %s\n' "$out"
     exit "$code" ;;
   list)
-    names list | while IFS=$'\x1f' read -r id name email signed; do
+    names list | while IFS=$'\x1f' read -r id name email signed chosen; do
       line=$name
       if [ -n "$email" ] && [ "$email" != "$name" ]; then line="$line ($email)"; fi
       if [ "$id" = default ]; then line="$line ⭐, the shared login"; fi
+      if [ "$chosen" = yes ]; then line="$line, the default"; fi
       if [ "$signed" != yes ]; then line="$line, not signed in"; fi
       printf '%s\n' "$line"
     done
+    exit 0 ;;
+  default)
+    [ $# -eq 1 ] || die 'usage: ai-dev-team default (then pick from the list)'
+    current=$(names default)
+    now=$(names name "$current")
+    ids=()
+    lines=()
+    while IFS=$'\x1f' read -r id name email signed chosen; do
+      [ "$signed" = yes ] && [ "$id" != "$current" ] || continue
+      line=$name
+      if [ -n "$email" ] && [ "$email" != "$name" ]; then line="$line ($email)"; fi
+      if [ "$id" = default ]; then line="$line ⭐, the shared login"; fi
+      ids+=("$id")
+      lines+=("$line")
+    done < <(names list)
+    [ ${#ids[@]} -gt 0 ] || die "$now is the only signed-in account and already the default; sign another one in first: ai-dev-team login" 1
+    [ -t 0 ] || die 'ai-dev-team default asks you to pick from a list: run it in a terminal'
+    printf 'Default now: %s\nPick the new default: ↑/↓ moves, Enter picks, q or Esc cancels\n' "$now"
+    pick=$(menu "${lines[@]}") || { printf 'ai-dev-team: the default stays %s\n' "$now"; exit 0; }
+    id=${ids[$pick]}
+    names set-default "$id" || die "cannot save the default" 1
+    printf 'ai-dev-team: %s is now the default; ai-dev-team starts on it\n' "$(names name "$id")"
     exit 0 ;;
   login)
     shift
@@ -147,12 +201,13 @@ case ${1-} in
   remove)
     id=$(names resolve "${*:2}") || die "no account ${*:2}" 1
     [ "$id" = default ] && die "the shared login is not removed here"
+    [ "$(names default)" = "$id" ] && names set-default default
     rm -rf -- "${STATE:?}/$id" "$STATE/.quota/$id.json"
     printf 'ai-dev-team: removed %s\n' "${*:2}"
     exit 0 ;;
 esac
 
-account=default
+account=
 args=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -161,6 +216,7 @@ while [ $# -gt 0 ]; do
     *) args+=("$1"); shift ;;
   esac
 done
+[ -n "$account" ] || account=$(names default)
 account=$(names resolve "$account") || { [ $? -eq 2 ] && exit 2; die "no account $account (ai-dev-team list)"; }
 
 # what a restart keeps of the first command line: options and their values, never a prompt or another session

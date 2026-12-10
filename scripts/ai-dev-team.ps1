@@ -123,6 +123,40 @@ function Test-SignedIn([string]$Name) {
   return $false
 }
 
+# Select-FromMenu <lines>: draw the lines, move with the arrow keys (or k/j), return the index Enter picks, -1 on q or
+# Esc. Picking from a list leaves no name to mistype.
+function Select-FromMenu([string[]]$Items) {
+  $sel = 0
+  $top = [Console]::CursorTop
+  $width = [Math]::Max(1, [Console]::WindowWidth - 1)
+  $cursor = [Console]::CursorVisible
+  [Console]::CursorVisible = $false
+  try {
+    while ($true) {
+      [Console]::SetCursorPosition(0, $top)
+      for ($i = 0; $i -lt $Items.Count; $i++) {
+        $text = if ($i -eq $sel) { '> ' + $Items[$i] } else { '  ' + $Items[$i] }
+        $text = $text.PadRight($width).Substring(0, $width)
+        if ($i -eq $sel) { Write-Host $text -ForegroundColor Black -BackgroundColor Gray } else { Write-Host $text }
+      }
+      # a menu drawn at the bottom scrolls the window: its first line is that much higher now
+      $top = [Console]::CursorTop - $Items.Count
+      $key = [Console]::ReadKey($true)
+      switch ($key.Key) {
+        'UpArrow' { if ($sel -gt 0) { $sel-- } }
+        'DownArrow' { if ($sel -lt $Items.Count - 1) { $sel++ } }
+        'K' { if ($sel -gt 0) { $sel-- } }
+        'J' { if ($sel -lt $Items.Count - 1) { $sel++ } }
+        'Enter' { return $sel }
+        'Escape' { return -1 }
+        'Q' { return -1 }
+      }
+    }
+  } finally {
+    [Console]::CursorVisible = $cursor
+  }
+}
+
 $argv = @($args)
 $first = if ($argv.Count -gt 0) { [string]$argv[0] } else { '' }
 $second = if ($argv.Count -gt 1) { [string]$argv[1] } else { '' }
@@ -135,7 +169,9 @@ switch ($first) {
   }
   { $_ -in '-h', '--help', 'help' } {
     @'
-usage: ai-dev-team [--account <account>] [claude options...]   run Claude Code on an account (default: the shared login)
+usage: ai-dev-team [--account <account>] [claude options...]   run Claude Code on an account (without --account: the
+                                              default account, at first the shared login)
+       ai-dev-team default                    pick the default account from the signed-in ones
        ai-dev-team update                     update the ai-dev-team plugin (and this launcher) now
        ai-dev-team login [<name>]             sign an account in (the browser opens); without a name it is named by
                                               its Claude e-mail; with the name of an existing account, sign it in again
@@ -149,13 +185,42 @@ rename <name>, auto on|off).
   }
   'list' {
     foreach ($row in @(Invoke-Names list)) {
-      $id, $name, $email, $signed = ([string]$row).Split([char]0x1f)
+      $id, $name, $email, $signed, $chosen = ([string]$row).Split([char]0x1f)
       $line = $name
       if ($email -and $email -ne $name) { $line += " ($email)" }
       if ($id -eq 'default') { $line += ' ' + [char]::ConvertFromUtf32(0x2B50) + ', the shared login' }
+      if ($chosen -eq 'yes') { $line += ', the default' }
       if ($signed -ne 'yes') { $line += ', not signed in' }
       $line
     }
+    exit 0
+  }
+  # a quoted 'default' label could be read as the switch's default clause
+  { $_ -eq 'default' } {
+    if ($argv.Count -ne 1) { Fail 'usage: ai-dev-team default (then pick from the list)' }
+    $current = [string](Invoke-Names default)
+    $now = [string](Invoke-Names name $current)
+    $ids = New-Object System.Collections.Generic.List[string]
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($row in @(Invoke-Names list)) {
+      $id, $name, $email, $signed, $chosen = ([string]$row).Split([char]0x1f)
+      if ($signed -ne 'yes' -or $id -eq $current) { continue }
+      $line = $name
+      if ($email -and $email -ne $name) { $line += " ($email)" }
+      if ($id -eq 'default') { $line += ' ' + [char]::ConvertFromUtf32(0x2B50) + ', the shared login' }
+      $ids.Add($id)
+      $lines.Add($line)
+    }
+    if ($ids.Count -eq 0) { Fail "$now is the only signed-in account and already the default; sign another one in first: ai-dev-team login" 1 }
+    if ([Console]::IsInputRedirected) { Fail 'ai-dev-team default asks you to pick from a list: run it in a terminal' }
+    "Default now: $now"
+    "Pick the new default: " + [char]0x2191 + '/' + [char]0x2193 + ' moves, Enter picks, q or Esc cancels'
+    $pick = Select-FromMenu @($lines)
+    if ($pick -lt 0) { "ai-dev-team: the default stays $now"; exit 0 }
+    $id = $ids[$pick]
+    Invoke-Names set-default $id | Out-Null
+    if ($script:NamesCode -ne 0) { Fail 'cannot save the default' 1 }
+    "ai-dev-team: $([string](Invoke-Names name $id)) is now the default; ai-dev-team starts on it"
     exit 0
   }
   'login' {
@@ -195,6 +260,7 @@ rename <name>, auto on|off).
     $second = [string](Invoke-Names resolve $tail)
     if (-not $second) { Fail "no account $tail" 1 }
     if ($second -eq 'default') { Fail 'the shared login is not removed here' }
+    if ([string](Invoke-Names default) -eq $second) { Invoke-Names set-default default | Out-Null }
     $dir = Join-Path $State $second
     # links first, without following them, so nothing of the shared folder is deleted
     Get-ChildItem -Force -LiteralPath $dir | Where-Object { $_.LinkType } | ForEach-Object { $_.Delete() }
@@ -205,7 +271,7 @@ rename <name>, auto on|off).
   }
 }
 
-$account = 'default'
+$account = ''
 $rest = New-Object System.Collections.Generic.List[string]
 for ($i = 0; $i -lt $argv.Count; $i++) {
   $a = [string]$argv[$i]
@@ -213,6 +279,7 @@ for ($i = 0; $i -lt $argv.Count; $i++) {
   elseif ($a -like '--account=*') { $account = $a.Substring(10) }
   else { $rest.Add($a) }
 }
+if (-not $account) { $account = [string](Invoke-Names default) }
 $found = [string](Invoke-Names resolve $account)
 if ($script:NamesCode -eq 2) { exit 2 }
 if (-not $found) { Fail "no account $account (ai-dev-team list)" }

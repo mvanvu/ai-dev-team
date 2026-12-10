@@ -3,7 +3,8 @@
 An account is a folder under the accounts state folder; its id is the folder name, `default` is the shared login.
 What the user sees and types is its name: the label set with `rename`, else the e-mail of the Claude account its
 credential belongs to, else the id. Every command takes an id, a name or an e-mail. Labels live in
-`<state>/.names.json`.
+`<state>/.names.json`. The account the launcher starts when no `--account` is given is the id in `<state>/.default`,
+else the shared login.
 
 An account's identity is its credential's, never the `oauthAccount` its `.claude.json` records: that record is only
 written at a sign-in, so a credential replaced later (another `/login`, a session that saved an older copy of the
@@ -14,8 +15,10 @@ credential cannot be read (a keychain).
 
 usage: team-accounts.py <state> <shared global config> <command> [args]
   resolve <query>             print the id, exit 1 when none matches, 2 when the name or e-mail fits several
-  list                        one line per account: id, name, e-mail, signed-in (separated by \x1f: a tab would
-                              fold an empty field away in a shell read)
+  list                        one line per account: id, name, e-mail, signed-in, default (separated by \x1f: a tab
+                              would fold an empty field away in a shell read)
+  default                     print the id of the account started when no --account is given
+  set-default <id>            make <id> that account (`default`: the shared login)
   name <id>                   print the name
   rename <query> <new name>   set the label (exit 1: no such account, 2: name taken or not allowed)
   new-id                      a free id for an account being signed in
@@ -49,6 +52,7 @@ class Accounts:
         self.state = state
         self.shared_global = shared_global
         self.names_path = os.path.join(state, '.names.json')
+        self.default_path = os.path.join(state, '.default')
 
     def ids(self):
         found = ['default']
@@ -58,6 +62,31 @@ class Accounts:
             entries = []
         found += [e for e in entries if ID_RE.match(e) and e != 'default' and os.path.isdir(os.path.join(self.state, e))]
         return found
+
+    # a default whose folder was removed falls back to the shared login
+    def default(self):
+        try:
+            with open(self.default_path, encoding='utf-8') as fh:
+                account = fh.read().strip()
+        except OSError:
+            return 'default'
+        return account if account in self.ids() else 'default'
+
+    def set_default(self, account):
+        if account not in self.ids():
+            return 1
+        if account == 'default':
+            try:
+                os.remove(self.default_path)
+            except FileNotFoundError:
+                pass
+            return 0
+        os.makedirs(self.state, exist_ok=True)
+        tmp = self.default_path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            fh.write(account + '\n')
+        os.replace(tmp, self.default_path)
+        return 0
 
     def labels(self):
         return {k: v for k, v in load_json(self.names_path, {}).items() if isinstance(v, str)}
@@ -227,10 +256,16 @@ def main(argv):
             return 2
         return 1
     if command == 'list':
+        default = accounts.default()
         for account in accounts.ids():
             print('\x1f'.join((account, accounts.name(account), accounts.email(account),
-                             'yes' if accounts.signed_in(account) else 'no')))
+                             'yes' if accounts.signed_in(account) else 'no', 'yes' if account == default else 'no')))
         return 0
+    if command == 'default':
+        print(accounts.default())
+        return 0
+    if command == 'set-default' and len(args) == 1:
+        return accounts.set_default(args[0])
     if command == 'name' and args:
         print(accounts.name(args[0]))
         return 0

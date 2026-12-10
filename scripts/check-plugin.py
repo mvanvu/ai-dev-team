@@ -32,6 +32,7 @@ Usage: python3 scripts/check-plugin.py   (exit 0 clean, 1 problems)
 import importlib.util
 import json
 import os
+import pty
 import re
 import subprocess
 import shutil
@@ -470,6 +471,17 @@ with tempfile.TemporaryDirectory() as tmp:
     run = lambda *a: subprocess.run(["bash", str(LAUNCHER), *a], env=env, capture_output=True, text=True)
     names = lambda *a: subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "team-accounts.py"), str(state),
                                        str(home / ".claude.json"), *a], env=env, capture_output=True, text=True)
+    def run_tty(typed, *a):
+        master, slave = pty.openpty()
+        os.write(master, typed.encode())
+        try:
+            return subprocess.run(["bash", str(LAUNCHER), *a], env=env, stdin=slave, capture_output=True, text=True)
+        finally:
+            os.close(slave)
+            os.close(master)
+    alone = run_tty("1\n", "default")
+    if alone.returncode != 1 or "only signed-in account" not in alone.stderr or (state / ".default").exists():
+        problem(LAUNCHER, f"ai-dev-team default with one signed-in account must only say so: {alone.returncode} {alone.stderr!r}")
     if run("--account", "work").returncode != 64 or log.exists():
         problem(LAUNCHER, "ai-dev-team must refuse an unknown account, before starting claude")
     # a sign-in without a name takes its folder id from the Claude e-mail; the name shown is that e-mail
@@ -479,8 +491,28 @@ with tempfile.TemporaryDirectory() as tmp:
         problem(LAUNCHER, f"ai-dev-team login without a name: {login.returncode} {login.stdout!r} {login.stderr!r}")
     if run("rename", "work.person@example.com", "Work").returncode != 0 or names("resolve", "work").stdout.strip() != "work.person":
         problem(LAUNCHER, "ai-dev-team rename should name the account, and the name should find it")
-    if run("list").stdout.splitlines() != ["x ⭐, the shared login", "Work (work.person@example.com)"]:
+    if run("list").stdout.splitlines() != ["x ⭐, the shared login, the default", "Work (work.person@example.com)"]:
         problem(LAUNCHER, f"ai-dev-team list: {run('list').stdout!r}")
+    # the picker is a menu of the signed-in accounts other than the default: arrows move (and stop at the ends), Enter
+    # picks, q cancels, and it needs a terminal
+    for spare in (state / "spare", state / "spare2"):
+        spare.mkdir()
+        (spare / ".team-signed-in").write_text("")
+        (spare / ".claude.json").write_text("{}")
+    down, up = "\x1b[B", "\x1b[A"
+    picked = run_tty(down + down + down + up + "\n", "default")
+    if picked.returncode != 0 or "Default now: x" not in picked.stdout or "\x1b[7m> spare2" not in picked.stderr \
+            or "  Work (work.person@example.com)" not in picked.stderr or "shared login" in picked.stderr or names("default").stdout.strip() != "spare2" \
+            or run("list").stdout.splitlines() != ["x ⭐, the shared login", "spare", "spare2, the default", "Work (work.person@example.com)"]:
+        problem(LAUNCHER, f"ai-dev-team default menu: {picked.returncode} {picked.stdout!r} {picked.stderr!r}")
+    kept = run_tty("q", "default")
+    if kept.returncode != 0 or "stays spare2" not in kept.stdout or "> x ⭐, the shared login" not in kept.stderr \
+            or "spare2" in kept.stderr or names("default").stdout.strip() != "spare2" or run("default").returncode != 64:
+        problem(LAUNCHER, f"ai-dev-team default: q must keep the default and no terminal must refuse: {kept.stdout!r} {kept.stderr!r}")
+    if run_tty("\n", "default").returncode != 0 or (state / ".default").exists():
+        problem(LAUNCHER, "ai-dev-team default: picking the shared login must drop the saved default")
+    shutil.rmtree(state / "spare")
+    shutil.rmtree(state / "spare2")
     if names("name", "default").stdout.strip() != "x" or run("rename", "default", "list").returncode != 2:
         problem(LAUNCHER, "the shared login shows its Claude e-mail, and a command word is no name")
     # an e-mail two accounts share resolves to neither: the id picks one
@@ -515,6 +547,13 @@ with tempfile.TemporaryDirectory() as tmp:
                                env=dict(env, CLAUDE_CONFIG_DIR=str(Path(tmp) / "p" / ".ai-dev-team" / "workspace" / "qa-artifacts" / "c")))
     if qa_config.returncode != 64 or ".ai-dev-team" not in qa_config.stderr or len(log.read_text().splitlines()) != 3:
         problem(LAUNCHER, "ai-dev-team must refuse a CLAUDE_CONFIG_DIR inside a project's .ai-dev-team/, before starting claude")
+    # without --account the launcher starts the default account
+    names("set-default", "work.person")
+    run("hello")
+    started = log.read_text().splitlines()[-1]
+    names("set-default", "default")
+    if started != f"work.person|{work}|hello":
+        problem(LAUNCHER, f"ai-dev-team without --account must start the default account: {started}")
     # every pair of signed-in logins is approved in the config of the account about to start, nothing else changes
     for path, user, org in [(home / ".claude.json", "u0", "o0"), (work / ".claude.json", "u1", "o1")]:
         data = json.loads(path.read_text())
