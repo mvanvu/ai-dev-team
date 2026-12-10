@@ -7,4 +7,4 @@ disable-model-invocation: true
 
 # /account — the session's Claude account
 
-The plugin's hooks module (`hooks/accounts.tsx`) answers this command itself, without a model turn. When you read this text instead, that module did not load in this session (an older Claude Code, or hooks modules turned off): tell the user in their language that `/ai-dev-team:account` needs a Claude Code version with plugin hooks modules, and that `team-claude list` and `team-claude login <name>` work in a terminal meanwhile. Do nothing else.
+The plugin's hooks module (`hooks/accounts.tsx`) answers this command itself, without a model turn. When you read this text instead, that module did not load in this session (an older Claude Code, or hooks modules turned off): tell the user in their language that `/ai-dev-team:account` needs a Claude Code version with plugin hooks modules, and that `ai-dev-team list` and `ai-dev-team login <name>` work in a terminal meanwhile. Do nothing else.

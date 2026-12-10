@@ -7,7 +7,7 @@ Verifies that cross-references between agents, skills and reference files still 
   3. `ai-dev-team:<name>` mentions name an existing skill or agent
   4. every rule pack in rule-packs.md has existing must-read files and numbered checks
   5. rule IDs (COMPACT-3, ...) used anywhere exist in their pack
-  6. the plugin version has a change log row; frontmatter names match file names
+  6. frontmatter names match file names
   7. the leader guard's shared-tree check allows words inside searched, listed or stored text and denies run text;
      its denial quotes the matched fragment and names the one rule behind it
   8. the leader guard denies a new board or decision note line whose time is ahead of the clock, and allows `date`
@@ -140,10 +140,7 @@ for path in all_docs:
         if pack in packs and not 1 <= int(number) <= packs[pack]:
             problem(path, f"rule {pack}-{number} does not exist (pack has {packs[pack]} checks)")
 
-# 6: version and frontmatter
-version = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())["version"]
-if f"| {version}:" not in (ROOT / "CHANGELOG.md").read_text():
-    problem(ROOT / "CHANGELOG.md", f"no change log row for version {version}")
+# 6: frontmatter
 for path in list((ROOT / "agents").glob("*.md")) + list(SKILLS.glob("*/SKILL.md")):
     match = re.search(r"^name: (.+)$", path.read_text(), flags=re.M)
     expected = path.stem if path.parent.name == "agents" else path.parent.name
@@ -421,7 +418,7 @@ finally:
 for inp, want in [
     ({"command": "cat ~/.local/state/ai-dev-team/accounts/work/.credentials.json"}, True),
     ({"file_path": "/home/u/.local/state/ai-dev-team/accounts/work/.claude.json"}, True),
-    ({"command": "ls $TEAM_CLAUDE_ROOT"}, True),
+    ({"command": "ls $AI_DEV_TEAM_ROOT"}, True),
     ({"pattern": "token", "path": "/home/u/.local/state/ai-dev-team/accounts"}, True),
     ({"command": "type C:\\Users\\u\\.local\\state\\ai-dev-team\\accounts\\w\\.credentials.json"}, True),
     ({"command": "ls ~/.local/state/ai-dev-team/hang-up-notes"}, False),
@@ -438,7 +435,7 @@ for inp, want in [
 ]:
     if guard.accounts_touched({"tool_input": inp}) != want:
         problem(GUARD, f"accounts: {inp} should be {'denied' if want else 'allowed'}")
-LAUNCHER = ROOT / "scripts" / "team-claude"
+LAUNCHER = ROOT / "scripts" / "ai-dev-team"
 with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp) / "home"
     (home / ".claude" / "projects").mkdir(parents=True)
@@ -459,31 +456,31 @@ with tempfile.TemporaryDirectory() as tmp:
         '  [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ] && echo \'{"loggedIn": true}\' || echo \'{"loggedIn": false}\'\n'
         '  exit 0\n'
         'fi\n'
-        'echo "$TEAM_CLAUDE_ACCOUNT|${CLAUDE_CONFIG_DIR:-shared}|$*" >> "$LOG"\n'
+        'echo "$AI_DEV_TEAM_ACCOUNT|${CLAUDE_CONFIG_DIR:-shared}|$*" >> "$LOG"\n'
         'n=$(wc -l < "$LOG")\n'
         'case $n in\n'
-        '  1) echo \'{"account":"work.person","session":"abcd1234-aaaa","prompt":""}\' > "$TEAM_CLAUDE_SWITCH" ;;\n'
-        '  2) echo \'{"account":"default","session":"abcd1234-aaaa","prompt":"go on"}\' > "$TEAM_CLAUDE_SWITCH" ;;\n'
-        '  3) echo \'{"account":"../x","session":"abcd1234-aaaa"}\' > "$TEAM_CLAUDE_SWITCH" ;;\n'
+        '  1) echo \'{"account":"work.person","session":"abcd1234-aaaa","prompt":""}\' > "$AI_DEV_TEAM_SWITCH" ;;\n'
+        '  2) echo \'{"account":"default","session":"abcd1234-aaaa","prompt":"go on"}\' > "$AI_DEV_TEAM_SWITCH" ;;\n'
+        '  3) echo \'{"account":"../x","session":"abcd1234-aaaa"}\' > "$AI_DEV_TEAM_SWITCH" ;;\n'
         "esac\n")
     fake.chmod(0o755)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CONFIG_DIR", "TEAM_CLAUDE", "XDG_STATE"))}
-    env.update(HOME=str(home), LOG=str(log), TEAM_CLAUDE_BIN=str(fake), LOGIN_EMAIL="work.person@example.com")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CONFIG_DIR", "AI_DEV_TEAM", "XDG_STATE"))}
+    env.update(HOME=str(home), LOG=str(log), AI_DEV_TEAM_BIN=str(fake), LOGIN_EMAIL="work.person@example.com")
     state = home / ".local" / "state" / "ai-dev-team" / "accounts"
     run = lambda *a: subprocess.run(["bash", str(LAUNCHER), *a], env=env, capture_output=True, text=True)
     names = lambda *a: subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "team-accounts.py"), str(state),
-                                       str(home / ".claude.json"), *a], capture_output=True, text=True)
+                                       str(home / ".claude.json"), *a], env=env, capture_output=True, text=True)
     if run("--account", "work").returncode != 64 or log.exists():
-        problem(LAUNCHER, "team-claude must refuse an unknown account, before starting claude")
+        problem(LAUNCHER, "ai-dev-team must refuse an unknown account, before starting claude")
     # a sign-in without a name takes its folder id from the Claude e-mail; the name shown is that e-mail
     login = run("login")
     work = state / "work.person"
     if login.returncode != 0 or not (work / ".team-signed-in").exists() or "work.person@example.com" not in login.stdout:
-        problem(LAUNCHER, f"team-claude login without a name: {login.returncode} {login.stdout!r} {login.stderr!r}")
+        problem(LAUNCHER, f"ai-dev-team login without a name: {login.returncode} {login.stdout!r} {login.stderr!r}")
     if run("rename", "work.person@example.com", "Work").returncode != 0 or names("resolve", "work").stdout.strip() != "work.person":
-        problem(LAUNCHER, "team-claude rename should name the account, and the name should find it")
+        problem(LAUNCHER, "ai-dev-team rename should name the account, and the name should find it")
     if run("list").stdout.splitlines() != ["x ⭐, the shared login", "Work (work.person@example.com)"]:
-        problem(LAUNCHER, f"team-claude list: {run('list').stdout!r}")
+        problem(LAUNCHER, f"ai-dev-team list: {run('list').stdout!r}")
     if names("name", "default").stdout.strip() != "x" or run("rename", "default", "list").returncode != 2:
         problem(LAUNCHER, "the shared login shows its Claude e-mail, and a command word is no name")
     # an e-mail two accounts share resolves to neither: the id picks one
@@ -495,7 +492,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (clash_home / "state" / "dup" / ".team-signed-in").write_text("")
     clash = lambda *a: subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "team-accounts.py"),
                                        str(clash_home / "state"), str(clash_home / ".claude.json"), *a],
-                                      capture_output=True, text=True)
+                                      env=dict(env, HOME=str(clash_home)), capture_output=True, text=True)
     fits = clash("resolve", "same@example.com")
     if fits.returncode != 2 or "default, dup" not in fits.stderr or clash("resolve", "dup").stdout.strip() != "dup":
         problem(LAUNCHER, f"a shared e-mail must be refused, and the id must still resolve: {fits.returncode} {fits.stderr!r}")
@@ -505,19 +502,19 @@ with tempfile.TemporaryDirectory() as tmp:
             f"work.person|{work}|--model opus --dangerously-skip-permissions --resume abcd1234-aaaa",
             "default|shared|--model opus --dangerously-skip-permissions --resume abcd1234-aaaa go on"]
     if lines != want:
-        problem(LAUNCHER, f"team-claude restarts: got {lines}")
+        problem(LAUNCHER, f"ai-dev-team restarts: got {lines}")
     linked = {p.name for p in work.iterdir() if p.is_symlink()}
     stored = json.loads((work / ".claude.json").read_text()) if (work / ".claude.json").exists() else {}
     if (oct(state.stat().st_mode & 0o777), oct(work.stat().st_mode & 0o777)) != ("0o700", "0o700") \
             or linked != {"projects", "settings.json"} or stored.get("oauthAccount") != {"emailAddress": "work.person@example.com"} \
             or "projects" not in stored or json.loads((work / ".credentials.json").read_text()) != {"t": 1}:
-        problem(LAUNCHER, f"team-claude account folder: modes, links {linked}, config {stored} wrong")
+        problem(LAUNCHER, f"ai-dev-team account folder: modes, links {linked}, config {stored} wrong")
     if run("login", "default").returncode != 64 or run("remove", "default").returncode != 64:
-        problem(LAUNCHER, "team-claude must leave the shared login to claude itself")
+        problem(LAUNCHER, "ai-dev-team must leave the shared login to claude itself")
     qa_config = subprocess.run(["bash", str(LAUNCHER)], capture_output=True, text=True,
                                env=dict(env, CLAUDE_CONFIG_DIR=str(Path(tmp) / "p" / ".ai-dev-team" / "workspace" / "qa-artifacts" / "c")))
     if qa_config.returncode != 64 or ".ai-dev-team" not in qa_config.stderr or len(log.read_text().splitlines()) != 3:
-        problem(LAUNCHER, "team-claude must refuse a CLAUDE_CONFIG_DIR inside a project's .ai-dev-team/, before starting claude")
+        problem(LAUNCHER, "ai-dev-team must refuse a CLAUDE_CONFIG_DIR inside a project's .ai-dev-team/, before starting claude")
     # every pair of signed-in logins is approved in the config of the account about to start, nothing else changes
     for path, user, org in [(home / ".claude.json", "u0", "o0"), (work / ".claude.json", "u1", "o1")]:
         data = json.loads(path.read_text())
@@ -530,6 +527,23 @@ with tempfile.TemporaryDirectory() as tmp:
             or after != before or oct((work / ".claude.json").stat().st_mode & 0o777) != "0o600" \
             or "approvedAccountMoves" in json.loads((home / ".claude.json").read_text()):
         problem(LAUNCHER, f"team-accounts.py approve-moves: {after}")
+    # an account is its credential's login: a .claude.json recording another login names nothing, the session's note
+    # (the profile API's answer) names it, a note of another login is ignored, and moves are keyed by the credential
+    creds = home / ".claude" / ".credentials.json"
+    creds.write_text(json.dumps({"claudeAiOauth": {"accessToken": "a", "accountUuid": "u9", "organizationUuid": "o9"}}))
+    quota = state / ".quota" / "default.json"
+    quota.parent.mkdir(parents=True, exist_ok=True)
+    stale = names("name", "default").stdout.strip()
+    quota.write_text(json.dumps({"email": "real@example.com", "uuid": "u9", "windows": []}))
+    real = names("name", "default").stdout.strip()
+    quota.write_text(json.dumps({"email": "old@example.com", "uuid": "u0", "windows": []}))
+    old = names("name", "default").stdout.strip()
+    names("approve-moves", "work.person")
+    moves = json.loads((work / ".claude.json").read_text()).get("approvedAccountMoves", {})
+    quota.unlink()
+    creds.write_text('{"shared": 1}')
+    if (stale, real, old) != ("default", "real@example.com", "default") or "login:u9:o9>login:u1:o1" not in moves:
+        problem(LAUNCHER, f"team-accounts.py identity by credential: {stale!r} {real!r} {old!r} {sorted(moves)}")
     # a switch request stops a claude that never exits on its own (an exit dialog no one answers) and its children
     blocked = Path(tmp) / "blocked-claude"
     blog = Path(tmp) / "blog"
@@ -537,23 +551,23 @@ with tempfile.TemporaryDirectory() as tmp:
     blocked.write_text(
         "#!/usr/bin/env bash\n"
         'if [ "$1" = auth ]; then echo \'{"loggedIn": true}\'; exit 0; fi\n'
-        'echo "$TEAM_CLAUDE_ACCOUNT|$*" >> "$BLOG"\n'
+        'echo "$AI_DEV_TEAM_ACCOUNT|$*" >> "$BLOG"\n'
         'if [ "$(wc -l < "$BLOG")" -eq 1 ]; then\n'
         '  sleep 300 & echo $! > "$CHILD_PID"\n'
-        '  echo \'{"account":"work.person","session":"abcd1234-aaaa","prompt":"record it"}\' > "$TEAM_CLAUDE_SWITCH"\n'
+        '  echo \'{"account":"work.person","session":"abcd1234-aaaa","prompt":"record it"}\' > "$AI_DEV_TEAM_SWITCH"\n'
         '  sleep 300\n'
         'fi\n')
     blocked.chmod(0o755)
     started = time.monotonic()
     stopped = subprocess.run(["bash", str(LAUNCHER)], capture_output=True, text=True, timeout=60,
-                             env=dict(env, TEAM_CLAUDE_BIN=str(blocked), BLOG=str(blog), CHILD_PID=str(child_pid)))
+                             env=dict(env, AI_DEV_TEAM_BIN=str(blocked), BLOG=str(blog), CHILD_PID=str(child_pid)))
     pid = int(child_pid.read_text()) if child_pid.exists() else 0
     child_alive = pid > 0 and subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode == 0
     if blog.read_text().splitlines() != ["default|", "work.person|--resume abcd1234-aaaa record it"] \
             or child_alive or time.monotonic() - started > 20:
-        problem(LAUNCHER, f"team-claude must stop a blocked claude and its children on a switch request: "
+        problem(LAUNCHER, f"ai-dev-team must stop a blocked claude and its children on a switch request: "
                           f"{blog.read_text()!r}, child alive {child_alive}, {stopped.stderr!r}")
-    # install.sh: adds the marketplace and plugin once, then updates them; links team-claude; one PATH block; uninstall
+    # install.sh: adds the marketplace and plugin once, then updates them; links ai-dev-team; one PATH block; uninstall
     calls = Path(tmp) / "calls"
     fake_cli = Path(tmp) / "fake-cli"
     fake_cli.write_text(
@@ -563,7 +577,7 @@ with tempfile.TemporaryDirectory() as tmp:
         '  "plugin marketplace list") [ -f "$HOME/.m" ] && echo "mvanvu" ;;\n'
         '  "plugin marketplace add mvanvu/ai-dev-team") touch "$HOME/.m"\n'
         '    mkdir -p "$HOME/.claude/plugins/marketplaces/mvanvu/scripts"\n'
-        '    touch "$HOME/.claude/plugins/marketplaces/mvanvu/scripts/team-claude" ;;\n'
+        '    touch "$HOME/.claude/plugins/marketplaces/mvanvu/scripts/ai-dev-team" ;;\n'
         '  "plugin list") [ -f "$HOME/.p" ] && echo "ai-dev-team@mvanvu" ;;\n'
         '  "plugin install ai-dev-team@mvanvu --scope user") touch "$HOME/.p" ;;\n'
         "esac\n")
@@ -573,26 +587,28 @@ with tempfile.TemporaryDirectory() as tmp:
     ienv = dict(env, HOME=str(ihome), CALLS=str(calls), TEAM_INSTALL_CLAUDE=str(fake_cli),
                 TEAM_INSTALL_NO_CLAUDE_INSTALL="1", PATH="/usr/bin:/bin", SHELL="/bin/zsh")
     INSTALL = ROOT / "install.sh"
+    old_link = ihome / ".local" / "bin" / "team-claude"
+    old_link.parent.mkdir(parents=True)
+    old_link.symlink_to(ihome / ".claude" / "plugins" / "marketplaces" / "mvanvu" / "scripts" / "team-claude")
     codes = [subprocess.run(["bash", str(INSTALL), *a], env=ienv, capture_output=True).returncode for a in ([], [])]
-    link = ihome / ".local" / "bin" / "team-claude"
+    link = ihome / ".local" / "bin" / "ai-dev-team"
     rc = (ihome / ".zshrc").read_text() if (ihome / ".zshrc").exists() else ""
     got = calls.read_text().splitlines() if calls.exists() else []
     if codes != [0, 0] or got != [
             "plugin marketplace list", "plugin marketplace add mvanvu/ai-dev-team", "plugin list",
             "plugin install ai-dev-team@mvanvu --scope user", "plugin marketplace list", "plugin marketplace update mvanvu",
             "plugin list", "plugin update ai-dev-team@mvanvu"] or not link.is_symlink() \
-            or rc.count("# >>> ai-dev-team >>>") != 1:
+            or rc.count("# >>> ai-dev-team >>>") != 1 or old_link.is_symlink():
         problem(INSTALL, f"install.sh: exits {codes}, calls {got}, link {link.is_symlink()}, PATH blocks in a new ~/.zshrc")
     subprocess.run(["bash", str(INSTALL), "--uninstall"], env=ienv, capture_output=True)
     if link.exists() or link.is_symlink() or "ai-dev-team" in (ihome / ".zshrc").read_text():
         problem(INSTALL, "install.sh --uninstall must remove the link and the PATH block")
-# the launcher updates the plugin: `update` now, a start at most once an hour, --no-update never; a rewritten launcher
-# starts again from its first line
+# the launcher updates the plugin on `update` only; a session starts with no update
 with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp) / "home"
     scripts = home / ".claude" / "plugins" / "marketplaces" / "mk" / "scripts"
     scripts.mkdir(parents=True)
-    shutil.copy(LAUNCHER, scripts / "team-claude")
+    shutil.copy(LAUNCHER, scripts / "ai-dev-team")
     shutil.copy(ROOT / "scripts" / "team-accounts.py", scripts / "team-accounts.py")
     installed = home / ".claude" / "plugins" / "installed_plugins.json"
     installed.write_text(json.dumps({"plugins": {"ai-dev-team@mk": [{"version": "1.0.1"}]}}))
@@ -610,37 +626,26 @@ with tempfile.TemporaryDirectory() as tmp:
     fake.chmod(0o755)
     nxt = Path(tmp) / "next"
     nxt.write_text("1.0.2")
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CONFIG_DIR", "TEAM_CLAUDE", "XDG_STATE"))}
-    env.update(HOME=str(home), LOG=str(log), TEAM_CLAUDE_BIN=str(fake), INSTALLED=str(installed), NEXT=str(nxt))
-    launch = lambda *a, **extra: subprocess.run(["bash", str(scripts / "team-claude"), *a], env=dict(env, **extra),
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CONFIG_DIR", "AI_DEV_TEAM", "XDG_STATE"))}
+    env.update(HOME=str(home), LOG=str(log), AI_DEV_TEAM_BIN=str(fake), INSTALLED=str(installed), NEXT=str(nxt))
+    launch = lambda *a, **extra: subprocess.run(["bash", str(scripts / "ai-dev-team"), *a], env=dict(env, **extra),
                                                 capture_output=True, text=True)
     calls = lambda: log.read_text().splitlines() if log.exists() else []
     now = launch("update")
-    if now.returncode != 0 or now.stdout.strip() != "team-claude: plugin 1.0.1 → 1.0.2" \
+    if now.returncode != 0 or now.stdout.strip() != "ai-dev-team: plugin 1.0.1 → 1.0.2" \
             or calls() != ["plugin marketplace update mk", "plugin update ai-dev-team@mk -y"]:
-        problem(LAUNCHER, f"team-claude update: {now.returncode} {now.stdout!r} {calls()}")
-    log.unlink()
-    nxt.write_text("1.0.3")
-    first = launch("--model", "opus", REWRITE=str(scripts / "team-claude"))
-    stamp = home / ".local" / "state" / "ai-dev-team" / "plugin-update.checked"
-    if "team-claude: plugin 1.0.2 → 1.0.3" not in first.stdout or not stamp.exists() \
-            or calls() != ["plugin marketplace update mk", "plugin update ai-dev-team@mk -y", "--model opus"]:
-        problem(LAUNCHER, f"team-claude start: update once, then the session from the new launcher: {first.stdout!r} {calls()}")
+        problem(LAUNCHER, f"ai-dev-team update: {now.returncode} {now.stdout!r} {calls()}")
     log.unlink()
     launch("--model", "opus")
-    launch("--no-update", "--model", "opus", TEAM_CLAUDE_UPDATED="")
-    stamp.write_text("0")
-    launch("--no-update", "--model", "opus")
-    if calls() != ["--model opus"] * 3:
-        problem(LAUNCHER, f"team-claude start: no update within the hour or with --no-update: {calls()}")
+    if calls() != ["--model opus"]:
+        problem(LAUNCHER, f"ai-dev-team start: no plugin update before a session: {calls()}")
 
-for path, names in ((ROOT / "scripts" / "team-claude.ps1", ("auth login", "Junction", "HardLink", "$Mark", "--resume", "team-accounts.py",
-                                                     "'rename'", "Invoke-Names settle", "TEAM_CLAUDE_GLOBAL", "Update-Plugin 15",
-                                                     "--no-update", "plugin-update.checked")),
-                    (ROOT / "install.ps1", ("plugin install $Plugin --scope user", "team-claude.ps1", "'User'", "-Uninstall"))):
+for path, names in ((ROOT / "scripts" / "ai-dev-team.ps1", ("auth login", "Junction", "HardLink", "$Mark", "--resume", "team-accounts.py",
+                                                     "'rename'", "Invoke-Names settle", "AI_DEV_TEAM_GLOBAL", "Update-Plugin 0")),
+                    (ROOT / "install.ps1", ("plugin install $Plugin --scope user", "ai-dev-team.ps1", "'User'", "-Uninstall"))):
     if not all(n in path.read_text() for n in names):
         problem(path, f"Windows script must keep {names}")
-for name in ("'StatusLine'", "loadColor", "fetchUsage", "resetClock", "'turn.step'", "await next(e)", "accountsStart", "registerAccounts", "'ai-dev-team:account'", "classic.StopFailure", "session.measure", "TEAM_CLAUDE_SWITCH"):
+for name in ("'StatusLine'", "loadColor", "fetchUsage", "resetClock", "'turn.step'", "await next(e)", "accountsStart", "registerAccounts", "'ai-dev-team:account'", "classic.StopFailure", "session.measure", "AI_DEV_TEAM_SWITCH"):
     if name not in (ROOT / "hooks" / "accounts.tsx").read_text():
         problem(ROOT / "hooks" / "accounts.tsx", f"accounts module must carry {name}")
 

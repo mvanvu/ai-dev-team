@@ -11,7 +11,7 @@ A Claude Code plugin that turns a session into a small software team: the main s
 
 ## Install
 
-One command installs Claude Code when it is missing, the plugin, and the `team-claude` launcher. Run it again to update.
+One command installs Claude Code when it is missing, the plugin, and the `ai-dev-team` launcher. Run it again to update.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mvanvu/ai-dev-team/master/install.sh | bash   # Linux, macOS
@@ -24,7 +24,7 @@ Remove it with `bash install.sh --uninstall` (Windows: `install.ps1 -Uninstall`)
 
 ## Use
 
-Open a project and start Claude Code with `team-claude` (or plain `claude`).
+Open a project and start Claude Code with `ai-dev-team` (or plain `claude`).
 
 | Command | What it does |
 |---|---|
@@ -41,18 +41,18 @@ While it works, every message starts with a board line (done · running · waiti
 
 ### Several Claude accounts
 
-`team-claude` lets each session use its own Claude account, without touching your other sessions:
+`ai-dev-team` lets each session use its own Claude account, without touching your other sessions:
 
 ```bash
-team-claude login               # sign another account in (opens the browser); it is named by its Claude e-mail
-team-claude login Work          # the same, with a name of your own
-team-claude --account Work      # start Claude Code on it (a name, the e-mail, or default)
-team-claude list                # accounts and whether each is signed in
-team-claude rename default Me   # name an account, the shared login included
-team-claude update              # update the plugin (and team-claude) now
+ai-dev-team login               # sign another account in (opens the browser); it is named by its Claude e-mail
+ai-dev-team login Work          # the same, with a name of your own
+ai-dev-team --account Work      # start Claude Code on it (a name, the e-mail, or default)
+ai-dev-team list                # accounts and whether each is signed in
+ai-dev-team rename default Me   # name an account, the shared login included
+ai-dev-team update              # update the plugin (and this launcher); nothing updates by itself
 ```
 
-An account with no name shows its Claude e-mail; ⭐ marks the shared login (`default`). When two accounts carry the same e-mail, type the account's id (`default` or its folder name). In a session, `/ai-dev-team:account rename <name>` names the current account, and `/ai-dev-team:account Work` restarts Claude Code on that account and resumes the same conversation. When an account hits its usage limit, the session moves to the signed-in account with the most quota left and continues (`/ai-dev-team:account auto off` stops that). The line under the prompt shows the account, the model and effort in use, and the 5-hour, 7-day and Fable quota coloured by load, each with its reset time (`⏳3:40 PM`, `⏳tomorrow 9:00 AM`, `⏳Mon 9:00 AM`). `team-claude` also updates the plugin before a session starts, at most once an hour, so the session opens on the newest version (`--no-update` skips it, `off` in `~/.local/state/ai-dev-team/plugin-update` turns it off). Skills, plugins, settings, memory and conversations are shared by all accounts; only the logins are kept apart, in `~/.local/state/ai-dev-team/accounts/`.
+An account with no name shows its Claude e-mail; ⭐ marks the shared login (`default`). When two accounts carry the same e-mail, type the account's id (`default` or its folder name). In a session, `/ai-dev-team:account rename <name>` names the current account, and `/ai-dev-team:account Work` restarts Claude Code on that account and resumes the same conversation. When an account hits its usage limit, the session moves to the signed-in account with the most quota left and continues (`/ai-dev-team:account auto off` stops that). The line under the prompt shows the account, the model and effort in use, and the 5-hour, 7-day and Fable quota coloured by load, each with its reset time (`⏳3:40 PM`, `⏳tomorrow 9:00 AM`, `⏳Mon 9:00 AM`). Skills, plugins, settings, memory and conversations are shared by all accounts; only the logins are kept apart, in `~/.local/state/ai-dev-team/accounts/`.
 
 ## Where things live
 
@@ -71,7 +71,7 @@ agents/                  developer, reviewer, qc
 skills/dev-team/         the leader (orchestrator) and its references
 skills/<skill>/          role procedures and scripts
 hooks/                   leader guard and the hooks module (hang-up label, accounts)
-scripts/                 team-claude launchers and check-plugin.py
+scripts/                 ai-dev-team launchers and check-plugin.py
 install.sh, install.ps1  installers
 ```
 

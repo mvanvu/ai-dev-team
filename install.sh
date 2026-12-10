@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs or updates the ai-dev-team plugin for the current user, and the team-claude launcher.
+# Installs or updates the ai-dev-team plugin for the current user, and the ai-dev-team launcher.
 #
 #   curl -fsSL https://raw.githubusercontent.com/mvanvu/ai-dev-team/master/install.sh | bash
 #   bash install.sh --uninstall [--purge]
@@ -7,7 +7,7 @@
 # User level only, safe to run again: a second run updates the marketplace and the plugin and changes nothing else.
 # 1. Claude Code: installed with its official installer when `claude` is missing.
 # 2. The `mvanvu` marketplace and the `ai-dev-team` plugin (user scope): added and installed, or updated.
-# 3. `~/.local/bin/team-claude`: a link to the launcher in the marketplace copy, so plugin updates update it too.
+# 3. `~/.local/bin/ai-dev-team`: a link to the launcher in the marketplace copy, so plugin updates update it too.
 # 4. `~/.local/bin` on PATH: one marked block in ~/.bashrc, ~/.bash_profile and ~/.zshrc (those that exist, else the
 #    login shell's) when it is not.
 # --uninstall removes 3, 4 and the plugin; the accounts' logins stay unless --purge. Windows: install.ps1.
@@ -20,9 +20,9 @@ MARKET=mvanvu
 SOURCE=mvanvu/ai-dev-team
 PLUGIN=ai-dev-team@mvanvu
 BIN_DIR="$HOME/.local/bin"
-LINK="$BIN_DIR/team-claude"
+LINK="$BIN_DIR/ai-dev-team"
 CONFIG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-LAUNCHER="$CONFIG/plugins/marketplaces/$MARKET/scripts/team-claude"
+LAUNCHER="$CONFIG/plugins/marketplaces/$MARKET/scripts/ai-dev-team"
 ACCOUNTS="${XDG_STATE_HOME:-$HOME/.local/state}/ai-dev-team/accounts"
 BEGIN='# >>> ai-dev-team >>>'
 END='# <<< ai-dev-team <<<'
@@ -110,7 +110,10 @@ if [ -e "$LINK" ] && [ ! -L "$LINK" ]; then
   die "$LINK exists and is not a link this installer made; move it away and run again"
 fi
 ln -sfn "$LAUNCHER" "$LINK"
-say "team-claude → $LAUNCHER"
+# a `team-claude` link this installer made points at no launcher: removed
+OLD_LINK="$BIN_DIR/team-claude"
+case $(readlink "$OLD_LINK" 2>/dev/null) in */plugins/marketplaces/*/scripts/team-claude) rm -f -- "$OLD_LINK" ;; esac
+say "ai-dev-team → $LAUNCHER"
 
 # 4. PATH
 case ":$PATH:" in
@@ -126,8 +129,8 @@ esac
 
 cat <<EOF
 
-Done. Start Claude Code with:   team-claude            (or: team-claude --account <name>)
-Add another Claude account:     team-claude login [<name>]   (named by its Claude e-mail when no name is given)
+Done. Start Claude Code with:   ai-dev-team            (or: ai-dev-team --account <name>)
+Add another Claude account:     ai-dev-team login [<name>]   (named by its Claude e-mail when no name is given)
 In a session:                   /ai-dev-team:account list | <name> | auto on|off
 Running sessions: type /reload-plugins when no agent runs.
 EOF

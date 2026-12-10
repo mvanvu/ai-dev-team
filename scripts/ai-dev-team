@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# team-claude: runs Claude Code on one of the user's accounts and, when the ai-dev-team plugin asks (/ai-dev-team:account <name>,
+# ai-dev-team: runs Claude Code on one of the user's accounts and, when the ai-dev-team plugin asks (/ai-dev-team:account <name>,
 # or a usage limit), starts it again on another account with the same conversation resumed.
 # Each account keeps its own login in its own folder; every other entry of the Claude folder is linked to the shared
 # one, so skills, plugins, settings, memory and conversations are the same on every account and no other session is
-# touched by a switch. The plugin writes the switch request to $TEAM_CLAUDE_SWITCH; this script alone acts on it.
+# touched by a switch. The plugin writes the switch request to $AI_DEV_TEAM_SWITCH; this script alone acts on it.
 set -u
 
-STATE="${TEAM_CLAUDE_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/ai-dev-team/accounts}"
+STATE="${AI_DEV_TEAM_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/ai-dev-team/accounts}"
 SHARED="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then GLOBAL="$CLAUDE_CONFIG_DIR/.claude.json"; else GLOBAL="$HOME/.claude.json"; fi
-BIN="${TEAM_CLAUDE_BIN:-claude}"
-# the helper sits beside the real script; ~/.local/bin/team-claude is a link to it (no readlink -f on older macOS)
+BIN="${AI_DEV_TEAM_BIN:-claude}"
+# the helper sits beside the real script; ~/.local/bin/ai-dev-team is a link to it (no readlink -f on older macOS)
 src=${BASH_SOURCE[0]}
 while [ -L "$src" ]; do
   dir=$(cd -P "$(dirname "$src")" && pwd)
@@ -28,20 +28,19 @@ umask 077
 
 usage() {
   cat <<'EOF'
-usage: team-claude [--account <account>] [--no-update] [claude options...]   run Claude Code on an account (default: the
-                                              shared login); the plugin is updated first, at most once an hour
-       team-claude update                     update the ai-dev-team plugin (and this launcher) now
-       team-claude login [<name>]             sign an account in (the browser opens); without a name it is named by
+usage: ai-dev-team [--account <account>] [claude options...]   run Claude Code on an account (default: the shared login)
+       ai-dev-team update                     update the ai-dev-team plugin (and this launcher) now
+       ai-dev-team login [<name>]             sign an account in (the browser opens); without a name it is named by
                                               its Claude e-mail; with the name of an existing account, sign it in again
-       team-claude list                       the accounts and whether each is signed in
-       team-claude rename <account> <name>    give an account (default included) another name
-       team-claude remove <account>           delete an account's folder and its login
+       ai-dev-team list                       the accounts and whether each is signed in
+       ai-dev-team rename <account> <name>    give an account (default included) another name
+       ai-dev-team remove <account>           delete an account's folder and its login
 <account> is a name, the Claude e-mail or the folder id. In a session: /ai-dev-team:account (list, <account>,
 rename <name>, auto on|off).
 EOF
 }
 
-die() { printf 'team-claude: %s\n' "$1" >&2; exit "${2:-64}"; }
+die() { printf 'ai-dev-team: %s\n' "$1" >&2; exit "${2:-64}"; }
 # a Claude folder inside a project's team folder is a test's copy (qa-artifacts): its login is not the user's, and the
 # team's clean-up deletes it, so no account runs on it
 case "/${SHARED#/}/" in
@@ -61,11 +60,8 @@ signed_in() {
 valid_name() { [[ ${1-} =~ $NAME_RE ]] && [ "$1" != default ]; }
 names() { python3 -I "$HELPER" "$STATE" "$GLOBAL" "$@"; }
 
-# the plugin update: `team-claude update`, and before a session starts at most once an hour (--no-update, or `off` in
-# the plugin-update file, skips that one); this launcher is a file of the marketplace copy, so it is updated too
-UPDATE_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/ai-dev-team"
-UPDATE_EVERY=3600
-market() { case $src in */plugins/marketplaces/*/scripts/team-claude) local m=${src%/scripts/team-claude}; printf '%s' "${m##*/}" ;; esac; }
+# `ai-dev-team update` updates the plugin; this launcher is a file of the marketplace copy, so it is updated too
+market() { case $src in */plugins/marketplaces/*/scripts/ai-dev-team) local m=${src%/scripts/ai-dev-team}; printf '%s' "${m##*/}" ;; esac; }
 plugin_version() {
   python3 -I -c 'import json, sys
 try:
@@ -112,7 +108,7 @@ case ${1-} in
   update)
     out=$(update_plugin 0)
     code=$?
-    printf 'team-claude: plugin %s\n' "$out"
+    printf 'ai-dev-team: plugin %s\n' "$out"
     exit "$code" ;;
   list)
     names list | while IFS=$'\x1f' read -r id name email signed; do
@@ -131,7 +127,9 @@ case ${1-} in
     [ -n "$id" ] || id=$(names new-id) || die "cannot pick an id" 1
     dir=$(prepare "$id") || die "cannot prepare $STATE/$id" 1
     rm -f -- "$dir/$MARK"
-    printf 'team-claude: signing in; finish it in the browser.\n' >&2
+    # the note names the account by its previous login until a session on the new one writes it
+    rm -f -- "$STATE/.quota/$id.json"
+    printf 'ai-dev-team: signing in; finish it in the browser.\n' >&2
     CLAUDE_CONFIG_DIR="$dir" "$BIN" auth login || die "sign-in failed" 1
     signed_in "$id" || die "still not signed in" 1
     case $id in account-*) id=$(names settle "$id") || die "cannot name the account folder" 1 ;; esac
@@ -139,55 +137,31 @@ case ${1-} in
       names rename "$id" "$label" >/dev/null || die "signed in, but the name was refused" 1
     fi
     name=$(names name "$id")
-    printf 'team-claude: %s is signed in. Start it with: team-claude --account "%s"\n' "$name" "$name"
+    printf 'ai-dev-team: %s is signed in. Start it with: ai-dev-team --account "%s"\n' "$name" "$name"
     exit 0 ;;
   rename)
-    [ $# -ge 3 ] || die 'usage: team-claude rename <account> <new name>'
+    [ $# -ge 3 ] || die 'usage: ai-dev-team rename <account> <new name>'
     names rename "$2" "${*:3}" >/dev/null || exit $?
-    printf 'team-claude: %s is now called %s\n' "$2" "${*:3}"
+    printf 'ai-dev-team: %s is now called %s\n' "$2" "${*:3}"
     exit 0 ;;
   remove)
     id=$(names resolve "${*:2}") || die "no account ${*:2}" 1
     [ "$id" = default ] && die "the shared login is not removed here"
     rm -rf -- "${STATE:?}/$id" "$STATE/.quota/$id.json"
-    printf 'team-claude: removed %s\n' "${*:2}"
+    printf 'ai-dev-team: removed %s\n' "${*:2}"
     exit 0 ;;
 esac
-
-auto_update() {
-  local a now last sum out
-  if [ -n "${TEAM_CLAUDE_UPDATED:-}" ]; then unset TEAM_CLAUDE_UPDATED; return 0; fi
-  for a in "$@"; do [ "$a" = --no-update ] && return 0; done
-  [ "$(cat "$UPDATE_STATE/plugin-update" 2>/dev/null)" != off ] || return 0
-  [ -n "$(market)" ] || return 0
-  now=$(date +%s)
-  last=$(cat "$UPDATE_STATE/plugin-update.checked" 2>/dev/null)
-  case $last in '' | *[!0-9]*) last=0 ;; esac
-  [ $((now - last)) -ge "$UPDATE_EVERY" ] || return 0
-  # the time is kept before the attempt, so a machine offline waits the hour too
-  mkdir -p "$UPDATE_STATE" && printf '%s\n' "$now" >"$UPDATE_STATE/plugin-update.checked"
-  sum=$(cksum <"$src")
-  if ! out=$(update_plugin 15); then
-    printf 'team-claude: plugin update %s\n' "$out" >&2
-    return 0
-  fi
-  case $out in *' → '*) printf 'team-claude: plugin %s\n' "$out" ;; esac
-  # bash reads a script as it runs it: a launcher the update rewrote starts again from its first line
-  if [ "$(cksum <"$src")" != "$sum" ]; then TEAM_CLAUDE_UPDATED=1 exec bash "$src" "$@"; fi
-}
-auto_update "$@"
 
 account=default
 args=()
 while [ $# -gt 0 ]; do
   case $1 in
-    --no-update) shift ;;
     --account) account=${2-}; shift 2 || shift ;;
     --account=*) account=${1#*=}; shift ;;
     *) args+=("$1"); shift ;;
   esac
 done
-account=$(names resolve "$account") || { [ $? -eq 2 ] && exit 2; die "no account $account (team-claude list)"; }
+account=$(names resolve "$account") || { [ $? -eq 2 ] && exit 2; die "no account $account (ai-dev-team list)"; }
 
 # what a restart keeps of the first command line: options and their values, never a prompt or another session
 keep=()
@@ -248,12 +222,12 @@ watch_switch() {
 run=(${args[@]+"${args[@]}"})
 while :; do
   rm -f -- "$switch"
-  envs=(TEAM_CLAUDE=1 "TEAM_CLAUDE_ACCOUNT=$account" "TEAM_CLAUDE_ROOT=$STATE" "TEAM_CLAUDE_SWITCH=$switch" "TEAM_CLAUDE_GLOBAL=$GLOBAL")
+  envs=(AI_DEV_TEAM_LAUNCHER=1 "AI_DEV_TEAM_ACCOUNT=$account" "AI_DEV_TEAM_ROOT=$STATE" "AI_DEV_TEAM_SWITCH=$switch" "AI_DEV_TEAM_GLOBAL=$GLOBAL")
   if [ "$account" = default ]; then
     if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then envs+=("CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR"); fi
   else
     dir=$(prepare "$account") || die "cannot prepare $STATE/$account" 1
-    signed_in "$account" || die "$(names name "$account") is not signed in: team-claude login \"$(names name "$account")\""
+    signed_in "$account" || die "$(names name "$account") is not signed in: ai-dev-team login \"$(names name "$account")\""
     envs+=("CLAUDE_CONFIG_DIR=$dir")
   fi
   names approve-moves "$account" >/dev/null 2>&1
@@ -270,7 +244,7 @@ while :; do
   if ! { [ "$target" = default ] || valid_name "$target"; } || ! [[ $session =~ $SESSION_RE ]]; then
     die "ignored a broken switch request (account '${target}', session '${session}')" "$rc"
   fi
-  printf 'team-claude: %s → %s, resuming the conversation\n' "$(names name "$account")" "$(names name "$target")" >&2
+  printf 'ai-dev-team: %s → %s, resuming the conversation\n' "$(names name "$account")" "$(names name "$target")" >&2
   account=$target
   run=(${keep[@]+"${keep[@]}"} --resume "$session")
   if [ -n "$prompt" ]; then run+=("$prompt"); fi

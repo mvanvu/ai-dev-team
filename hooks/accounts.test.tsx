@@ -96,13 +96,13 @@ test('an account without a name shows its Claude e-mail; rename names it', async
     '/s/work/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'work@example.com' } }),
     '/s/work/.team-signed-in': '',
   }
-  const env: Record<string, string> = { HOME: '/h', TEAM_CLAUDE_ROOT: '/s', TEAM_CLAUDE_SWITCH: '/s/.switch/1.json' }
+  const env: Record<string, string> = { HOME: '/h', AI_DEV_TEAM_ROOT: '/s', AI_DEV_TEAM_SWITCH: '/s/.switch/1.json' }
   on('env.get', (_, e) => ({ value: env[e.name] }))
   on('fs.read', (_, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }) as any)
   on('fs.write', (_, e) => ((files[e.path] = e.text), { value: undefined }))
   on('fs.exists', (_, e) => ({ value: e.path in files }))
   on('fs.list', () => ({ value: [{ name: 'work', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }] }))
-  on('session.usage', () => ({ value: { rateLimits: [] } }))
+  on('session.usage', () => ({ value: { rateLimits: [] } as any }))
   on('session.model', () => ({ value: '' }))
   on('session.authorize', () => ({ value: null }))
   on('clock.every', () => ({ value: undefined }))
@@ -113,22 +113,22 @@ test('an account without a name shows its Claude e-mail; rename names it', async
   expect(((await ui.find({ type: 'Text', text: /👤/ })) as any)?.text).toBe('👤 me@example.com ⭐')
   await ui.unmount()
 
-  const listed = await $.command.run({ command: 'ai-dev-team:account', args: 'list' })
+  const listed = await $.command.run({ command: 'ai-dev-team:account', args: 'list' } as any)
   expect(listed.text).toContain('● me@example.com ⭐, the shared login')
   expect(listed.text).toContain('○ work@example.com')
-  await $.command.run({ command: 'ai-dev-team:account', args: 'rename Personal' })
-  await $.command.run({ command: 'ai-dev-team:account', args: 'rename work@example.com = Work' })
+  await $.command.run({ command: 'ai-dev-team:account', args: 'rename Personal' } as any)
+  await $.command.run({ command: 'ai-dev-team:account', args: 'rename work@example.com = Work' } as any)
   expect(JSON.parse(files['/s/.names.json']!)).toEqual({ default: 'Personal', work: 'Work' })
   const again = await $.ui.mount(LINE as any)
   expect(((await again.find({ type: 'Text', text: /👤/ })) as any)?.text).toBe('👤 Personal ⭐')
   await again.unmount()
 })
 
-test('the line is named by the credential, warns when the folder records another login, and writes no note then', async ($, on) => {
+test('the line is named by the credential, never by a stale record, and the note keeps its identity', async ($, on) => {
   const files: Record<string, string> = {
     '/h/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }),
   }
-  const env: Record<string, string> = { HOME: '/h', TEAM_CLAUDE_ROOT: '/s', TEAM_CLAUDE_SWITCH: '/s/.switch/1.json' }
+  const env: Record<string, string> = { HOME: '/h', AI_DEV_TEAM_ROOT: '/s', AI_DEV_TEAM_SWITCH: '/s/.switch/1.json' }
   on('env.get', (_, e) => ({ value: env[e.name] }))
   on('fs.read', (_, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }) as any)
   on('fs.write', (_, e) => ((files[e.path] = e.text), { value: undefined }))
@@ -140,7 +140,7 @@ test('the line is named by the credential, warns when the folder records another
   on('http.fetch', (_, e) => ({
     value: {
       status: 200, ok: true, headers: {},
-      text: /profile/.test((e as any).url) ? JSON.stringify({ account: { email: 'other@example.com' } }) : '{}',
+      text: /profile/.test((e as any).url) ? JSON.stringify({ account: { email: 'other@example.com', uuid: 'u-other' } }) : '{}',
     },
   }))
   on('clock.every', () => ({ value: undefined }))
@@ -151,10 +151,13 @@ test('the line is named by the credential, warns when the folder records another
   for (let i = 0; i < 300; i++) await Promise.resolve() // the usage and profile fetches the start leaves running
   const ui = await $.ui.mount(LINE as any)
   expect(((await ui.find({ type: 'Text', text: /👤/ })) as any)?.text).toBe('👤 other@example.com ⭐')
-  expect(((await ui.find({ type: 'Text', text: /⚠/ })) as any)?.text).toBe(' ⚠ login is not me@example.com')
+  expect(await ui.find({ type: 'Text', text: /⚠|me@example/ })).toBeFalsy()
   await ui.unmount()
+  expect(JSON.parse(files['/s/.quota/default.json']!)).toMatchObject({ email: 'other@example.com', uuid: 'u-other', windows: [] })
   await $.session.measure({ context: {} as any, rateLimits: [{ kind: 'five_hour', percentUsed: 40 }], changed: ['rateLimits'] } as any)
-  expect('/s/.quota/default.json' in files).toBe(false)
+  expect(JSON.parse(files['/s/.quota/default.json']!)).toMatchObject({ email: 'other@example.com', uuid: 'u-other', windows: [{ kind: 'five_hour', pct: 40 }] })
+  const list = await $.command.run({ command: 'ai-dev-team:account', args: 'list' } as any)
+  expect(list.text).not.toContain('me@example.com')
 })
 
 test('the account command reads the login again: a /login in the session shows at once, with no old figures', async ($, on) => {
@@ -162,7 +165,7 @@ test('the account command reads the login again: a /login in the session shows a
     '/h/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }),
   }
   let login = 'other@example.com'
-  const env: Record<string, string> = { HOME: '/h', TEAM_CLAUDE_ROOT: '/s', TEAM_CLAUDE_SWITCH: '/s/.switch/1.json' }
+  const env: Record<string, string> = { HOME: '/h', AI_DEV_TEAM_ROOT: '/s', AI_DEV_TEAM_SWITCH: '/s/.switch/1.json' }
   on('env.get', (_, e) => ({ value: env[e.name] }))
   on('fs.read', (_, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }) as any)
   on('fs.write', (_, e) => ((files[e.path] = e.text), { value: undefined }))
@@ -185,11 +188,11 @@ test('the account command reads the login again: a /login in the session shows a
   for (let i = 0; i < 300; i++) await Promise.resolve()
   await $.session.measure({ context: {} as any, rateLimits: [{ kind: 'five_hour', percentUsed: 70 }], changed: ['rateLimits'] } as any)
 
-  const wrong = await $.command.run({ command: 'ai-dev-team:account', args: 'me@example.com' })
-  expect(wrong.text).toBe("This session's login is other@example.com, not me@example.com: type /login and sign in as me@example.com.")
+  const wrong = await $.command.run({ command: 'ai-dev-team:account', args: 'me@example.com' } as any)
+  expect(wrong.text).toBe('No account me@example.com. Sign it in first, in a terminal: ai-dev-team login "me@example.com"')
 
   login = 'me@example.com' // the user signed in again inside the session
-  const right = await $.command.run({ command: 'ai-dev-team:account', args: 'me@example.com' })
+  const right = await $.command.run({ command: 'ai-dev-team:account', args: 'me@example.com' } as any)
   expect(right.text).toBe('This session already runs on me@example.com.')
   const ui = await $.ui.mount(LINE as any)
   expect(((await ui.find({ type: 'Text', text: /👤/ })) as any)?.text).toBe('👤 me@example.com ⭐')
@@ -204,7 +207,7 @@ test("the session's account goes by its live login, so another folder with the s
     '/s/me/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }),
     '/s/me/.team-signed-in': '',
   }
-  const env: Record<string, string> = { HOME: '/h', TEAM_CLAUDE_ROOT: '/s', TEAM_CLAUDE_SWITCH: '/s/.switch/1.json' }
+  const env: Record<string, string> = { HOME: '/h', AI_DEV_TEAM_ROOT: '/s', AI_DEV_TEAM_SWITCH: '/s/.switch/1.json' }
   on('env.get', (_, e) => ({ value: env[e.name] }))
   on('fs.read', (_, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }) as any)
   on('fs.write', (_, e) => ((files[e.path] = e.text), { value: undefined }))
@@ -228,9 +231,9 @@ test("the session's account goes by its live login, so another folder with the s
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
   for (let i = 0; i < 300; i++) await Promise.resolve()
 
-  const listed = await $.command.run({ command: 'ai-dev-team:account', args: 'list' })
+  const listed = await $.command.run({ command: 'ai-dev-team:account', args: 'list' } as any)
   expect(listed.text).toContain('● other@example.com ⭐, the shared login')
-  const moved = await $.command.run({ command: 'ai-dev-team:account', args: 'me@example.com' })
+  const moved = await $.command.run({ command: 'ai-dev-team:account', args: 'me@example.com' } as any)
   expect(moved.text).toBe('Switching to me@example.com: running agents and tasks are stopped, then Claude Code restarts on it and resumes this conversation.')
   const request = JSON.parse(files['/s/.switch/1.json']!)
   expect(request.account).toBe('me')
@@ -243,7 +246,7 @@ test('the shared login carries a star, and an e-mail two accounts share switches
     '/s/me/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }),
     '/s/me/.team-signed-in': '',
   }
-  const env: Record<string, string> = { HOME: '/h', TEAM_CLAUDE_ROOT: '/s', TEAM_CLAUDE_SWITCH: '/s/.switch/1.json' }
+  const env: Record<string, string> = { HOME: '/h', AI_DEV_TEAM_ROOT: '/s', AI_DEV_TEAM_SWITCH: '/s/.switch/1.json' }
   on('env.get', (_, e) => ({ value: env[e.name] }))
   on('fs.read', (_, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }) as any)
   on('fs.write', (_, e) => ((files[e.path] = e.text), { value: undefined }))
@@ -267,13 +270,13 @@ test('the shared login carries a star, and an e-mail two accounts share switches
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
   for (let i = 0; i < 300; i++) await Promise.resolve()
 
-  const listed = await $.command.run({ command: 'ai-dev-team:account', args: 'list' })
+  const listed = await $.command.run({ command: 'ai-dev-team:account', args: 'list' } as any)
   expect(listed.text).toContain('● me@example.com ⭐, the shared login')
   expect(listed.text).toContain('👤 me@example.com ⭐ ')
-  const fits = await $.command.run({ command: 'ai-dev-team:account', args: 'me@example.com' })
+  const fits = await $.command.run({ command: 'ai-dev-team:account', args: 'me@example.com' } as any)
   expect(fits.text).toBe('"me@example.com" fits more than one account: default, me. Type the id.')
   expect(files['/s/.switch/1.json']).toBeUndefined()
-  const moved = await $.command.run({ command: 'ai-dev-team:account', args: 'me' })
+  const moved = await $.command.run({ command: 'ai-dev-team:account', args: 'me' } as any)
   expect(moved.text).toContain('Switching to me@example.com')
   expect(JSON.parse(files['/s/.switch/1.json']!).account).toBe('me')
 })

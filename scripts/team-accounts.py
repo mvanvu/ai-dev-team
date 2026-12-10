@@ -1,9 +1,16 @@
-"""Account names for the team-claude launchers (scripts/team-claude, scripts/team-claude.ps1).
+"""Account names for the ai-dev-team launchers (scripts/ai-dev-team, scripts/ai-dev-team.ps1).
 
 An account is a folder under the accounts state folder; its id is the folder name, `default` is the shared login.
-What the user sees and types is its name: the label set with `rename`, else the e-mail of the Claude account signed
-in there (`oauthAccount.emailAddress` of its `.claude.json`, which holds no token), else the id. Every command takes an
-id, a name or an e-mail. Labels live in `<state>/.names.json`.
+What the user sees and types is its name: the label set with `rename`, else the e-mail of the Claude account its
+credential belongs to, else the id. Every command takes an id, a name or an e-mail. Labels live in
+`<state>/.names.json`.
+
+An account's identity is its credential's, never the `oauthAccount` its `.claude.json` records: that record is only
+written at a sign-in, so a credential replaced later (another `/login`, a session that saved an older copy of the
+config) leaves it naming another account. The credential file carries the account and organization ids (only those
+are read here); the e-mail comes from the account's quota note, which the hooks module writes from the profile API
+with the session's own credential. `oauthAccount` is used only while its account id is the credential's, or when the
+credential cannot be read (a keychain).
 
 usage: team-accounts.py <state> <shared global config> <command> [args]
   resolve <query>             print the id, exit 1 when none matches, 2 when the name or e-mail fits several
@@ -58,14 +65,43 @@ class Accounts:
     def config(self, account):
         return self.shared_global if account == 'default' else os.path.join(self.state, account, '.claude.json')
 
+    def credential_dir(self, account):
+        if account != 'default':
+            return os.path.join(self.state, account)
+        return os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.claude')
+
+    # (account id, organization id) of the login the account's credential holds; ('', '') when it cannot be read
+    def credential(self, account):
+        oauth = load_json(os.path.join(self.credential_dir(account), '.credentials.json'), {}).get('claudeAiOauth')
+        oauth = oauth if isinstance(oauth, dict) else {}
+        user, org = oauth.get('accountUuid'), oauth.get('organizationUuid')
+        return (user, org) if isinstance(user, str) and isinstance(org, str) and user and org else ('', '')
+
+    def recorded(self, account):
+        found = load_json(self.config(account), {}).get('oauthAccount')
+        return found if isinstance(found, dict) else {}
+
+    def note(self, account):
+        return load_json(os.path.join(self.state, '.quota', f'{account}.json'), {})
+
     def email(self, account):
-        value = (load_json(self.config(account), {}).get('oauthAccount') or {}).get('emailAddress')
-        return value if isinstance(value, str) else ''
+        user = self.credential(account)[0]
+        note, recorded = self.note(account), self.recorded(account)
+        # a note is the profile API's answer for the credential; a note from before notes carried an id is kept
+        email = note.get('email')
+        if isinstance(email, str) and email and (not user or note.get('uuid') in (None, user)):
+            return email
+        email = recorded.get('emailAddress')
+        if isinstance(email, str) and email and (not user or recorded.get('accountUuid') == user):
+            return email
+        return ''
 
     # Claude Code's own name for a login, as its `approvedAccountMoves` keys spell it
     def login_key(self, account):
-        found = load_json(self.config(account), {}).get('oauthAccount') or {}
-        user, org = found.get('accountUuid'), found.get('organizationUuid')
+        user, org = self.credential(account)
+        if not user:
+            recorded = self.recorded(account)
+            user, org = recorded.get('accountUuid'), recorded.get('organizationUuid')
         return f'login:{user}:{org}' if isinstance(user, str) and isinstance(org, str) and user and org else ''
 
     # a switch resumes a session another of the user's logins started, and Claude Code asks before it goes on under
@@ -187,7 +223,7 @@ def main(argv):
             return 0
         clash = accounts.ambiguous(query)
         if clash:
-            print(f'team-claude: {clash}', file=sys.stderr)
+            print(f'ai-dev-team: {clash}', file=sys.stderr)
             return 2
         return 1
     if command == 'list':

@@ -1,10 +1,12 @@
 import type { Register } from 'claude-code'
 
 // The account line under the prompt and the /ai-dev-team:account command.
-// scripts/team-claude (the launcher) owns the account folders and restarts Claude Code on another account; this
+// scripts/ai-dev-team (the launcher) owns the account folders and restarts Claude Code on another account; this
 // module reads what the launcher put in the environment, writes only switch requests and quota notes into the
-// accounts folder, and never reads a login. Who the session really runs as comes from its own credential (the
-// profile API through the session's credential handle), so the name and the quota on the line never disagree.
+// accounts folder, and never reads a login. Who an account is comes from its credential, never from the
+// `oauthAccount` its .claude.json records (written only at a sign-in, so it goes stale when the credential is
+// replaced): the session asks the profile API through its own credential handle and keeps the answer (e-mail and
+// account id) in its account's quota note, which names the account for every other session and for the launcher.
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$/
 const BAR = 8
@@ -37,7 +39,7 @@ let windows: Window[] = [] // the session's own rate-limit figures (5h, 7d)
 let apiWindows: Window[] = [] // the usage API's (5h, 7d, Fable)
 let usageNext = 0
 let liveEmail = '' // the e-mail of the credential the session uses, from the profile API
-let fileEmail = '' // the e-mail the account folder's .claude.json records; differs when its login changed
+let liveUuid = '' // its account id
 const live = { model: '', effort: '' }
 
 // when a window resets, on the local clock: "3:40 PM", "tomorrow 9:00 AM", "Mon 9:00 AM", "Dec 17 9:00 AM"
@@ -123,38 +125,35 @@ async function fetchProfile($: any, handle: string): Promise<void> {
     .fetch(PROFILE_URL, { auth: handle, headers: { 'anthropic-beta': 'oauth-2025-04-20' }, timeoutMs: 10_000 })
     .catch(() => null)
   if (!res || !res.ok) return
-  let email: unknown
+  let found: any
   try {
-    email = JSON.parse(res.text)?.account?.email
+    found = JSON.parse(res.text)?.account
   } catch {
     return
   }
+  const email = found?.email
   if (typeof email !== 'string' || !email) return
   // a new login (/login in the session): the session's own figures belong to the previous credential
-  if (liveEmail && email !== liveEmail) windows = []
+  const changed = email !== liveEmail
+  if (liveEmail && changed) windows = []
   liveEmail = email
+  liveUuid = typeof found?.uuid === 'string' ? found.uuid : ''
+  if (changed) await saveQuota($)
   await refreshName($)
 }
 
-// the label set with rename wins; else the credential's e-mail, else the folder's, else the id
+// the label set with rename wins; else the credential's e-mail, else the id
 async function refreshName($: any): Promise<void> {
-  fileEmail = await emailOf($, account).catch(() => '')
+  const email = liveEmail || (await emailOf($, account).catch(() => ''))
   const labels = await readJson<Record<string, string>>($, `${root}/.names.json`, {})
-  accountName = labels[account] || liveEmail || fileEmail || account
+  accountName = labels[account] || email || account
   $.ui.invalidate('ui.render')
-}
-
-// the folder records one account and the credential is another's: the quota shown is the credential's
-function mismatch(): string {
-  return liveEmail && fileEmail && liveEmail.toLowerCase() !== fileEmail.toLowerCase() ? fileEmail : ''
 }
 
 // the plain-text form, for /ai-dev-team:account list
 function line(): string {
   const model = live.model ? ` │ 🤖 ${shortModel(live.model)}${live.effort ? ` · ${live.effort}` : ''}` : ''
-  const other = mismatch()
-  const warn = other ? ` ⚠ login is not ${other}` : ''
-  const head = `👤 ${accountName || account}${star(account)}${warn}${switchFile ? '' : ' (not via team-claude)'}${model}`
+  const head = `👤 ${accountName || account}${star(account)}${switchFile ? '' : ' (not via ai-dev-team)'}${model}`
   const shown = shownWindows()
   if (shown.length === 0) return `${head} │ quota after the first answer`
   return [head, ...shown.map(w => {
@@ -174,10 +173,12 @@ async function readJson<T>($: any, path: string, fallback: T): Promise<T> {
 type Account = { id: string; name: string; email: string; signedIn: boolean }
 const RESERVED = new Set(['list', 'auto', 'cancel', 'setup', 'rename', 'login', 'remove', 'help'])
 
-// the e-mail of the Claude account signed in there: `oauthAccount` of its .claude.json, which holds no token
+// the e-mail of the account's credential: its quota note, which a session on it wrote from the profile API; before any
+// session wrote one, the `oauthAccount` its .claude.json recorded at the sign-in
 async function emailOf($: any, id: string): Promise<string> {
-  const path = id === 'default' ? sharedGlobal : `${root}/${id}/.claude.json`
-  const data = await readJson<any>($, path, {})
+  const note = await readJson<{ email?: unknown }>($, `${root}/.quota/${id}.json`, {})
+  if (typeof note.email === 'string' && note.email) return note.email
+  const data = await readJson<any>($, id === 'default' ? sharedGlobal : `${root}/${id}/.claude.json`, {})
   const email = data?.oauthAccount?.emailAddress
   return typeof email === 'string' ? email : ''
 }
@@ -244,12 +245,16 @@ async function rename($: any, id: string, wanted: string): Promise<string> {
   return `Renamed to ${name}.`
 }
 
+// the note names the account by its credential (e-mail and account id) and carries its quota; written once the
+// profile API answered, so it never names the account by a stale record
 async function saveQuota($: any): Promise<void> {
-  if (!root || windows.length === 0) return
-  // a note whose credential is not the folder's own account would be read as that account's quota: not written
-  if (mismatch()) return
-  const note = { at: Date.now(), email: liveEmail || fileEmail, windows }
-  await $.fs.write(`${root}/.quota/${account}.json`, JSON.stringify(note)).catch(() => undefined)
+  if (!root || !liveEmail) return
+  const path = `${root}/.quota/${account}.json`
+  const old = await readJson<{ email?: string; windows?: Window[] }>($, path, {})
+  // a note of the same login keeps its figures until this session has its own
+  const kept = old.email === liveEmail && Array.isArray(old.windows) ? old.windows : []
+  const note = { at: Date.now(), email: liveEmail, uuid: liveUuid, windows: windows.length ? windows : kept }
+  await $.fs.write(path, JSON.stringify(note)).catch(() => undefined)
 }
 
 async function measure($: any, rateLimits: readonly { kind: string; percentUsed: number; resetsAt?: string }[]): Promise<void> {
@@ -262,14 +267,14 @@ async function measure($: any, rateLimits: readonly { kind: string; percentUsed:
 // the launcher sees the request when this process exits, and resumes the same session on `target`
 async function requestSwitch($: any, target: string, prompt = '', shown = target): Promise<string> {
   if (!switchFile) {
-    return `Switching needs the launcher: start Claude Code with team-claude (install line: /ai-dev-team:account setup).`
+    return `Switching needs the launcher: start Claude Code with ai-dev-team (install line: /ai-dev-team:account setup).`
   }
   const session = await $.session.id()
   await $.fs.write(switchFile, JSON.stringify({ account: target, session, prompt }))
   $.ui.toast(`⇄ switching to ${shown}…`)
   // the launcher stops the process itself; /exit is left for an older launcher, whose exit may still ask about tasks
   $.clock.after(8_000, () => {
-    void $.command.run({ command: 'exit' }).catch(() => $.ui.toast(`Type /exit: team-claude then resumes on ${shown}.`))
+    void $.command.run({ command: 'exit' }).catch(() => $.ui.toast(`Type /exit: ai-dev-team then resumes on ${shown}.`))
   })
   return `Switching to ${shown}: running agents and tasks are stopped, then Claude Code restarts on it and resumes this conversation.`
 }
@@ -320,12 +325,12 @@ async function autoSwitch($: any): Promise<void> {
 
 // run by the plugin's one session.start hook (register.tsx)
 export async function accountsStart($: any): Promise<void> {
-  account = (await $.env.get('TEAM_CLAUDE_ACCOUNT')) || 'default'
-  switchFile = (await $.env.get('TEAM_CLAUDE_SWITCH')) || ''
+  account = (await $.env.get('AI_DEV_TEAM_ACCOUNT')) || 'default'
+  switchFile = (await $.env.get('AI_DEV_TEAM_SWITCH')) || ''
   const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
-  root = (await $.env.get('TEAM_CLAUDE_ROOT')) || `${home}/.local/state/ai-dev-team/accounts`
+  root = (await $.env.get('AI_DEV_TEAM_ROOT')) || `${home}/.local/state/ai-dev-team/accounts`
   const configDir = await $.env.get('CLAUDE_CONFIG_DIR')
-  sharedGlobal = (await $.env.get('TEAM_CLAUDE_GLOBAL')) || (configDir && account === 'default' ? `${configDir}/.claude.json` : `${home}/.claude.json`)
+  sharedGlobal = (await $.env.get('AI_DEV_TEAM_GLOBAL')) || (configDir && account === 'default' ? `${configDir}/.claude.json` : `${home}/.claude.json`)
   await refreshName($)
   const usage = await $.session.usage().catch(() => undefined)
   await measure($, usage?.rateLimits ?? [])
@@ -351,8 +356,7 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
         {beneath}
         <Box flexDirection="row">
           <Text color="cyan" weight="bold">{`👤 ${accountName || account}${star(account)}`}</Text>
-          {mismatch() ? <Text color="yellow">{` ⚠ login is not ${mismatch()}`}</Text> : null}
-          {switchFile ? null : <Text dimColor> (not via team-claude)</Text>}
+          {switchFile ? null : <Text dimColor> (not via ai-dev-team)</Text>}
           {live.model ? <Text color="gray"> │ </Text> : null}
           {live.model ? <Text color="magenta" weight="bold">{`🤖 ${shortModel(live.model)}`}</Text> : null}
           {live.model && live.effort ? <Text color="magenta">{` · ${live.effort}`}</Text> : null}
@@ -409,17 +413,17 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
       await fetchUsage($, true).catch(() => undefined)
       const rows = (await accounts($)).map(a =>
         `${a.id === account ? '●' : '○'} ${a.name}${star(a.id)}${a.email && a.email !== a.name ? ` (${a.email})` : ''}` +
-        `${a.id === 'default' ? ', the shared login' : ''}${a.signedIn ? '' : `, not signed in: team-claude login "${a.name}"`}`)
+        `${a.id === 'default' ? ', the shared login' : ''}${a.signedIn ? '' : `, not signed in: ai-dev-team login "${a.name}"`}`)
       const auto = await readJson<Auto>($, `${root}/.auto.json`, { enabled: true, tried: {}, switches: [] })
       return { text: [...rows, `auto switch on a usage limit: ${auto.enabled ? 'on' : 'off'}`, line()].join('\n') }
     }
     if (verb === 'setup') {
       return {
         text: [
-          'Install team-claude (and update the plugin) with one command, then open a new terminal:',
+          'Install ai-dev-team (and update the plugin) with one command, then open a new terminal:',
           `Linux / macOS:  curl -fsSL ${INSTALL}/install.sh | bash`,
           `Windows:        irm ${INSTALL}/install.ps1 | iex`,
-          'Then start Claude Code with team-claude, and sign another account in once: team-claude login [<name>]',
+          'Then start Claude Code with ai-dev-team, and sign another account in once: ai-dev-team login [<name>]',
         ].join('\n'),
       }
     }
@@ -437,7 +441,7 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
     }
     if (verb === 'rename') {
       // rename <new name> names this session's account; rename <account> = <new name> names another
-      const [left, right] = rest.includes('=') ? rest.split('=', 2).map(v => v.trim()) : ['', rest]
+      const [left = '', right = ''] = rest.includes('=') ? rest.split('=', 2).map(v => v.trim()) : ['', rest]
       if (!right) return { text: 'Usage: /ai-dev-team:account rename <new name>, or rename <account> = <new name>' }
       const list = await accounts($)
       const target = left ? findAccount(list, left) : { id: account }
@@ -450,12 +454,9 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
     const ambiguous = clash(list, query)
     if (ambiguous) return { text: ambiguous }
     const known = findAccount(list, query)
-    if (!known && mismatch() && mismatch().toLowerCase() === query.toLowerCase()) {
-      return { text: `This session's login is ${liveEmail}, not ${fileEmail}: type /login and sign in as ${fileEmail}.` }
-    }
-    if (!known) return { text: `No account ${query}. Sign it in first, in a terminal: team-claude login "${query}"` }
+    if (!known) return { text: `No account ${query}. Sign it in first, in a terminal: ai-dev-team login "${query}"` }
     if (known.id === account) return { text: `This session already runs on ${known.name}.` }
-    if (!known.signedIn) return { text: `${known.name} is not signed in: team-claude login "${known.name}"` }
+    if (!known.signedIn) return { text: `${known.name} is not signed in: ai-dev-team login "${known.name}"` }
     return { text: await requestSwitch($, known.id, MANUAL, known.name) }
   }).catch(($, e, next) => next(e)) // a failed answer falls back to the skill's own text
 }

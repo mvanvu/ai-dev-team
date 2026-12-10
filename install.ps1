@@ -1,4 +1,4 @@
-# Installs or updates the ai-dev-team plugin for the current Windows user, and the team-claude launcher.
+# Installs or updates the ai-dev-team plugin for the current Windows user, and the ai-dev-team launcher.
 #
 #   irm https://raw.githubusercontent.com/mvanvu/ai-dev-team/master/install.ps1 | iex
 #   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/mvanvu/ai-dev-team/master/install.ps1))) -Uninstall [-Purge]
@@ -6,7 +6,7 @@
 # User level only, safe to run again: a second run updates the marketplace and the plugin and changes nothing else.
 # 1. Claude Code: installed with its official installer when `claude` is missing.
 # 2. The `mvanvu` marketplace and the `ai-dev-team` plugin (user scope): added and installed, or updated.
-# 3. %USERPROFILE%\.local\bin\team-claude.cmd: runs the launcher in the marketplace copy, so plugin updates update it.
+# 3. %USERPROFILE%\.local\bin\ai-dev-team.cmd: runs the launcher in the marketplace copy, so plugin updates update it.
 # 4. %USERPROFILE%\.local\bin on the user PATH when it is not.
 # -Uninstall removes 3, 4 and the plugin; the accounts' logins stay unless -Purge.
 param([switch]$Uninstall, [switch]$Purge)
@@ -17,12 +17,12 @@ $Source = 'mvanvu/ai-dev-team'
 $Plugin = 'ai-dev-team@mvanvu'
 $Home0 = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }
 $BinDir = Join-Path $Home0 '.local\bin'
-$Shim = Join-Path $BinDir 'team-claude.cmd'
+$Shim = Join-Path $BinDir 'ai-dev-team.cmd'
 $Config = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $Home0 '.claude' }
-$Launcher = Join-Path $Config "plugins\marketplaces\$Market\scripts\team-claude.ps1"
+$Launcher = Join-Path $Config "plugins\marketplaces\$Market\scripts\ai-dev-team.ps1"
 $Accounts = Join-Path $Home0 '.local\state\ai-dev-team\accounts'
 $Claude = if ($env:TEAM_INSTALL_CLAUDE) { $env:TEAM_INSTALL_CLAUDE } else { 'claude' }
-$ShimMark = 'rem ai-dev-team team-claude'
+$ShimMark = 'rem ai-dev-team launcher'
 
 function Say([string]$Text) { Write-Host "ai-dev-team: $Text" }
 function Fail([string]$Text) { Write-Host "ai-dev-team: $Text" -ForegroundColor Red; throw "ai-dev-team install stopped: $Text" }
@@ -92,7 +92,12 @@ if ((Test-Path -LiteralPath $Shim) -and -not ((Get-Content -Raw -LiteralPath $Sh
 $shell = if (Has-Command 'pwsh') { 'pwsh' } else { 'powershell' }
 $body = "@echo off`r`n$ShimMark`r`n$shell -NoProfile -ExecutionPolicy Bypass -File `"$Launcher`" %*`r`nexit /b %ERRORLEVEL%`r`n"
 [IO.File]::WriteAllText($Shim, $body)
-Say "team-claude -> $Launcher"
+# a `team-claude.cmd` shim this installer made runs no launcher: removed
+$OldShim = Join-Path $BinDir 'team-claude.cmd'
+if ((Test-Path -LiteralPath $OldShim) -and ((Get-Content -Raw -LiteralPath $OldShim) -match 'rem ai-dev-team team-claude')) {
+  Remove-Item -Force -LiteralPath $OldShim
+}
+Say "ai-dev-team -> $Launcher"
 
 # 4. PATH
 $userPath = Get-UserPath
@@ -104,8 +109,8 @@ if (-not ($userPath.Split(';') -contains $BinDir)) {
 
 Write-Host @"
 
-Done. Start Claude Code with:   team-claude            (or: team-claude --account <name>)
-Add another Claude account:     team-claude login [<name>]   (named by its Claude e-mail when no name is given)
+Done. Start Claude Code with:   ai-dev-team            (or: ai-dev-team --account <name>)
+Add another Claude account:     ai-dev-team login [<name>]   (named by its Claude e-mail when no name is given)
 In a session:                   /ai-dev-team:account list | <name> | auto on|off
 Running sessions: type /reload-plugins when no agent runs.
 "@
