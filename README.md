@@ -31,6 +31,7 @@ Open a project and start Claude Code with `ai-dev-team` (or plain `claude`).
 | `/ai-dev-team:on <request>` | turn the team on in this session and start the work, e.g. `/ai-dev-team:on add a login screen` |
 | `/ai-dev-team:off` | turn the team off; the session works as a plain Claude session |
 | `/ai-dev-team:hangs-up` | leave the machine running: the leader asks everything once, then works without questions or permission prompts; a `💡 Hangs up` label shows in the footer |
+| | while a team run or hang-up mode is on, a watchdog keeps the session going: a turn cut by an API error is retried (1, 2, 5, 10, 15 min, then every 15 min), a hung step is stopped after 20 min, and when started with the `ai-dev-team` launcher a crashed Claude Code is restarted on the same conversation |
 | `/ai-dev-team:iam-back` | end hang-up mode and get a summary of what was decided and held (pushes and deploys wait for you) |
 | `/ai-dev-team:update` | download the newest plugin version, then type `/reload-plugins` when no agent runs |
 | `/ai-dev-team:account <name>` | switch this session to another Claude account (see below) |
@@ -71,7 +72,7 @@ The plugin installs no other plugin. When [superpowers](https://github.com/obra/
 agents/                  developer, reviewer, qc
 skills/dev-team/         the leader (orchestrator) and its references
 skills/<skill>/          role procedures and scripts
-hooks/                   leader guard and the hooks module (hang-up label, accounts)
+hooks/                   leader guard and the hooks module (hang-up label, accounts, auto-continue watchdog)
 scripts/                 ai-dev-team launchers and check-plugin.py
 install.sh, install.ps1  installers
 ```

@@ -7,6 +7,9 @@ const LABELS: Record<string, string> = { active: '💡 Hangs up', handoff: '💡
 
 let state: string | undefined
 
+// the session's hang-up state as last read: 'active', 'handoff' or undefined (the watchdog reads it)
+export const hangUpState = (): string | undefined => state
+
 // run by the plugin's one session.start hook (register.tsx)
 export async function hangUpStart($: any): Promise<void> {
   const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))

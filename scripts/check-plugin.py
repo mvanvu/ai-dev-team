@@ -365,8 +365,11 @@ ENTRY_MODULE = ROOT / "hooks" / "register.tsx"
 entry_src = ENTRY_MODULE.read_text() if ENTRY_MODULE.exists() else ""
 if json.loads((ROOT / "hooks" / "hooks.json").read_text()).get("modules", []) != ["./register.tsx"]:
     problem(ENTRY_MODULE, "hooks.json must list the one hooks module ./register.tsx under modules")
-if not all(name in entry_src for name in ("registerHangUp(on)", "registerAccounts(on)", "hangUpStart($)", "accountsStart($)")):
-    problem(ENTRY_MODULE, "register.tsx must register the hang-up label and the accounts module and run both starts")
+if not all(name in entry_src for name in ("registerHangUp(on)", "registerAccounts(on)", "registerWatchdog(on)", "hangUpStart($)",
+                                          "accountsStart($)", "watchdogStart($)", "'turn.step'", "accountsStep($, e)",
+                                          "watchdogStep()", "classic.StopFailure", "watchdogStopFailure(", "accountsStopFailure(")):
+    problem(ENTRY_MODULE, "register.tsx must register the hang-up label, the accounts module and the watchdog, run their "
+                          "starts, and own the one turn.step and StopFailure hook that feeds both")
 if not (guard.HANGUP_PREFIX in label_src and os.path.join(".local", "state", "ai-dev-team") in label_src
         and "'SessionMode'" in label_src and "active:" in label_src and "handoff:" in label_src):
     problem(LABEL_MODULE, "hang-up: the footer label must read the guard's state file (folder, prefix, active / handoff) "
@@ -606,6 +609,25 @@ with tempfile.TemporaryDirectory() as tmp:
             or child_alive or time.monotonic() - started > 20:
         problem(LAUNCHER, f"ai-dev-team must stop a blocked claude and its children on a switch request: "
                           f"{blog.read_text()!r}, child alive {child_alive}, {stopped.stderr!r}")
+    # a process that dies while the watchdog keeps a resume note is restarted on the same conversation; an exit is not
+    crashing = Path(tmp) / "crashing-claude"
+    clog = Path(tmp) / "clog"
+    crashing.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1" = auth ]; then echo \'{"loggedIn": true}\'; exit 0; fi\n'
+        'echo "$AI_DEV_TEAM_ACCOUNT|$*" >> "$CLOG"\n'
+        'resume="${AI_DEV_TEAM_SWITCH%.json}.resume.json"\n'
+        'case $(wc -l < "$CLOG") in\n'
+        '  1) echo \'{"account":"default","session":"abcd1234-aaaa","prompt":"carry on"}\' > "$resume"; exit 137 ;;\n'
+        '  2) echo \'{"account":"default","session":"abcd1234-aaaa","prompt":"carry on"}\' > "$resume"; exit 0 ;;\n'
+        "esac\n"
+        "exit 3\n")
+    crashing.chmod(0o755)
+    crashed = subprocess.run(["bash", str(LAUNCHER)], capture_output=True, text=True, timeout=60,
+                             env=dict(env, AI_DEV_TEAM_BIN=str(crashing), CLOG=str(clog), AI_DEV_TEAM_RESTART_DELAY="0"))
+    if crashed.returncode != 0 or clog.read_text().splitlines() != ["default|", "default|--resume abcd1234-aaaa carry on"]:
+        problem(LAUNCHER, f"ai-dev-team must restart a claude that died during a watched run, and stop on its exit: "
+                          f"{crashed.returncode} {clog.read_text()!r} {crashed.stderr!r}")
     # install.sh: adds the marketplace and plugin once, then updates them; links ai-dev-team; one PATH block; uninstall
     calls = Path(tmp) / "calls"
     fake_cli = Path(tmp) / "fake-cli"
@@ -721,11 +743,11 @@ with tempfile.TemporaryDirectory() as tmp:
         problem(SKILLS / "project-profiling" / "references" / "plugin-update.sh", f"plugin-update.sh must update a folder marketplace: {pu.stdout!r}")
 
 for path, names in ((ROOT / "scripts" / "ai-dev-team.ps1", ("auth login", "Junction", "HardLink", "$Mark", "--resume", "team-accounts.py",
-                                                     "'rename'", "Invoke-Names settle", "AI_DEV_TEAM_GLOBAL", "Update-Plugin 0")),
+                                                     "'rename'", "Invoke-Names settle", "AI_DEV_TEAM_GLOBAL", "Update-Plugin 0", "$resumeFile", "AI_DEV_TEAM_RESTART_DELAY")),
                     (ROOT / "install.ps1", ("plugin install $Plugin --scope user", "ai-dev-team.ps1", "'User'", "-Uninstall"))):
     if not all(n in path.read_text() for n in names):
         problem(path, f"Windows script must keep {names}")
-for name in ("'StatusLine'", "loadColor", "fetchUsage", "resetClock", "'turn.step'", "await next(e)", "accountsStart", "registerAccounts", "'ai-dev-team:account'", "classic.StopFailure", "session.measure", "AI_DEV_TEAM_SWITCH"):
+for name in ("'StatusLine'", "loadColor", "fetchUsage", "resetClock", "accountsStep", "quotaResetAt", "await next(e)", "accountsStart", "registerAccounts", "'ai-dev-team:account'", "accountsStopFailure", "session.measure", "AI_DEV_TEAM_SWITCH"):
     if name not in (ROOT / "hooks" / "accounts.tsx").read_text():
         problem(ROOT / "hooks" / "accounts.tsx", f"accounts module must carry {name}")
 

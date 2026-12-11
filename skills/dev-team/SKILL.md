@@ -107,6 +107,8 @@ Hang-up mode is command-only: `/hangs-up` (`ai-dev-team:hangs-up`) starts it and
    - read the memory line of `run-heavy.sh --status` (`COST-36`) and leftover-process reports in agents' output (`COST-39`); while worktree tasks are open, run `$TEAM_BIN/rule-checks.sh disk <repo> <disk_floor_gb>` (`COST-22`).
    In native mode each checkpoint also calls `agent_status` and `next_ready`.
 
+   Behind the checkpoint stands the plugin's auto-continue watchdog (`hooks/watchdog.tsx`): in a team run it sends again a turn an API error ended (after 1, 2, 5, 10, 15 min, then every 15 min, with no cap) and stops a main turn with no step for 20 min; in hang-up mode it also moves on a session idle 10 min without `🏁`, a checkpoint 5 min past its time, and a prompt nobody answers for 5 min. A prompt that opens with `ai-dev-team watchdog:` comes from it: do what it says and continue the run.
+
 ## Device preview (QR to the user's phone)
 When the user asks to see the app on their phone ("open it on my phone", "QR code"), or a mobile UI task has just reached `done` while the user is present, read `references/device-preview.md` and follow it.
 

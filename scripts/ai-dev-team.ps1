@@ -310,9 +310,13 @@ for ($i = 0; $i -lt $rest.Count; $i++) {
 
 New-Item -ItemType Directory -Force -Path (Join-Path $State '.switch'), (Join-Path $State '.quota') | Out-Null
 $switchFile = Join-Path $State ".switch\$PID.json"
+# the plugin's watchdog keeps this resume note while a team or hang-up run is watched; a process that dies
+# (not an exit, Ctrl+C or a stop request) is restarted on the same conversation after $RestartDelay seconds
+$resumeFile = Join-Path $State ".switch\$PID.resume.json"
+$RestartDelay = if ($env:AI_DEV_TEAM_RESTART_DELAY) { [int]$env:AI_DEV_TEAM_RESTART_DELAY } else { 60 }
 $run = @($rest)
 while ($true) {
-  Remove-Item -Force -LiteralPath $switchFile -ErrorAction SilentlyContinue
+  Remove-Item -Force -LiteralPath $switchFile, $resumeFile -ErrorAction SilentlyContinue
   $env:AI_DEV_TEAM_LAUNCHER = '1'
   $env:AI_DEV_TEAM_ACCOUNT = $account
   $env:AI_DEV_TEAM_ROOT = $State
@@ -349,17 +353,28 @@ while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
   $code = $LASTEXITCODE
   if ($watcher -and -not $watcher.HasExited) { Stop-Process -Id $watcher.Id -Force -ErrorAction SilentlyContinue }
   Set-Config $OrigConfig
-  if (-not (Test-Path -LiteralPath $switchFile)) { exit $code }
+  $requestFile = $switchFile
+  if (-not (Test-Path -LiteralPath $switchFile)) {
+    if ($code -in 0, 130, 143, -1073741510) { Remove-Item -Force -LiteralPath $resumeFile -ErrorAction SilentlyContinue; exit $code }
+    if (-not (Test-Path -LiteralPath $resumeFile)) { exit $code }
+    $requestFile = $resumeFile
+  }
   $request = $null
-  try { $request = Get-Content -Raw -LiteralPath $switchFile | ConvertFrom-Json } catch { $request = $null }
-  Remove-Item -Force -LiteralPath $switchFile -ErrorAction SilentlyContinue
+  try { $request = Get-Content -Raw -LiteralPath $requestFile | ConvertFrom-Json } catch { $request = $null }
+  Remove-Item -Force -LiteralPath $switchFile, $resumeFile -ErrorAction SilentlyContinue
   $target = if ($request) { [string]$request.account } else { '' }
   $session = if ($request) { [string]$request.session } else { '' }
   $prompt = if ($request -and $request.prompt) { ([string]$request.prompt -replace '\s+', ' ').Trim() } else { '' }
   if (-not (($target -eq 'default' -or (Test-Name $target)) -and $session -match $SessionRe)) {
     Fail "ignored a broken switch request (account '$target', session '$session')" $code
   }
-  [Console]::Error.WriteLine("ai-dev-team: $([string](Invoke-Names name $account)) -> $([string](Invoke-Names name $target)), resuming the conversation")
+  if ($requestFile -eq $resumeFile) {
+    [Console]::Error.WriteLine("ai-dev-team: Claude Code exited with code $code during a watched run; resuming the conversation in ${RestartDelay}s")
+    Start-Sleep -Seconds $RestartDelay
+  }
+  else {
+    [Console]::Error.WriteLine("ai-dev-team: $([string](Invoke-Names name $account)) -> $([string](Invoke-Names name $target)), resuming the conversation")
+  }
   $account = $target
   $run = @($keep) + @('--resume', $session)
   if ($prompt) { $run += $prompt }

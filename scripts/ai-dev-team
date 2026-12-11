@@ -249,6 +249,10 @@ done
 
 mkdir -p "$STATE/.switch" "$STATE/.quota" && chmod 700 "$STATE" || die "cannot create $STATE" 1
 switch="$STATE/.switch/$$.json"
+# the plugin's watchdog keeps this resume note while a team or hang-up run is watched; a process that dies
+# (not an exit, Ctrl+C or a stop request) is restarted on the same conversation after RESTART_DELAY seconds
+resume="$STATE/.switch/$$.resume.json"
+RESTART_DELAY=${AI_DEV_TEAM_RESTART_DELAY:-60}
 
 # every process under $1, deepest first
 tree() {
@@ -287,7 +291,7 @@ watch_switch() {
 }
 run=(${args[@]+"${args[@]}"})
 while :; do
-  rm -f -- "$switch"
+  rm -f -- "$switch" "$resume"
   envs=(AI_DEV_TEAM_LAUNCHER=1 "AI_DEV_TEAM_ACCOUNT=$account" "AI_DEV_TEAM_ROOT=$STATE" "AI_DEV_TEAM_SWITCH=$switch" "AI_DEV_TEAM_GLOBAL=$GLOBAL")
   if [ "$account" = default ]; then
     if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then envs+=("CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR"); fi
@@ -303,14 +307,25 @@ while :; do
   rc=$?
   kill "$watcher" 2>/dev/null
   wait "$watcher" 2>/dev/null
-  [ -f "$switch" ] || exit $rc
-  parsed=$(names read-switch "$switch")
-  rm -f -- "$switch"
+  if [ -f "$switch" ]; then
+    request=$switch
+  else
+    case $rc in 0 | 130 | 143) rm -f -- "$resume"; exit $rc ;; esac
+    [ -f "$resume" ] || exit $rc
+    request=$resume
+  fi
+  parsed=$(names read-switch "$request")
+  rm -f -- "$switch" "$resume"
   { IFS= read -r target; IFS= read -r session; IFS= read -r prompt; } <<<"$parsed"
   if ! { [ "$target" = default ] || valid_name "$target"; } || ! [[ $session =~ $SESSION_RE ]]; then
     die "ignored a broken switch request (account '${target}', session '${session}')" "$rc"
   fi
-  printf 'ai-dev-team: %s → %s, resuming the conversation\n' "$(names name "$account")" "$(names name "$target")" >&2
+  if [ "$request" = "$resume" ]; then
+    printf 'ai-dev-team: Claude Code exited with code %s during a watched run; resuming the conversation in %ss\n' "$rc" "$RESTART_DELAY" >&2
+    sleep "$RESTART_DELAY"
+  else
+    printf 'ai-dev-team: %s → %s, resuming the conversation\n' "$(names name "$account")" "$(names name "$target")" >&2
+  fi
   account=$target
   run=(${keep[@]+"${keep[@]}"} --resume "$session")
   if [ -n "$prompt" ]; then run+=("$prompt"); fi

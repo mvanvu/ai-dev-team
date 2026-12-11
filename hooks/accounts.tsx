@@ -257,6 +257,32 @@ async function saveQuota($: any): Promise<void> {
   await $.fs.write(path, JSON.stringify(note)).catch(() => undefined)
 }
 
+// turn.step (one hook for the plugin, in register.tsx): the main loop's model and effort; a subagent's request is not the session's
+export function accountsStep($: any, e: { agentId?: string; model: string; effort?: unknown }): void {
+  if (e.agentId !== undefined) return
+  const effort = e.effort === undefined ? '' : String(e.effort)
+  if (live.model !== e.model || live.effort !== effort) {
+    live.model = e.model
+    live.effort = effort
+    $.ui.invalidate('ui.render')
+  }
+}
+
+// classic.StopFailure (one hook for the plugin, in register.tsx): a usage limit asks for a switch to another account
+export async function accountsStopFailure($: any, error: string): Promise<void> {
+  if (error === 'rate_limit') await autoSwitch($)
+}
+
+// when the spent quota windows (session's or usage API's) have all reset, in ms; undefined when none is spent
+export function quotaResetAt(): number | undefined {
+  let at: number | undefined
+  for (const w of [...windows, ...apiWindows]) {
+    const resets = w.resetsAt ? Date.parse(w.resetsAt) : NaN
+    if (w.pct >= SPENT && resets > Date.now()) at = Math.max(at ?? 0, resets)
+  }
+  return at
+}
+
 async function measure($: any, rateLimits: readonly { kind: string; percentUsed: number; resetsAt?: string }[]): Promise<void> {
   if (rateLimits.length === 0) return
   windows = rateLimits.map(r => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt }))
@@ -381,29 +407,11 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
     )
   }).catch(($, e, next) => next(e))
 
-  // the main loop's model and effort; a subagent's request is not the session's
-  on('turn.step', async function* ($, e, next) {
-    if (e.agentId === undefined) {
-      const effort = e.effort === undefined ? '' : String(e.effort)
-      if (live.model !== e.model || live.effort !== effort) {
-        live.model = e.model
-        live.effort = effort
-        $.ui.invalidate('ui.render')
-      }
-    }
-    return yield* next(e)
-  })
 
   on('session.measure', async ($, e, next) => {
     await measure($, e.rateLimits)
     return next(e)
   })
-
-  on('classic.StopFailure', async ($, e, next) => {
-    const result = await next(e)
-    if (e.error === 'rate_limit') await autoSwitch($).catch(() => undefined)
-    return result
-  }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'ai-dev-team:account' }, async ($, e) => {
     const words = e.args.trim().split(/\s+/).filter(Boolean)
