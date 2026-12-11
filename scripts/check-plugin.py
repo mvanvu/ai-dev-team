@@ -706,8 +706,14 @@ with tempfile.TemporaryDirectory() as tmp:
         data["oauthAccount"] = dict(data.get("oauthAccount", {}), accountUuid=user, organizationUuid=org)
         path.write_text(json.dumps(data))
     before = json.loads((work / ".claude.json").read_text())
-    names("approve-moves", "work.person")
+    names("approve-moves", "work.person", str(Path(tmp) / "proj"))
     after = json.loads((work / ".claude.json").read_text())
+    # the launcher's folder is trusted, so no trust dialog stops a session restarted on another account
+    if after.pop("projects", {}).get(str(Path(tmp) / "proj"), {}).get("hasTrustDialogAccepted") is not True:
+        problem(LAUNCHER, "team-accounts.py approve-moves must trust the launcher's folder in the account's config")
+    after["projects"] = before.get("projects")
+    if after["projects"] is None:
+        after.pop("projects")
     if after.pop("approvedAccountMoves", None) != {"login:u0:o0>login:u1:o1": True, "login:u1:o1>login:u0:o0": True} \
             or after != before or oct((work / ".claude.json").stat().st_mode & 0o777) != "0o600" \
             or "approvedAccountMoves" in json.loads((home / ".claude.json").read_text()):

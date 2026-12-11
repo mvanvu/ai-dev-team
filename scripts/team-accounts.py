@@ -30,7 +30,8 @@ usage: team-accounts.py <state> <shared global config> <command> [args]
   remove <id>                 delete an account folder (links removed, never followed), its quota note and name
   copy-config <src> <dst>     write the global config without its sign-in
   read-switch <file>          print the switch request's account, session, prompt and mode, one per line
-  approve-moves <id>          let a session another of the accounts started go on in <id> without Claude Code asking
+  approve-moves <id> [folder] let a session another of the accounts started go on in <id> without Claude Code asking,
+                              and trust the folder there (default: the current one), so no dialog stops a restart
   watch-limit <id> <switch file> <cwd> <shared Claude folder> <since ms>
                               run beside the session the launcher started (until it is stopped): when a turn of that
                               session ends on a usage limit, pick the signed-in account with the most quota left and
@@ -157,19 +158,31 @@ class Accounts:
     # a switch resumes a session another of the user's logins started, and Claude Code asks before it goes on under
     # the new login; no one answers while the user is away, so the "don't ask again" choice is recorded for every pair
     # of the accounts the user signed in (the user chose this, knowing each organization's admins may read what moves)
-    def approve_moves(self, account):
+    def approve_moves(self, account, folder=None):
+        """Before the launcher starts Claude Code on the account: no dialog may stop a switched session that no one
+        watches, neither the account-move question nor the folder-trust one: the folder the launcher runs in is trusted."""
         path = self.config(account)
         data = load_json(path, {})
         if not data:
             return
+        changed = False
         keys = sorted({key for key in map(self.login_key, self.ids()) if key})
         moves = data.get('approvedAccountMoves')
         moves = dict(moves) if isinstance(moves, dict) else {}
         wanted = {f'{src}>{dst}' for src in keys for dst in keys if src != dst}
-        if all(moves.get(key) is True for key in wanted):
+        if not all(moves.get(key) is True for key in wanted):
+            moves.update({key: True for key in wanted})
+            data['approvedAccountMoves'] = moves
+            changed = True
+        folder = os.path.abspath(folder or os.getcwd())
+        projects = data.get('projects') if isinstance(data.get('projects'), dict) else {}
+        entry = projects.get(folder) if isinstance(projects.get(folder), dict) else {}
+        if entry.get('hasTrustDialogAccepted') is not True:
+            projects[folder] = dict(entry, hasTrustDialogAccepted=True)
+            data['projects'] = projects
+            changed = True
+        if not changed:
             return
-        moves.update({key: True for key in wanted})
-        data['approvedAccountMoves'] = moves
         tmp = f'{path}.team-{os.getpid()}'
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8') as fh:
@@ -579,7 +592,7 @@ def main(argv):
         copy_config(args[0], args[1])
         return 0
     if command == 'approve-moves' and args:
-        accounts.approve_moves(args[0])
+        accounts.approve_moves(args[0], args[1] if len(args) > 1 else None)
         return 0
     if command == 'show':
         print('\n'.join(accounts.show()))
