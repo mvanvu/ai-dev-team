@@ -307,8 +307,12 @@ def pick(accounts, account, now):
         except OSError:
             pass
     best = None
+    # another folder signed in to the same Claude account shares its quota: moving there gains nothing
+    own = accounts.email(account).lower()
     for other in accounts.ids():
         if other == account or not accounts.signed_in(other) or now - float(tried.get(other) or 0) < RETRY_MS:
+            continue
+        if own and accounts.email(other).lower() == own:
             continue
         load = spent(accounts, other, now)
         if load is not None and (best is None or load < best[1]):

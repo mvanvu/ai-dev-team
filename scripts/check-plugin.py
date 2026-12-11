@@ -691,11 +691,12 @@ with tempfile.TemporaryDirectory() as tmp:
     lstate, lshared, lcwd = lw / "accounts", lw / "claude", lw / "project"
     for folder in (lstate / ".quota", lshared / "sessions", lshared / "projects" / "-p", lcwd):
         folder.mkdir(parents=True)
-    for acc, pct, signed in (("cur", 10, True), ("spent", 99, True), ("fresh", 40, True), ("calm", 5, False)):
+    for acc, pct, signed in (("cur", 10, True), ("spent", 99, True), ("fresh", 40, True), ("calm", 5, False), ("twin", 1, True)):
         (lstate / acc).mkdir()
         if signed:
             (lstate / acc / ta.MARK).write_text("")
-        (lstate / ".quota" / f"{acc}.json").write_text(json.dumps({"email": f"{acc}@example.com", "windows": [
+        # twin: another folder signed in to cur's Claude account, so it shares cur's quota
+        (lstate / ".quota" / f"{acc}.json").write_text(json.dumps({"email": f"{'cur' if acc == 'twin' else acc}@example.com", "windows": [
             {"kind": "five_hour", "pct": pct, "resetsAt": "2999-01-01T00:00:00Z"}]}))
     (lstate / ".quota" / "default.json").write_text(json.dumps({"email": "", "windows": [
         {"kind": "seven_day", "pct": 97, "resetsAt": "2999-01-01T00:00:00Z"}]}))
