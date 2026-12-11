@@ -30,8 +30,8 @@ Open a project and start Claude Code with `ai-dev-team`: the team is on from you
 |---|---|
 | `/ai-dev-team:on <request>` | turn the team on in this session and start the work, e.g. `/ai-dev-team:on add a login screen` |
 | `/ai-dev-team:off` | turn the team off; the session works as a plain Claude session |
-| `/ai-dev-team:pause [note]` | stop the run here: agents stop, the board records where each task stands, and all unfinished work (worktrees included) is pushed to `ai-dev-team/pause/<branch>/…` without touching your checkout |
-| `/ai-dev-team:resume` | in a later session (any machine or account): fetch the pause, put the work back as uncommitted changes and lead the run on from the board |
+| `/ai-dev-team:pause [--current] [note]` | stop the run here: agents stop, the board records where each task stands, and all unfinished work (worktrees included) is pushed to `ai-dev-team/pause/<branch>/…` without touching your checkout; with `--current` it is committed and pushed on the branches themselves instead |
+| `/ai-dev-team:continue` | in a later session (any machine or account): fetch the pause, put the work back as uncommitted changes and lead the run on from the board |
 | `/ai-dev-team:hangs-up` | leave the machine running: the leader asks everything once, then works without questions or permission prompts; a `💡 Hangs up` label shows in the footer |
 | | while a team run or hang-up mode is on, a watchdog keeps the session going: a turn cut by an API error is retried (1, 2, 5, 10, 15 min, then every 15 min), a hung step is stopped after 20 min, and when started with the `ai-dev-team` launcher a crashed Claude Code is restarted on the same conversation |
 | `/ai-dev-team:iam-back` | end hang-up mode and get a summary of what was decided and held (pushes and deploys wait for you) |

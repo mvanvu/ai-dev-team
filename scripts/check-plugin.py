@@ -408,11 +408,11 @@ try:
             if guard.team_session(dict(team, agent_id=name, transcript_path=str(agent_tr))) != want:
                 problem(GUARD, f"team switch off: an agent started {name} the switch should "
                                f"{'keep' if want else 'lose'} its agent rules")
-    # /ai-dev-team:resume turns the team on like /on, with its own note; Claude Code's own /resume does not
-    if guard.team_prompt(dict(team, prompt="/resume")) or guard.team_switch(team) != "off":
-        problem(GUARD, "team switch: Claude Code's own /resume must not set it")
-    if guard.team_prompt(dict(team, prompt="/ai-dev-team:resume")) != guard.TEAM_NOTE_RESUME or guard.team_switch(team) != "on":
-        problem(GUARD, "team switch: /ai-dev-team:resume should turn the team on with the resume note")
+    # /ai-dev-team:continue turns the team on like /on, with its own note; a bare /continue does not
+    if guard.team_prompt(dict(team, prompt="/continue")) or guard.team_switch(team) != "off":
+        problem(GUARD, "team switch: a bare /continue must not set it")
+    if guard.team_prompt(dict(team, prompt="/ai-dev-team:continue")) != guard.TEAM_NOTE_CONTINUE or guard.team_switch(team) != "on":
+        problem(GUARD, "team switch: /ai-dev-team:continue should turn the team on with the continue note")
     guard.team_prompt(dict(team, prompt="/ai-dev-team:off"))
     guard.team_prompt(dict(team, prompt="<command-message>ai-dev-team:on</command-message>\n<command-name>/ai-dev-team:on</command-name>"))
     if guard.team_switch(team) != "on" or not guard.leading_run(team):
@@ -1530,8 +1530,16 @@ with tempfile.TemporaryDirectory() as tmp:
         problem(PAUSE, "pause.sh restore must refuse a checkout with changes of its own")
     if sh(f"bash {PAUSE} drop", c).returncode != 0 or "pause" in sh("git ls-remote --heads origin", c).stdout:
         problem(PAUSE, "pause.sh drop must delete the pause branches on the remote")
-for path, names in ((SKILLS / "pause" / "SKILL.md", ("pause.sh save", "## Paused", "resume:")),
-                    (SKILLS / "resume" / "SKILL.md", ("pause.sh restore", "pause.sh drop", "ai-dev-team:dev-team"))):
+    # --current: the work becomes one commit on each checkout's own branch, pushed there; the files stay, the tree is clean
+    current = sh(f"bash {PAUSE} save --current", c)
+    heads = sh("git ls-remote --heads origin", c).stdout
+    if current.returncode != 0 or sh("git status --porcelain", c).stdout or sh("git status --porcelain", t / "x" / "wt-a" / "t1").stdout \
+            or sh("git rev-parse HEAD", c).stdout.strip() not in heads or "refs/heads/task-1" not in heads \
+            or "pause" in heads or not sh("git log -1 --format=%s", c).stdout.startswith("ai-dev-team pause: WIP dev") \
+            or "n.txt" not in sh("git show --stat --format= origin/task-1", c).stdout + sh("git fetch -q && git show --stat --format= origin/task-1", c).stdout:
+        problem(PAUSE, f"pause.sh save --current must commit and push the work on the branches themselves: {current.stderr!r} {heads!r}")
+for path, names in ((SKILLS / "pause" / "SKILL.md", ("pause.sh save", "--current", "## Paused", "resume:")),
+                    (SKILLS / "continue" / "SKILL.md", ("pause.sh restore", "pause.sh drop", "ai-dev-team:dev-team"))):
     if not all(n in path.read_text() for n in names):
         problem(path, f"must keep {names}")
 

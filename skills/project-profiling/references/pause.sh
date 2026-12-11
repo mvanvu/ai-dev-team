@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # pause.sh: keeps a paused run's unfinished work on pause branches, so the next session (any machine, any account)
-# takes it up where it stopped. Used by /ai-dev-team:pause and /ai-dev-team:resume.
+# takes it up where it stopped. Used by /ai-dev-team:pause and /ai-dev-team:continue.
 #
 #   pause.sh save      snapshot the main checkout and every worktree of the repository, as they are (committed,
 #                      staged, unstaged and untracked files, .gitignore respected), each as one commit on top of its
 #                      HEAD, and push them to `ai-dev-team/pause/<branch>/main` and `.../wt/<worktree branch>`; the
 #                      branches, index and files in use stay untouched
+#   pause.sh save --current
+#                      the same snapshots, committed on the branches themselves instead: each checkout with work
+#                      gets one `ai-dev-team pause:` commit on its own branch, pushed there (no force); the files
+#                      stay as they are, and a later `git pull` is all the next session needs
 #   pause.sh show      the pause snapshots of the current branch on the remote (fetched first)
 #   pause.sh restore   fetch them and put the work back as uncommitted changes: the main checkout's on the current
 #                      branch, each worktree's in a worktree at its old path on its old branch
@@ -58,9 +62,34 @@ fetch_pause() {
 
 pause_refs() { git for-each-ref --format='%(refname)' "refs/ai-dev-team-pause/$branch/"; }
 
+# commit_current <dir> <branch> <stamp>: the checkout's work as one commit on its own branch, pushed there first
+# (a rejected push leaves everything as it was), then the branch moved to it with the files and index unchanged
+commit_current() {
+  local snap head
+  head=$(git -C "$1" rev-parse HEAD) || return 4
+  snap=$(snapshot "$1" "WIP $2 at $3") || return $?
+  [ "$snap" != "$head" ] || return 0
+  if [ -n "$remote" ]; then
+    git -C "$1" push --quiet "$remote" "$snap:refs/heads/$2" || { printf 'pause.sh: push of %s to %s failed\n' "$2" "$remote" >&2; return 4; }
+  fi
+  git -C "$1" update-ref "refs/heads/$2" "$snap" "$head" || return 4
+  git -C "$1" reset --quiet || return 4
+  printf 'pause.sh: committed %s on %s%s\n' "$(git -C "$1" rev-parse --short "$snap")" "$2" "${remote:+ and pushed it to $remote}"
+}
+
 case ${1-} in
   save)
     stamp=$(date -u +%Y-%m-%dT%H:%MZ)
+    if [ "${2-}" = --current ]; then
+      while IFS= read -r line; do
+        case $line in
+          "worktree "*) wt=${line#worktree } ;;
+          "branch refs/heads/"*) [ "$wt" = "$root" ] || commit_current "$wt" "${line#branch refs/heads/}" "$stamp" || exit $? ;;
+        esac
+      done < <(git worktree list --porcelain)
+      commit_current "$root" "$branch" "$stamp" || exit $?
+      exit 0
+    fi
     pushes=()
     manifest=""
     # the main checkout first, then every other worktree that is on a branch

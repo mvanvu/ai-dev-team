@@ -1,13 +1,14 @@
 ---
 name: pause
-description: "Pauses the run: records where it stands, snapshots all unfinished work to a pause branch and pushes it, so /ai-dev-team:resume goes on in a later session. Typed by the user only."
+description: "Pauses the run: records where it stands, snapshots all unfinished work to a pause branch and pushes it, so /ai-dev-team:continue goes on in a later session; `--current` commits it on the branch itself. Typed by the user only."
 disable-model-invocation: true
 ---
 
 # /pause — stop here, go on later from the pause branch
 
-The user typed `/ai-dev-team:pause` (text after it is a note to keep with the pause). The work stops now and must be
-taken up later by `/ai-dev-team:resume`, maybe on another machine or account. Reply in the user's language.
+The user typed `/ai-dev-team:pause` (text after it is a note to keep with the pause; a `--current` in it is the
+flag below, not part of the note). The work stops now and must be
+taken up later by `/ai-dev-team:continue`, maybe on another machine or account. Reply in the user's language.
 
 1. **Stop the work.** Start no new task, spawn or checkpoint. Tell every running agent of this session (`SendMessage`)
    to stop at once and answer with one line: what it finished, what is half done, the next step. Wait at most
@@ -24,5 +25,8 @@ taken up later by `/ai-dev-team:resume`, maybe on another machine or account. Re
    as they were, so nothing is lost here either. Exit 2 names files that look like secrets: tell the user, change
    nothing, and pause again once they are git-ignored or gone. Exit 4 (push failed) is reported with the error;
    the snapshot is not kept elsewhere.
+   With `--current`, run `$TEAM_BIN/pause.sh save --current` instead: the user chose it, on any branch. Each
+   checkout's work becomes one `ai-dev-team pause:` commit on its own branch, pushed there (no force); the files stay
+   as they are. A rejected push (the branch moved on) leaves everything as it was: report it and wait.
 4. **Report** in a few lines: the pause branches pushed, the tasks and their state, and how to go on:
-   `/ai-dev-team:resume` in a session on this repository (any machine that can fetch it). Then wait.
+   `/ai-dev-team:continue` in a session on this repository (any machine that can fetch it). Then wait.
