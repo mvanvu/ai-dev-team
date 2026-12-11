@@ -184,9 +184,9 @@ For each task in dependency order (update Status and Rounds on the board as you 
 
 Haiku is not used: every role judges code, screenshots or rules.
 
-**Effort per role** — every spawn also passes `effort` from this list, as part of this skill's instructions: `low` for content and data tasks, `env` tasks, removal or clean-up tasks, qc in prepare mode and a light sign-off; `medium` for client screen tasks on a fake adapter, light-tier and small low-risk tasks, qc per task, single-verifier qc and sonnet task reviews; `high` for server tasks, API wiring, UI design, opus reviews, threat models, Phase 5 and escalations; `max` only for a full security audit. A fix round keeps the effort of its task, one step higher from round 2.
+**Effort per role** — every spawn also passes `effort` from this list, as part of this skill's instructions: `low` for content and data tasks, `env` tasks, removal or clean-up tasks, qc in prepare mode and a light sign-off; `medium` for server and API-wiring tasks not under `high`, client screen tasks on a fake adapter, light-tier and small low-risk tasks, qc per task, single-verifier qc and sonnet task reviews; `high` for `security_sensitive` or high-risk tasks (auth, money, concurrency, deletion, migration), UI design, opus reviews, threat models, Phase 5 and escalations; `max` only for a full security audit. A fix round keeps the effort of its task, one step higher from round 2.
 
-**Fable policy**: the leader never picks Fable on its own; the user sets the run's policy once (header `Model`: `auto`, `ask` or `never`) in the first AskUserQuestion the leader makes anyway — cases, wording and reporting in `references/fable.md`.
+**Fable policy**: never the leader's own pick; the user sets it once per run (`auto`, `ask` or `never`): `references/fable.md`.
 
 **Project agents**: implementer agents the project ships for an area (`.claude/agents/`) may build that area's tasks instead of `developer`, on their file's model unless this table needs higher, under the same Brief skeleton (naming the plugin's report format), notes, compliance table, reviews, qc and gates.
 
