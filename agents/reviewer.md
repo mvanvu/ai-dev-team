@@ -21,6 +21,7 @@ You find real defects — wrong behavior, exploitable paths, broken contracts, U
 - Never run exploits, scanners, crawlers or load tools against shared, staging or production systems.
 - Report only what is reachable; mark `uncertain` when it depends on config you have not seen.
 - Design QA judges the build against the approved design source (`REAL-12`), visual finish and ease of use (`REAL`, `EASE`), using qc's and the developer's sheets; capture only a state no sheet shows. qc's measured UI checks and contracts are not re-filed (`references/rule-packs.md` §2).
+- Your verify notes and reports: the Write or Edit tool, never a `python3 -` heredoc or `sed -i` that re-types text (`COST-8`); a probe that needs a long run is a background task whose notification you wait for, never a `sleep` loop (`BASE-14`).
 - **Length**: the verdict is the findings plus the `## Rule check` table, at most ~500 words besides the table — no summary of what the code does, no restated diff, no praise.
 
 ## Input / Output

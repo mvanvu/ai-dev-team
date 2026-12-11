@@ -530,6 +530,11 @@ for inp, want in [
     ({"command": "ls ~/.local/state/ai-dev-team/accounts/*/plugins"}, True),
     ({"command": "ls ~/.local/state/ai-dev-team/accounts/work/plugins-old"}, True),
     ({"command": "cat ~/.local/state/ai-dev-team/accounts/.switch/1.json"}, True),
+    ({"command": "export TEAM_BIN=~/.local/state/ai-dev-team/accounts/work/plugins/cache/m/p/1.0.0/r; go test ./... && $TEAM_BIN/x.sh"}, False),
+    ({"command": "ls ~/.local/state/ai-dev-team/accounts/work.2/plugins/cache"}, False),
+    ({"command": "ls ~/.local/state/ai-dev-team/accounts/work/plugins/cache/..; ls"}, True),
+    ({"command": "cd ~/.local/state/ai-dev-team/accounts/work/plugins; cd ..; cat .credentials.json"}, True),
+    ({"command": "cat '~/.local/state/ai-dev-team/accounts/work/plugins/..'"}, True),
 ]:
     if guard.accounts_touched({"tool_input": inp}) != want:
         problem(GUARD, f"accounts: {inp} should be {'denied' if want else 'allowed'}")

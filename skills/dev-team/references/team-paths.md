@@ -37,7 +37,7 @@ done
 echo "TEAM_STATE=$TEAM_STATE TEAM_WS=$TEAM_WS TEAM_TOOLS=$TEAM_TOOLS"
 ```
 
-`TEAM_BIN` is `<dev-team skill base directory>/../project-profiling/references`, resolved to an absolute path (the base directory is printed at the top of the loaded `dev-team` skill). Without it, use the newest `~/.claude/plugins/cache/*/ai-dev-team/*/skills/project-profiling/references`.
+`TEAM_BIN` is the `project-profiling/references` folder beside the dev-team skill's base directory (printed at the top of the loaded `dev-team` skill): `TEAM_BIN=$(realpath "${base%/dev-team}/project-profiling/references")`, with no `..` step. `realpath` follows links, so in a session the `ai-dev-team` launcher started on an account the value names the shared Claude folder's copy (`~/.claude/plugins/…`), never the account folder's link, which the guard refuses in any command that also climbs a folder. Without the base directory, use the newest `~/.claude/plugins/cache/*/ai-dev-team/*/skills/project-profiling/references`.
 
 Every brief carries the four absolute values as one `export TEAM_BIN=… TEAM_STATE=… TEAM_WS=… TEAM_TOOLS=…` line (plus `PLAYWRIGHT_DIR` when the task uses a browser; dev-team **Brief skeleton** line 1). Shell state does not carry over between tool calls, so agents put that line in front of every command that uses the variables; agents never recompute the values and never use relative paths for team files.
 

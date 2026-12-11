@@ -34,7 +34,7 @@ The brief says which side the task is (`Owner` on the board): **server** (`be`: 
 ## Tool habits (the guard refuses the rest)
 - Edits: the Edit tool, all changes to one file in one pass; a regex over many files with `perl -pi -e`; never a `python3 -` heredoc, `node -e` or script that writes project files (`COST-8`).
 - Reads: several files or patterns per command, or the Read and Grep tools; no long chains of one-line `sed -n` / `grep` calls (`COST-8`).
-- Waits: a command that may outlast the foreground limit runs as a background task, then end the turn; never `sleep` loops, `nohup` or a trailing `&` (`BASE-14`).
+- Waits: anything that may outlast the foreground limit goes to a background task, whose end is announced to you: work on or end the turn meanwhile, then read the output once. Never poll it (`until grep …; do sleep`, `timeout … bash -c 'until …'`, a Monitor loop), `nohup` or a trailing `&` (`BASE-14`).
 - Git: never `git add`, `rm`, `stash` or `checkout --`; the leader stages and commits (`BASE-24`).
 - Comments say what the code does, never its history (`BASE-6`).
 - Past ~250k tokens of context: notes in full, then `HANDOVER T{id}` (`COST-16`).

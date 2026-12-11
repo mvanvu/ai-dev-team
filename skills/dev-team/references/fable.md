@@ -15,4 +15,6 @@ AskUserQuestion blocks the session until the user answers, so the leader never w
 - `Ask each time` (`ask`) — the leader asks when a case arises; that task waits for the answer (a user away from the machine holds it up). The options per case are `Use Fable` and `Keep <proposed model>`.
 - `Never use Fable` (`never`) — the proposed model runs in every case.
 
+When the question is asked for hang-up mode (the `/hangs-up` collection, or any time the user will be away), `auto` is the first option, labelled `Use Fable automatically, report it (Recommended)`: with `ask`, every case that comes up while the user is away holds its task until they return.
+
 The answer goes in the board notes as `fable-policy: auto | ask | never (user, <time>)`; a resume keeps it, and it lasts until this run's workspace is archived. Routes that ask the user nothing (light tier) use `ask`. The policy covers only the five cases — every other spawn keeps its model from the Model per role table. The user can change it at any time ("stop using Fable", "use Fable from now on"): update the note, applied from the next spawn; agents already running finish on their model. The Phase 6 report lists every agent that ran on Fable: task, role, case and why.

@@ -381,9 +381,9 @@ def team_off_denied(data):
 ACCOUNTS_PATH = re.compile(r'ai-dev-team[\\/]+accounts(?![\w-])')
 ACCOUNTS_ENV = re.compile(r'AI_DEV_TEAM_(?:SWITCH|ROOT|STATE)\b')
 # an account's links to the shared Claude folder: plugin scripts (a skill's base directory) and the session's memory
-ACCOUNTS_SHARED = re.compile(r'[\\/]+[A-Za-z0-9][A-Za-z0-9_-]{0,31}[\\/]+(?:plugins|projects)(?:[\\/]|$)')
-# what climbs from a shared link back into the account folder
-ACCOUNTS_CLIMB = re.compile(r'\.\.|\bdirname\b')
+ACCOUNTS_SHARED = re.compile(r'[\\/]+[A-Za-z0-9][A-Za-z0-9_.-]{0,31}[\\/]+(?:plugins|projects)(?:[\\/]|$)')
+# what climbs from a shared link back into the account folder: a `..` path step (a `./...` package pattern is none)
+ACCOUNTS_CLIMB = re.compile(r'(?:^|(?<=[\s/\\\'"=:;(]))\.\.(?=$|[\s/\\\'";)&|])|\bdirname\b')
 
 
 def accounts_touched(data):
