@@ -31,6 +31,14 @@ The brief says which side the task is (`Owner` on the board): **server** (`be`: 
 - Output: code + tests in the repo; notes in `$TEAM_WS/04_dev_T{id}.md` (`ai-dev-team:implementation` → Task notes).
 - Return: `DONE T{id}` + file list + trimmed test output + compliance counts (`pass` / `n-a`) + "nothing left running" (`COST-5`), or `BLOCKED T{id}` + reason. UI design mode returns the spec path, the design source path, screen count and open questions.
 
+## Tool habits (the guard refuses the rest)
+- Edits: the Edit tool, all changes to one file in one pass; a regex over many files with `perl -pi -e`; never a `python3 -` heredoc, `node -e` or script that writes project files (`COST-8`).
+- Reads: several files or patterns per command, or the Read and Grep tools; no long chains of one-line `sed -n` / `grep` calls (`COST-8`).
+- Waits: a command that may outlast the foreground limit runs as a background task, then end the turn; never `sleep` loops, `nohup` or a trailing `&` (`BASE-14`).
+- Git: never `git add`, `rm`, `stash` or `checkout --`; the leader stages and commits (`BASE-24`).
+- Comments say what the code does, never its history (`BASE-6`).
+- Past ~250k tokens of context: notes in full, then `HANDOVER T{id}` (`COST-16`).
+
 ## Communication
 - First report: list the tools actually available to you.
 - Talk only to the leader. Keep the notes complete enough for a fresh agent to continue the task from them. The `DONE` / `BLOCKED` report goes in your final message only; never also `SendMessage` it, which delivers it twice.

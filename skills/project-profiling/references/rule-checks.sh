@@ -36,7 +36,7 @@
 #   agent-context [project dir] [minutes]
 #                           COST-16   context size (input + cache tokens of the last turn) and turn count of every
 #                           agent of the newest leader session of the project (default: current dir) whose
-#                           transcript changed in the last <minutes> (default 30); `HANDOVER` past 300k
+#                           transcript changed in the last <minutes> (default 30); `NOTES` past 200k, `HANDOVER` past 250k
 #   run-cost [project dir] [since]
 #                           COST-40   not a check: tokens (fresh input, cache write, cache read, output), turns and
 #                           wall time of the leader and every agent, summed per agent, per task (T<n>, FR-<n>, C-<n> in
@@ -391,7 +391,7 @@ for f in sorted(glob.glob(sub + "/agent-*.jsonl"), key=os.path.getmtime):
         if isinstance(m, dict) and m.get("role") == "assistant" and m.get("usage"):
             u = m["usage"]; turns += 1
             ctx = u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
-    flag = " HANDOVER" if ctx >= 300000 else ""
+    flag = " HANDOVER" if ctx >= 250000 else " NOTES" if ctx >= 200000 else ""
     age = int((now - os.path.getmtime(f)) / 60)
     print(f"agent-context {os.path.basename(f)[6:-6]} {ctx // 1000}k turns={turns} idle={age}m {desc}{flag}")
     rows += 1

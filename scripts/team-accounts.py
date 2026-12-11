@@ -24,7 +24,7 @@ usage: team-accounts.py <state> <shared global config> <command> [args]
   new-id                      a free id for an account being signed in
   settle <id>                 after a sign-in: move the folder to an id made from the e-mail; print the final id
   copy-config <src> <dst>     write the global config without its sign-in
-  read-switch <file>          print the switch request's account, session and prompt, one per line
+  read-switch <file>          print the switch request's account, session, prompt and mode, one per line
   approve-moves <id>          let a session another of the accounts started go on in <id> without Claude Code asking
 """
 import json
@@ -234,7 +234,7 @@ def copy_config(src, dst):
 
 def read_switch(path):
     data = load_json(path, {})
-    for key in ('account', 'session', 'prompt'):
+    for key in ('account', 'session', 'prompt', 'mode'):
         print(' '.join(str(data.get(key) or '').split()))
 
 

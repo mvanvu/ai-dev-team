@@ -9,23 +9,28 @@ expand a backtick. Agents may not write project files through inline node / pyth
 several files (COST-8). A qc agent may not write project files while a reviewer or developer of the session runs (BASE-50). An edit that adds a
 comment line telling history (previously, fixed, now uses, task or round IDs) to a code file is denied (BASE-6). A leader note line in the board or decisions whose
 leading time is ahead of the clock is denied (note times come from `date`). Agents may not add a third browser script to a task's `qa-artifacts/` folder within 90 minutes.
+A team agent whose context passed ~250k tokens has its next call refused once, so it writes its notes and hands over (COST-16);
+a leader past ~250k with no agent running has one turn end sent back, to hand off (dev-team Phase 0 step 7): in a
+launcher session its `🔄` message makes the guard ask the launcher for a fresh session, and the hang-up state moves along.
 Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed. Any error lets the call through, except inside the native-mode rules.
 
 Team sessions only: repositories without a team workspace, and every session that is not a team session, are left
 alone - nothing is denied and no note is added. A team session is the leader that loaded the dev-team skill (a Skill
-call or a typed `/ai-dev-team:dev-team`, not the skill listing), the agents it spawned (same session), or a session
-vr-ide started for its team (`AI_DEV_TEAM_NATIVE=1` for its leader, `AI_DEV_TEAM_WORKER` for its headless workers).
+call, not the skill listing), the agents it spawned (same session), or a session vr-ide started for its team
+(`AI_DEV_TEAM_NATIVE=1` for its leader, `AI_DEV_TEAM_WORKER` for its headless workers).
 
 Team switch (UserPromptSubmit): a typed `/ai-dev-team:on` makes the session a team session, a typed `/ai-dev-team:off`
 ends that until the next `on`: while off the leader rules, the watchdog check and the hotfix marker no longer apply, and
-the dev-team skill and team agents are refused. Accounts: no tool call of any session may touch the launcher's account
+the dev-team skill and team agents are refused. Until the user types either, the switch follows how the session was
+started: the `ai-dev-team` launcher (`AI_DEV_TEAM_LAUNCHER=1`) turns it on at the first prompt, as if `on` were typed;
+a plain `claude` session counts as off. Accounts: no tool call of any session may touch the launcher's account
 folder (`~/.local/state/ai-dev-team/accounts`, logins included); only `scripts/ai-dev-team` and `hooks/accounts.tsx` do.
 An account's `plugins` and `projects` entries are links to the shared Claude folder (plugin scripts, memory) and stay open,
 in a call with no `..` and no `dirname`.
 
 Hotfix (UserPromptSubmit): a user prompt naming a hotfix writes a per-session marker; while it stands the leader may change
 project files directly and the Stop watchdog check is skipped. Only the user's prompt sets it (no tool call may touch the
-marker); `hotfix off` / `hotfix done` / `end hotfix`, a typed `/ai-dev-team:dev-team`, or 6 hours without a hotfix prompt end it.
+marker); `hotfix off` / `hotfix done` / `end hotfix`, a typed `/ai-dev-team:on`, or 6 hours without a hotfix prompt end it.
 
 Hang-up mode (UserPromptSubmit, Stop, PermissionRequest, PreToolUse): the user's typed `/hangs-up` starts a hand-off for
 the session, the leader's message opening with `✅` turns the mode on, and only a typed `/iam-back` ends it. While on, it
@@ -268,9 +273,14 @@ TEAM_DIR = os.path.join(STATE_ROOT, 'team')
 TEAM_PREFIX = 'ai-dev-team-team-'
 TEAM_ON = re.compile(r'^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?on(?![\w:-])')
 TEAM_OFF = re.compile(r'^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?off(?![\w:-])')
+LEADER_HABITS = " Leader habits the guard enforces: absolute paths and `git -C`, never `cd`; agents change project files, never the leader."
 TEAM_NOTE_ON = (
     "ai-dev-team: the user typed /ai-dev-team:on, so this session is a dev-team session from now on: follow the "
-    "`ai-dev-team:on` skill (load `ai-dev-team:dev-team` with the Skill tool and lead the team).")
+    "`ai-dev-team:on` skill (load `ai-dev-team:dev-team` with the Skill tool and lead the team)." + LEADER_HABITS)
+TEAM_NOTE_AUTO = (
+    "ai-dev-team: this session was started with the `ai-dev-team` launcher, so the team is on, as if the user had typed "
+    "/ai-dev-team:on with this prompt: follow the `ai-dev-team:on` skill (load `ai-dev-team:dev-team` with the Skill "
+    "tool and lead the team; this prompt is the work request). /ai-dev-team:off turns the team off." + LEADER_HABITS)
 TEAM_NOTE_OFF = (
     "ai-dev-team: the user typed /ai-dev-team:off. This session no longer works as the dev-team leader until "
     "/ai-dev-team:on: follow the `ai-dev-team:off` skill; the dev-team skill and team agents are refused meanwhile.")
@@ -278,6 +288,10 @@ TEAM_OFF_REASON = (
     "ai-dev-team guard: the user turned the team off in this session with /ai-dev-team:off, so the dev-team skill and "
     "the team agents (ai-dev-team:developer, reviewer, qc) are not used. Do the work directly, or tell the user that "
     "/ai-dev-team:on brings the team back.")
+TEAM_DEFAULT_OFF_REASON = (
+    "ai-dev-team guard: the team is off in a session started with plain `claude`, so the dev-team skill and the team "
+    "agents (ai-dev-team:developer, reviewer, qc) are not used. Do the work directly, or tell the user that "
+    "/ai-dev-team:on (or starting the session with the `ai-dev-team` launcher) turns the team on.")
 STATE_REASON = (
     "ai-dev-team guard: the session's team switch and hang-up marker are set only by the user's own /ai-dev-team:on, "
     "/ai-dev-team:off, /hangs-up and /iam-back; no tool call may create, change or remove them.")
@@ -303,6 +317,25 @@ def team_switch(data):
         return None
 
 
+def default_switch():
+    """The switch before the user types /ai-dev-team:on or /ai-dev-team:off: on in a launcher session, else off."""
+    return 'on' if os.environ.get('AI_DEV_TEAM_LAUNCHER') == '1' else 'off'
+
+
+def launcher_prompt(data):
+    """UserPromptSubmit: the first prompt of a launcher session with no switch record turns the team on, unless the
+    prompt itself is /ai-dev-team:on or /ai-dev-team:off. Returns the note to add, or None."""
+    marker = team_marker(data)
+    prompt = str(data.get('prompt') or '')
+    if (native_session() or default_switch() != 'on' or not marker or os.path.exists(marker)
+            or TEAM_ON.search(prompt) or TEAM_OFF.search(prompt)):
+        return None
+    os.makedirs(TEAM_DIR, exist_ok=True)
+    with open(marker, 'w', encoding='utf-8') as fh:
+        json.dump({'state': 'on', 'since': int(time.time()), 'by': 'launcher'}, fh)
+    return TEAM_NOTE_AUTO
+
+
 def team_prompt(data):
     """UserPromptSubmit: a typed /ai-dev-team:on or /ai-dev-team:off sets this session's team switch; off also ends a
     hotfix. Returns the note to add, or None."""
@@ -325,8 +358,9 @@ def team_prompt(data):
 
 
 def team_off_denied(data):
-    """While the team is off: a Skill call loading dev-team or a spawn of a team agent."""
-    if native_session() or team_switch(data) != 'off':
+    """While the team is off (typed, or by default in a plain session): a Skill call loading dev-team or a spawn of a
+    team agent."""
+    if native_session() or (team_switch(data) or default_switch()) != 'off':
         return False
     tool_input = data.get('tool_input') if isinstance(data.get('tool_input'), dict) else {}
     tool = data.get('tool_name')
@@ -366,7 +400,7 @@ HOTFIX_ON = re.compile(r'\bhot[- ]?fix(es|ing)?\b', re.I)
 HOTFIX_OFF = re.compile(
     r"\bhot[- ]?fix\s+(off|done|over|ended|end)\b|\b(end|stop|finish|no|not|without|don't)\s+(the\s+|a\s+)?hot[- ]?fix\b",
     re.I)
-DEV_TEAM_PROMPT = re.compile(r'(^|\s)/(ai-dev-team:)?(dev-team|on)(?![\w:-])')
+DEV_TEAM_PROMPT = re.compile(r'(^|\s)/(ai-dev-team:)?on(?![\w:-])')
 HOTFIX_NOTE_ON = (
     "ai-dev-team: the user asked for a hotfix. Until the user says `hotfix off` (or types /ai-dev-team:on), the "
     "leader guard lets this session change project files directly, with no board task, agents or watchdog required. "
@@ -394,7 +428,7 @@ def hotfix_active(data, now=None):
 
 def prompt_check(data):
     """UserPromptSubmit: a prompt naming a hotfix sets (or refreshes) the session's marker; ending words or a typed
-    dev-team command clear it. Returns 'on', 'off' or None."""
+    /ai-dev-team:on clear it. Returns 'on', 'off' or None."""
     marker = hotfix_marker(data)
     prompt = str(data.get('prompt') or '')
     if not marker:
@@ -502,6 +536,66 @@ def _leader_transcript(data):
     if transcript and not transcript.endswith('.jsonl'):
         transcript += '.jsonl'
     return transcript
+
+
+CONTEXT_LIMIT = 250_000
+CONTEXT_PREFIX = 'ai-dev-team-context-'
+CONTEXT_REASON = (
+    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~250k, and every further turn re-reads all of it. "
+    "Start no new step: finish only an edit you are in the middle of, write your notes or report file in full now "
+    "(done, left, failing, the next step, and `unverified: tree not compiled since <step>` when it applies), then end "
+    "with `HANDOVER T<id>` and the notes path as your final message; the leader briefs a fresh agent from the notes. "
+    "Only this call was refused; the next ones go through.")
+
+
+def agent_context(data):
+    """The context size (input + cache tokens) of the agent's last turn, read from the end of its transcript."""
+    path = str(data.get('transcript_path') or '')
+    if os.sep + 'subagents' + os.sep not in path:
+        leader = _leader_transcript(data)
+        path = os.path.join(leader[:-6], 'subagents', f"agent-{data.get('agent_id')}.jsonl") if leader else ''
+    return transcript_context(path)
+
+
+def transcript_context(path):
+    """The context size (input + cache tokens) of the last turn in a transcript, read from its end."""
+    try:
+        with open(path, 'rb') as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 262144))
+            lines = fh.read().splitlines()
+    except (OSError, TypeError):
+        return 0
+    for raw in reversed(lines):
+        if b'"usage"' not in raw:
+            continue
+        try:
+            usage = (json.loads(raw).get('message') or {}).get('usage') or {}
+        except (ValueError, AttributeError):
+            continue
+        if usage:
+            return sum(int(usage.get(k) or 0) for k in
+                       ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'))
+    return 0
+
+
+def context_nudge(data):
+    """COST-16: the first call of a team agent past CONTEXT_LIMIT is refused once, so it writes its notes and hands
+    over; a write into the team files (the notes themselves) passes. Returns the size in k, or None."""
+    tool_input = data.get('tool_input') if isinstance(data.get('tool_input'), dict) else {}
+    if data.get('tool_name') in ('Edit', 'Write', 'MultiEdit') and os.sep + '.ai-dev-team' + os.sep in str(tool_input.get('file_path') or ''):
+        return None
+    marker = os.path.join(tempfile.gettempdir(), f"{CONTEXT_PREFIX}{_session(data)}-{data.get('agent_id')}")
+    if os.path.exists(marker):
+        return None
+    size = agent_context(data)
+    if size < CONTEXT_LIMIT:
+        return None
+    try:
+        open(marker, 'w').close()
+    except OSError:
+        return None
+    return size // 1000
 
 
 def team_session(data):
@@ -1932,9 +2026,11 @@ def hangup_stop(data):
     if tail and ASKS_USER.search(tail) and not text.lstrip().startswith('🏁'):
         print(json.dumps({'decision': 'block', 'reason': HANGUP_STOP_QUESTION}))
         return True
-    if text.lstrip().startswith('🏁'):
+    if text.lstrip().startswith(('🏁', '🔄')):
         return False
     if not running_agents(transcript) and not checkpoint_armed(transcript):
+        if leading_run(data) and handoff_nudge(data, transcript):
+            return True
         print(json.dumps({'decision': 'block', 'reason': HANGUP_STOP_IDLE}))
         return True
     return False
@@ -2012,6 +2108,81 @@ def checkpoint_armed(transcript):
     return armed
 
 
+HANDOFF_REASON = (
+    "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~250k, and no agent runs, "
+    "so this is the point for a hand-off before the automatic summary near ~365k drops the rules. Update the board "
+    "and write its `resume:` note (the next step, open questions, what is uncommitted), then ")
+HANDOFF_PLAIN = (
+    "end the turn telling the user, in their language, to type `/clear` and then `/ai-dev-team:on continue`; with "
+    "`VR_IDE_HANDOFF` set, write the hand-off file instead. If the work cannot stop here, say why in one line and go "
+    "on. This reminder comes once per session.")
+HANDOFF_LAUNCHER = (
+    "end the turn with a message that opens with `🔄` (one line: the hand-off and the next step): the launcher then "
+    "starts a fresh session that resumes from the board with `/ai-dev-team:on continue`, hang-up mode included. "
+    "If the work cannot stop here, say why in one line and go on. This reminder comes once per session.")
+SESSION_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{7,63}')
+
+
+def launcher_switch():
+    """The switch-request file of a session the ai-dev-team launcher started, or None."""
+    path = os.environ.get('AI_DEV_TEAM_SWITCH') or ''
+    return path if os.environ.get('AI_DEV_TEAM_LAUNCHER') == '1' and path.endswith('.json') else None
+
+
+def handoff_nudge(data, transcript):
+    """Stop, no agent running: a leader past CONTEXT_LIMIT is sent back once to hand off (Phase 0 step 7). Without
+    the launcher, never while the user is away in hang-up mode, who cannot type /clear. Returns True when sent back."""
+    if not launcher_switch() and hangup_state(data) in ('active', 'handoff'):
+        return False
+    marker = os.path.join(tempfile.gettempdir(), f"{CONTEXT_PREFIX}{_session(data)}-leader")
+    if os.path.exists(marker):
+        return False
+    size = transcript_context(transcript)
+    if size < CONTEXT_LIMIT:
+        return False
+    try:
+        open(marker, 'w').close()
+    except OSError:
+        return False
+    reason = HANDOFF_REASON.format(k=size // 1000) + (HANDOFF_LAUNCHER if launcher_switch() else HANDOFF_PLAIN)
+    print(json.dumps({'decision': 'block', 'reason': reason}))
+    return True
+
+
+def launcher_handoff(data):
+    """Stop in a launcher session: a leader message opening with 🔄, with no agent running, asks the launcher for a
+    fresh session (mode `clear`) that resumes the run from the board. Returns True when the request was written."""
+    switch = launcher_switch()
+    transcript = data.get('transcript_path') or ''
+    session = _session(data)
+    if not switch or not transcript.endswith('.jsonl') or not SESSION_ID.fullmatch(session or ''):
+        return False
+    text = str(data.get('last_assistant_message') or '') or last_assistant_text(transcript)
+    if not text.lstrip().startswith('🔄') or not leading_run(data) or running_agents(transcript):
+        return False
+    request = {'account': os.environ.get('AI_DEV_TEAM_ACCOUNT') or 'default', 'session': session,
+               'prompt': '/ai-dev-team:on continue', 'mode': 'clear'}
+    try:
+        with open(switch, 'w', encoding='utf-8') as fh:
+            json.dump(request, fh)
+    except OSError:
+        return False
+    return True
+
+
+def hangup_carry(data):
+    """UserPromptSubmit in a session the launcher started fresh after a hand-off: the hang-up state of the session it
+    replaced moves over, so an away user's run goes on unattended."""
+    old = os.environ.get('AI_DEV_TEAM_FROM_SESSION') or ''
+    new = hangup_marker(data)
+    if not new or not SESSION_ID.fullmatch(old) or old == _session(data) or os.path.exists(new):
+        return
+    try:
+        os.replace(os.path.join(HANGUP_DIR, HANGUP_PREFIX + old), new)
+    except OSError:
+        pass
+
+
 def stop_check(data):
     """Stop hook: the leader may not end a turn with agents running and no checkpoint armed."""
     transcript = data.get('transcript_path') or ''
@@ -2023,6 +2194,7 @@ def stop_check(data):
     metas = []
     agents = running_agents(transcript, metas)
     if not agents:
+        handoff_nudge(data, transcript)
         return
     reasons = []
     if not checkpoint_armed(transcript):
@@ -2056,22 +2228,28 @@ def main():
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PermissionRequest', 'decision': behavior}}))
         return
     if event == 'Stop':
+        if launcher_handoff(data):
+            return  # the launcher restarts the session fresh
         if hangup_stop(data):
             return
         stop_check(data)  # leader sessions only (leading_run)
         return
     if event == 'UserPromptSubmit':
+        hangup_carry(data)
+        notes = [launcher_prompt(data)]
         note = team_prompt(data) or hangup_prompt(data)
         if note:
-            print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': note}}))
-            return
-        state = prompt_check(data)
-        # the note goes only to a team session, or to one the prompt itself makes a leader (AC-T10)
-        if state and find_root(data.get('cwd')) and (
-                team_session(data) or DEV_TEAM_PROMPT.search(str(data.get('prompt') or ''))):
+            notes.append(note)
+        else:
+            state = prompt_check(data)
+            # the note goes only to a team session, or to one the prompt itself makes a leader (AC-T10)
+            if state and find_root(data.get('cwd')) and (
+                    team_session(data) or DEV_TEAM_PROMPT.search(str(data.get('prompt') or ''))):
+                notes.append(HOTFIX_NOTE_ON if state == 'on' else HOTFIX_NOTE_OFF)
+        notes = [n for n in notes if n]
+        if notes:
             print(json.dumps({'hookSpecificOutput': {
-                'hookEventName': 'UserPromptSubmit',
-                'additionalContext': HOTFIX_NOTE_ON if state == 'on' else HOTFIX_NOTE_OFF}}))
+                'hookEventName': 'UserPromptSubmit', 'additionalContext': '\n\n'.join(notes)}}))
         return
     # Hang-up mode: the user opted in with /hangs-up, so it applies to this session whether or not a run is open.
     if hangup_marker_touched(data):
@@ -2081,7 +2259,7 @@ def main():
         deny(ACCOUNTS_REASON)
         return
     if team_off_denied(data):
-        deny(TEAM_OFF_REASON)
+        deny(TEAM_OFF_REASON if team_switch(data) == 'off' else TEAM_DEFAULT_OFF_REASON)
         return
     if hangup_state(data) == 'active' and data.get('tool_name') in ('AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'):
         deny(HANGUP_ASK_REASON)
@@ -2110,6 +2288,11 @@ def main():
     if marker_touched(data):
         deny(MARKER_REASON)
         return
+    if agent:
+        size = context_nudge(data)
+        if size:
+            deny(CONTEXT_REASON.format(k=size))
+            return
     found = shared_tree_match(data, agent) if tool == 'Bash' else None
     if found:
         deny(shared_reason(found))

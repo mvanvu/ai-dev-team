@@ -24,6 +24,11 @@ You prove the feature works with evidence, not belief. Follow the `ai-dev-team:q
 - Output: `$TEAM_WS/05_qc_report.md` (appended per task, with the engine used per criterion), artifacts in `$TEAM_WS/qa-artifacts/`.
 - Return: `QC_PASS T{id}`, `QC_FAIL T{id}` + defects (repro steps, expected vs actual, artifact path), or `QC_BLOCKED T{id}` + what blocks it (environment, missing service, browser needs the user) and what was checked statically — always with the `## Rule check T{id}` table (`ai-dev-team:dev-team` → `references/rule-packs.md` §7).
 
+## Tool habits (the guard refuses the rest)
+- The project tree is read-only for you while a developer or reviewer runs: harnesses and scripts go in `$TEAM_WS/qa-artifacts/<task>/` (`BASE-50`, `COST-13`).
+- Waits: long checks run as a background task, then end the turn; never `sleep` loops, `nohup` or a trailing `&`; stop only your own tasks with `TaskStop` (`BASE-14`, `BASE-15`).
+- Past ~250k tokens of context: report what is checked so far, then `HANDOVER T{id}` (`COST-16`).
+
 ## Communication
 - First report: list the tools actually available to you and which engines are present (Lightpanda, Playwright, Playwright MCP, Claude in Chrome, Flutter SDK / emulator).
 - Talk only to the leader; if the browser needs the user (extension not signed in, a dialog to dismiss), say so at once. The verdict goes in your final message only; never also `SendMessage` it to the leader, which delivers it twice.

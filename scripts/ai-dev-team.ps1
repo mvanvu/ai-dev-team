@@ -59,7 +59,8 @@ function Get-PluginVersion([string]$Market) {
     return [string]@($data.plugins."ai-dev-team@$Market")[0].version
   } catch { return '' }
 }
-# Update-Plugin <seconds, 0 for no limit>: "<old> -> <new>", "<version> is the newest" or why nothing ran
+# Update-Plugin <seconds, 0 for no limit>: "<old> -> <new>", "<version> is the newest" or why nothing ran;
+# each step is announced on the host first, since the marketplace refresh alone can take minutes on a slow network
 function Update-Plugin([int]$Seconds) {
   $m = Get-Market
   if (-not $m) { return 'n-a (running from a checkout)' }
@@ -68,11 +69,15 @@ function Update-Plugin([int]$Seconds) {
   $err = [IO.Path]::GetTempFileName()
   try {
     foreach ($step in @(, @('plugin', 'marketplace', 'update', $m)) + @(, @('plugin', 'update', "ai-dev-team@$m", '-y'))) {
+      [Console]::Error.WriteLine("ai-dev-team: claude $($step -join ' ')...")
       $proc = Start-Process -FilePath $Bin -ArgumentList $step -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
       $done = if ($Seconds -gt 0) { $proc.WaitForExit($Seconds * 1000) } else { $proc.WaitForExit(); $true }
       if (-not $done) { $proc.Kill() }
       if (-not $done -or $proc.ExitCode -ne 0) {
-        return "failed (run: claude plugin marketplace update $m; claude plugin update ai-dev-team@$m)"
+        @(Get-Content -LiteralPath $out, $err -ErrorAction SilentlyContinue) | Select-Object -Last 5 |
+          ForEach-Object { [Console]::Error.WriteLine("  $_") }
+        $why = if (-not $done) { " or took over ${Seconds}s" } else { '' }
+        return "failed$why (run: claude plugin marketplace update $m; claude plugin update ai-dev-team@$m)"
       }
     }
   } finally {
@@ -172,7 +177,7 @@ $second = if ($argv.Count -gt 1) { [string]$argv[1] } else { '' }
 $tail = if ($argv.Count -gt 1) { ($argv[1..($argv.Count - 1)] | ForEach-Object { [string]$_ }) -join ' ' } else { '' }
 switch ($first) {
   'update' {
-    $result = Update-Plugin 0
+    $result = Update-Plugin 180
     "ai-dev-team: plugin $result"
     exit $(if ($result -like 'failed*') { 3 } else { 0 })
   }
@@ -315,8 +320,11 @@ $switchFile = Join-Path $State ".switch\$PID.json"
 $resumeFile = Join-Path $State ".switch\$PID.resume.json"
 $RestartDelay = if ($env:AI_DEV_TEAM_RESTART_DELAY) { [int]$env:AI_DEV_TEAM_RESTART_DELAY } else { 60 }
 $run = @($rest)
+$from = ''
 while ($true) {
   Remove-Item -Force -LiteralPath $switchFile, $resumeFile -ErrorAction SilentlyContinue
+  # a fresh session after a context hand-off names the one it replaces, so the guard moves its hang-up state over
+  if ($from) { $env:AI_DEV_TEAM_FROM_SESSION = $from } else { Remove-Item Env:AI_DEV_TEAM_FROM_SESSION -ErrorAction SilentlyContinue }
   $env:AI_DEV_TEAM_LAUNCHER = '1'
   $env:AI_DEV_TEAM_ACCOUNT = $account
   $env:AI_DEV_TEAM_ROOT = $State
@@ -368,14 +376,22 @@ while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
   if (-not (($target -eq 'default' -or (Test-Name $target)) -and $session -match $SessionRe)) {
     Fail "ignored a broken switch request (account '$target', session '$session')" $code
   }
+  $mode = if ($request -and $request.mode) { [string]$request.mode } else { '' }
+  $from = ''
+  $run = @($keep) + @('--resume', $session)
   if ($requestFile -eq $resumeFile) {
     [Console]::Error.WriteLine("ai-dev-team: Claude Code exited with code $code during a watched run; resuming the conversation in ${RestartDelay}s")
     Start-Sleep -Seconds $RestartDelay
+  }
+  elseif ($mode -eq 'clear') {
+    # the leader handed its context off: a fresh session on the same account resumes the run from the board
+    [Console]::Error.WriteLine('ai-dev-team: context handed off, starting a fresh session')
+    $from = $session
+    $run = @($keep)
   }
   else {
     [Console]::Error.WriteLine("ai-dev-team: $([string](Invoke-Names name $account)) -> $([string](Invoke-Names name $target)), resuming the conversation")
   }
   $account = $target
-  $run = @($keep) + @('--resume', $session)
   if ($prompt) { $run += $prompt }
 }

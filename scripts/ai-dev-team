@@ -81,18 +81,27 @@ try:
 except Exception:
     pass' "$SHARED/plugins/installed_plugins.json" "ai-dev-team@$1"
 }
-# update_plugin <seconds, 0 for no limit>: print "<old> → <new>", "<version> is the newest" or why nothing ran
+# update_plugin <seconds, 0 for no limit>: print "<old> → <new>", "<version> is the newest" or why nothing ran;
+# each step is announced on stderr first, since the marketplace refresh alone can take minutes on a slow network
 update_plugin() {
-  local m old new limit=()
+  local m old new log step limit=()
   m=$(market)
   [ -n "$m" ] || { printf 'n-a (running from a checkout)\n'; return 0; }
   old=$(plugin_version "$m")
   if [ "$1" != 0 ] && command -v timeout >/dev/null 2>&1; then limit=(timeout "$1"); fi
-  if ! ${limit[@]+"${limit[@]}"} "$BIN" plugin marketplace update "$m" >/dev/null 2>&1 ||
-    ! ${limit[@]+"${limit[@]}"} "$BIN" plugin update "ai-dev-team@$m" -y >/dev/null 2>&1; then
-    printf 'failed (run: claude plugin marketplace update %s && claude plugin update ai-dev-team@%s)\n' "$m" "$m"
-    return 3
-  fi
+  log=$(mktemp) || return 3
+  for step in "marketplace update $m" "update ai-dev-team@$m -y"; do
+    printf 'ai-dev-team: claude plugin %s…\n' "$step" >&2
+    # shellcheck disable=SC2086 # the step is split into its words on purpose
+    if ! ${limit[@]+"${limit[@]}"} "$BIN" plugin $step </dev/null >"$log" 2>&1; then
+      [ -s "$log" ] && tail -n 5 "$log" | sed 's/^/  /' >&2
+      rm -f "$log"
+      printf 'failed%s (run: claude plugin marketplace update %s && claude plugin update ai-dev-team@%s)\n' \
+        "${limit:+ or took over $1s}" "$m" "$m"
+      return 3
+    fi
+  done
+  rm -f "$log"
   new=$(plugin_version "$m")
   if [ -n "$new" ] && [ "$new" != "$old" ]; then printf '%s → %s\n' "${old:-?}" "$new"; else printf '%s is the newest\n' "${new:-$old}"; fi
 }
@@ -147,7 +156,7 @@ menu() {
 case ${1-} in
   -h | --help | help) usage; exit 0 ;;
   update)
-    out=$(update_plugin 0)
+    out=$(update_plugin 180)
     code=$?
     printf 'ai-dev-team: plugin %s\n' "$out"
     exit "$code" ;;
@@ -290,9 +299,12 @@ watch_switch() {
   done
 }
 run=(${args[@]+"${args[@]}"})
+from=
 while :; do
   rm -f -- "$switch" "$resume"
   envs=(AI_DEV_TEAM_LAUNCHER=1 "AI_DEV_TEAM_ACCOUNT=$account" "AI_DEV_TEAM_ROOT=$STATE" "AI_DEV_TEAM_SWITCH=$switch" "AI_DEV_TEAM_GLOBAL=$GLOBAL")
+  # a fresh session after a context hand-off names the one it replaces, so the guard moves its hang-up state over
+  if [ -n "$from" ]; then envs+=("AI_DEV_TEAM_FROM_SESSION=$from"); fi
   if [ "$account" = default ]; then
     if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then envs+=("CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR"); fi
   else
@@ -316,17 +328,23 @@ while :; do
   fi
   parsed=$(names read-switch "$request")
   rm -f -- "$switch" "$resume"
-  { IFS= read -r target; IFS= read -r session; IFS= read -r prompt; } <<<"$parsed"
+  { IFS= read -r target; IFS= read -r session; IFS= read -r prompt; IFS= read -r mode; } <<<"$parsed"
   if ! { [ "$target" = default ] || valid_name "$target"; } || ! [[ $session =~ $SESSION_RE ]]; then
     die "ignored a broken switch request (account '${target}', session '${session}')" "$rc"
   fi
+  from=
+  run=(${keep[@]+"${keep[@]}"} --resume "$session")
   if [ "$request" = "$resume" ]; then
     printf 'ai-dev-team: Claude Code exited with code %s during a watched run; resuming the conversation in %ss\n' "$rc" "$RESTART_DELAY" >&2
     sleep "$RESTART_DELAY"
+  elif [ "$mode" = clear ]; then
+    # the leader handed its context off: a fresh session on the same account resumes the run from the board
+    printf 'ai-dev-team: context handed off, starting a fresh session\n' >&2
+    from=$session
+    run=(${keep[@]+"${keep[@]}"})
   else
     printf 'ai-dev-team: %s → %s, resuming the conversation\n' "$(names name "$account")" "$(names name "$target")" >&2
   fi
   account=$target
-  run=(${keep[@]+"${keep[@]}"} --resume "$session")
   if [ -n "$prompt" ]; then run+=("$prompt"); fi
 done

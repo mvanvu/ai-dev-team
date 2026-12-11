@@ -288,7 +288,7 @@ for prompt, state, active in [
     ("also fix the second case", None, True),
     ("hotfix off", "off", False),
     ("hotfix: the button label", "on", True),
-    ("/ai-dev-team:dev-team continue", "off", False),
+    ("/ai-dev-team:on continue", "off", False),
     ("make it a task, not a hotfix", None, False),
 ]:
     got = guard.prompt_check(dict(hook, prompt=prompt))
@@ -417,6 +417,93 @@ try:
 finally:
     with contextlib.suppress(OSError, TypeError):
         os.remove(guard.team_marker(team))
+
+# 9c2: default switch — a launcher session turns the team on at its first prompt; a plain session counts as off
+saved_env = {k: os.environ.pop(k) for k in ("AI_DEV_TEAM_LAUNCHER", guard.NATIVE_ENV, guard.WORKER_ENV) if k in os.environ}
+auto = {"session_id": f"check-plugin-auto-{os.getpid()}", "cwd": str(ROOT)}
+skill_call = dict(auto, tool_name="Skill", tool_input={"skill": "ai-dev-team:dev-team"})
+try:
+    if guard.launcher_prompt(dict(auto, prompt="build the page")) or not guard.team_off_denied(skill_call):
+        problem(GUARD, "default switch: a plain claude session must count as off until /ai-dev-team:on")
+    os.environ["AI_DEV_TEAM_LAUNCHER"] = "1"
+    if guard.launcher_prompt(dict(auto, prompt="/ai-dev-team:off")) or os.path.exists(guard.team_marker(auto)):
+        problem(GUARD, "default switch: a typed /ai-dev-team:off as the first launcher prompt wins over the default")
+    if guard.team_off_denied(skill_call):
+        problem(GUARD, "default switch: a launcher session must count as on before its first prompt")
+    if guard.launcher_prompt(dict(auto, prompt="build the page")) != guard.TEAM_NOTE_AUTO \
+            or guard.team_switch(auto) != "on" or not guard.leading_run(auto):
+        problem(GUARD, "default switch: the first launcher prompt should turn the team on")
+    guard.team_prompt(dict(auto, prompt="/ai-dev-team:off"))
+    if guard.launcher_prompt(dict(auto, prompt="next")) or guard.team_switch(auto) != "off" \
+            or not guard.team_off_denied(skill_call):
+        problem(GUARD, "default switch: a typed /ai-dev-team:off stays off in a launcher session")
+finally:
+    os.environ.pop("AI_DEV_TEAM_LAUNCHER", None)
+    os.environ.update(saved_env)
+    with contextlib.suppress(OSError, TypeError):
+        os.remove(guard.team_marker(auto))
+
+# 9c3: leader hand-off — past ~250k with no agent running, one turn end is sent back (dev-team Phase 0 step 7)
+lead_ctx = {"session_id": f"check-plugin-handoff-{os.getpid()}", "cwd": str(ROOT)}
+def handoff_out(size):
+    with tempfile.TemporaryDirectory() as tmp:
+        tr = Path(tmp) / "t.jsonl"
+        tr.write_text(json.dumps({"type": "assistant", "message": {"role": "assistant", "usage": {
+            "input_tokens": 5, "cache_read_input_tokens": size * 1000, "cache_creation_input_tokens": 0}}}) + "\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            guard.handoff_nudge(lead_ctx, str(tr))
+        return json.loads(out.getvalue())["reason"] if out.getvalue() else ""
+launcher_env = {k: os.environ.pop(k) for k in ("AI_DEV_TEAM_LAUNCHER", "AI_DEV_TEAM_SWITCH") if k in os.environ}
+try:
+    if handoff_out(180):
+        problem(GUARD, "leader hand-off: a leader under ~250k is not sent back")
+    if "/clear" not in handoff_out(270):
+        problem(GUARD, "leader hand-off: a leader past ~250k with no agent running is sent back once, to /clear")
+    if handoff_out(300):
+        problem(GUARD, "leader hand-off: the reminder comes once per session")
+finally:
+    os.environ.update(launcher_env)
+    with contextlib.suppress(OSError):
+        os.remove(os.path.join(tempfile.gettempdir(), f"{guard.CONTEXT_PREFIX}{lead_ctx['session_id']}-leader"))
+
+# 9c4: launcher hand-off — a 🔄 message asks the launcher for a fresh session; the hang-up state moves over
+saved_env = {k: os.environ.pop(k) for k in ("AI_DEV_TEAM_LAUNCHER", "AI_DEV_TEAM_SWITCH", "AI_DEV_TEAM_FROM_SESSION")
+             if k in os.environ}
+old_sid, new_sid = f"check-plugin-old-{os.getpid()}", f"check-plugin-new-{os.getpid()}"
+try:
+    with tempfile.TemporaryDirectory() as tmp:
+        tr = Path(tmp) / "lead.jsonl"
+        tr.write_text(SKILL_LOAD_LINE)
+        switch_file = Path(tmp) / "switch.json"
+        stop = {"session_id": old_sid, "cwd": str(ROOT), "transcript_path": str(tr), "hook_event_name": "Stop"}
+        if guard.launcher_handoff(dict(stop, last_assistant_message="🔄 handing off; next: T4")):
+            problem(GUARD, "launcher hand-off: a plain claude session never writes a switch request")
+        os.environ.update(AI_DEV_TEAM_LAUNCHER="1", AI_DEV_TEAM_SWITCH=str(switch_file))
+        if guard.launcher_handoff(dict(stop, last_assistant_message="T3 done, starting T4")) or switch_file.exists():
+            problem(GUARD, "launcher hand-off: only a message opening with 🔄 asks for a fresh session")
+        guard.team_prompt(dict(stop, prompt="/ai-dev-team:on"))
+        if not guard.launcher_handoff(dict(stop, last_assistant_message="🔄 handing off; next: T4")) \
+                or json.loads(switch_file.read_text()).get("mode") != "clear":
+            problem(GUARD, "launcher hand-off: a leader's 🔄 message should write a clear request for the launcher")
+        if "🔄" not in handoff_out(270):
+            problem(GUARD, "launcher hand-off: the reminder in a launcher session asks for a 🔄 message, not /clear")
+        guard._write_hangup({"session_id": old_sid, "cwd": str(ROOT)}, "active")
+        os.environ["AI_DEV_TEAM_FROM_SESSION"] = old_sid
+        guard.hangup_carry({"session_id": new_sid, "cwd": str(ROOT)})
+        if guard.hangup_state({"session_id": new_sid}) != "active" or guard.hangup_state({"session_id": old_sid}):
+            problem(GUARD, "launcher hand-off: the fresh session should take over the hang-up state")
+finally:
+    for k in ("AI_DEV_TEAM_LAUNCHER", "AI_DEV_TEAM_SWITCH", "AI_DEV_TEAM_FROM_SESSION"):
+        os.environ.pop(k, None)
+    os.environ.update(saved_env)
+    for sid in (old_sid, new_sid):
+        with contextlib.suppress(OSError, TypeError):
+            os.remove(guard.hangup_marker({"session_id": sid}))
+        with contextlib.suppress(OSError, TypeError):
+            os.remove(guard.team_marker({"session_id": sid}))
+    with contextlib.suppress(OSError):
+        os.remove(os.path.join(tempfile.gettempdir(), f"{guard.CONTEXT_PREFIX}{lead_ctx['session_id']}-leader"))
 
 # 9d: accounts — no tool call reads or changes the launcher's account folders; the launcher keeps logins apart
 for inp, want in [
@@ -683,6 +770,14 @@ with tempfile.TemporaryDirectory() as tmp:
         '  v=$(cat "$NEXT"); echo "{\\"plugins\\": {\\"ai-dev-team@mk\\": [{\\"version\\": \\"$v\\"}]}}" > "$INSTALLED"\n'
         '  [ -n "${REWRITE:-}" ] && printf "\\n" >> "$REWRITE"\n'
         "fi\n"
+        'if [ -n "${FAIL:-}" ] && [ "$1 $2" = "plugin marketplace" ]; then echo "fetch refused" >&2; exit 1; fi\n'
+        # a session that hands its context off once: the guard's clear request, then a fresh run that logs its origin
+        'if [ -n "${CLEAR:-}" ] && [ "$1" != plugin ]; then\n'
+        '  echo "from=${AI_DEV_TEAM_FROM_SESSION:-}" >> "$LOG"\n'
+        '  if [ ! -e "$CLEAR" ]; then : > "$CLEAR"\n'
+        '    printf \'{"account": "default", "session": "sess-0001-old", "prompt": "/ai-dev-team:on continue", "mode": "clear"}\' > "$AI_DEV_TEAM_SWITCH"\n'
+        "  fi\n"
+        "fi\n"
         "exit 0\n")
     fake.chmod(0o755)
     nxt = Path(tmp) / "next"
@@ -696,10 +791,24 @@ with tempfile.TemporaryDirectory() as tmp:
     if now.returncode != 0 or now.stdout.strip() != "ai-dev-team: plugin 1.0.1 → 1.0.2" \
             or calls() != ["plugin marketplace update mk", "plugin update ai-dev-team@mk -y"]:
         problem(LAUNCHER, f"ai-dev-team update: {now.returncode} {now.stdout!r} {calls()}")
+    if now.stderr.count("ai-dev-team: claude plugin ") != 2:
+        problem(LAUNCHER, f"ai-dev-team update: each step must be announced on stderr: {now.stderr!r}")
+    log.unlink()
+    bad = launch("update", FAIL="1")
+    if bad.returncode != 3 or "  fetch refused" not in bad.stderr or not bad.stdout.startswith("ai-dev-team: plugin failed") \
+            or calls() != ["plugin marketplace update mk"]:
+        problem(LAUNCHER, f"ai-dev-team update failure: {bad.returncode} {bad.stdout!r} {bad.stderr!r} {calls()}")
     log.unlink()
     launch("--model", "opus")
     if calls() != ["--model opus"]:
         problem(LAUNCHER, f"ai-dev-team start: no plugin update before a session: {calls()}")
+    log.unlink()
+    cleared = launch("--model", "opus", "build it", CLEAR=str(Path(tmp) / "cleared"))
+    if calls() != ["--model opus build it", "from=", "--model opus /ai-dev-team:on continue", "from=sess-0001-old"] \
+            or "context handed off" not in cleared.stderr:
+        problem(LAUNCHER, f"ai-dev-team context hand-off: a clear request should start a fresh session (no --resume, "
+                          f"the old one named): {calls()} {cleared.stderr!r}")
+
 # a folder marketplace is read in place, never copied: install.sh, the launcher and plugin-update.sh find it there
 with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp) / "home"
@@ -743,7 +852,7 @@ with tempfile.TemporaryDirectory() as tmp:
         problem(SKILLS / "project-profiling" / "references" / "plugin-update.sh", f"plugin-update.sh must update a folder marketplace: {pu.stdout!r}")
 
 for path, names in ((ROOT / "scripts" / "ai-dev-team.ps1", ("auth login", "Junction", "HardLink", "$Mark", "--resume", "team-accounts.py",
-                                                     "'rename'", "Invoke-Names settle", "AI_DEV_TEAM_GLOBAL", "Update-Plugin 0", "$resumeFile", "AI_DEV_TEAM_RESTART_DELAY")),
+                                                     "'rename'", "Invoke-Names settle", "AI_DEV_TEAM_GLOBAL", "Update-Plugin 180", "$resumeFile", "AI_DEV_TEAM_RESTART_DELAY")),
                     (ROOT / "install.ps1", ("plugin install $Plugin --scope user", "ai-dev-team.ps1", "'User'", "-Uninstall"))):
     if not all(n in path.read_text() for n in names):
         problem(path, f"Windows script must keep {names}")
@@ -816,7 +925,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 # 12-14 run the real hook entry point (`python3 -I -S hooks/leader-guard.py`) with a PreToolUse / Stop /
 # UserPromptSubmit event and the env the case names; the vr-ide env names are always removed first.
-TEAM_ENV = ("AI_DEV_TEAM_NATIVE", "AI_DEV_TEAM_WORKER")
+TEAM_ENV = ("AI_DEV_TEAM_NATIVE", "AI_DEV_TEAM_WORKER", "AI_DEV_TEAM_LAUNCHER")
 
 
 def hook_out(event, env=None):
@@ -1067,7 +1176,28 @@ with tempfile.TemporaryDirectory() as tmp:
     ]
     for n, call in enumerate(RUN_DENIED):
         expect_hook(dict(lead, **call), True, f"AC-T10 reference: leader call {n} is denied in a run")
-        expect_hook(dict(plain, **call), False, f"AC-T10: plain session call {n}")
+        # a team agent is the one call refused there too: a plain claude session counts as team off
+        team_call = call.get("tool_name") == "Agent"
+        expect_hook(dict(plain, **call), team_call, f"AC-T10: plain session call {n}")
+        if team_call and "plain `claude`" not in hook_reason(dict(plain, **call)):
+            problem(GUARD, "default switch: a plain session's refusal must name the default, not a typed off")
+    # COST-16: a team agent past ~250k tokens has its next call refused once; notes writes and later calls pass
+    usage = lambda k: json.dumps({"type": "assistant", "message": {"role": "assistant", "usage": {
+        "input_tokens": 10, "cache_read_input_tokens": k * 1000, "cache_creation_input_tokens": 0}}}) + "\n"
+    for aid, size in (("ctxbig", 260), ("ctxsmall", 120)):
+        Path(tmp, "lead", "subagents", f"agent-{aid}.jsonl").write_text(usage(40) + usage(size))
+    big = dict(dev, agent_id="ctxbig", transcript_path=os.path.join(tmp, "lead", "subagents", "agent-ctxbig.jsonl"))
+    small = dict(big, agent_id="ctxsmall", transcript_path=os.path.join(tmp, "lead", "subagents", "agent-ctxsmall.jsonl"))
+    try:
+        expect_hook(bash(small, "ls src"), False, "COST-16: an agent under ~250k is not nudged")
+        expect_hook(dict(big, **write(os.path.join(ws, "04_dev_T1.md"))), False, "COST-16: the notes write passes")
+        if "COST-16" not in hook_reason(bash(big, "ls src")):
+            problem(GUARD, "COST-16: the first call of an agent past ~250k should be refused once")
+        expect_hook(bash(big, "ls src"), False, "COST-16: only one call is refused")
+    finally:
+        for aid in ("ctxbig", "ctxsmall"):
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(tempfile.gettempdir(), f"{guard.CONTEXT_PREFIX}{lead_sid}-{aid}"))
     for n, call in enumerate(RUN_DENIED[:4]):
         expect_hook(dict(dev, **call), True, f"AC-T10 reference: leader's agent call {n} is denied in a run")
         expect_hook(dict(plain_agent, **call), False, f"AC-T10: plain session's agent call {n}")

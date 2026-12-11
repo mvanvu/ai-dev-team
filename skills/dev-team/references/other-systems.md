@@ -31,7 +31,7 @@ Assigning a record to the user, granting a role, resetting a demo password, runn
 A value changed only to make a test possible (a site URL or host set to a LAN address for a phone, a CORS origin, a port, a style switched to try a preset) is written to `$TEAM_STATE/local.md` under `## Temporary` with its old value and how to undo it, and reverted when the device preview stops, the check ends or the user says done. Phase 0 lists any entry still there and asks whether to revert it.
 
 ## 7. Renaming or moving the project folder
-Done only before agents start or at a stop point: the session keeps the old folder as its directory, so hooks, bang commands and new agents start in a path that no longer holds the project. After the move, the leader tells the user to exit, start `claude` in the new folder and resume the run there (`/ai-dev-team:dev-team continue`); until then every brief and command uses the new absolute path.
+Done only before agents start or at a stop point: the session keeps the old folder as its directory, so hooks, bang commands and new agents start in a path that no longer holds the project. After the move, the leader tells the user to exit, start `claude` in the new folder and resume the run there (`/ai-dev-team:on continue`); until then every brief and command uses the new absolute path.
 
 ## 8. Self-hosted run
 When the product under test hosts this run's own session (the editor, terminal or agent host the leader and agents run inside), its installed copy is live production for the run — a defect in it can stop the leader itself. The leader checks this item on every verdict, install, board line and brief of such a run:

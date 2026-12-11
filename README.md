@@ -24,7 +24,7 @@ Remove it with `bash install.sh --uninstall` (Windows: `install.ps1 -Uninstall`)
 
 ## Use
 
-Open a project and start Claude Code with `ai-dev-team` (or plain `claude`).
+Open a project and start Claude Code with `ai-dev-team`: the team is on from your first prompt, and when the leader's context grows large it hands off to a fresh session by itself. A session started with plain `claude` starts with the team off; `/ai-dev-team:on` turns it on.
 
 | Command | What it does |
 |---|---|
@@ -36,7 +36,7 @@ Open a project and start Claude Code with `ai-dev-team` (or plain `claude`).
 | `/ai-dev-team:update` | download the newest plugin version, then type `/reload-plugins` when no agent runs |
 | `/ai-dev-team:account <name>` | switch this session to another Claude account (see below) |
 
-Without a command, requests such as "build feature X", "fix this bug" or "review this branch" also start the team. Say `hotfix` to let the session edit files directly for a small fix, and `hotfix off` to end it.
+With the team on, requests such as "build feature X", "fix this bug" or "review this branch" go to the team. Say `hotfix` to let the session edit files directly for a small fix, and `hotfix off` to end it.
 
 While it works, every message starts with a board line (done · running · waiting), designs come as Artifact links for your approval before screens are built, and nothing is committed or pushed unless you ask.
 
