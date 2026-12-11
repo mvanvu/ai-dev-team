@@ -367,7 +367,8 @@ if json.loads((ROOT / "hooks" / "hooks.json").read_text()).get("modules", []) !=
     problem(ENTRY_MODULE, "hooks.json must list the one hooks module ./register.tsx under modules")
 if not all(name in entry_src for name in ("registerHangUp(on)", "registerAccounts(on)", "registerWatchdog(on)", "hangUpStart($)",
                                           "accountsStart($)", "watchdogStart($)", "'turn.step'", "accountsStep($, e)",
-                                          "watchdogStep()", "classic.StopFailure", "watchdogStopFailure(", "accountsStopFailure(")):
+                                          "watchdogStep()", "classic.StopFailure", "watchdogStopFailure(")) \
+        or "accountsStopFailure" in entry_src:
     problem(ENTRY_MODULE, "register.tsx must register the hang-up label, the accounts module and the watchdog, run their "
                           "starts, and own the one turn.step and StopFailure hook that feeds both")
 if not (guard.HANGUP_PREFIX in label_src and os.path.join(".local", "state", "ai-dev-team") in label_src
@@ -407,6 +408,12 @@ try:
             if guard.team_session(dict(team, agent_id=name, transcript_path=str(agent_tr))) != want:
                 problem(GUARD, f"team switch off: an agent started {name} the switch should "
                                f"{'keep' if want else 'lose'} its agent rules")
+    # /ai-dev-team:resume turns the team on like /on, with its own note; Claude Code's own /resume does not
+    if guard.team_prompt(dict(team, prompt="/resume")) or guard.team_switch(team) != "off":
+        problem(GUARD, "team switch: Claude Code's own /resume must not set it")
+    if guard.team_prompt(dict(team, prompt="/ai-dev-team:resume")) != guard.TEAM_NOTE_RESUME or guard.team_switch(team) != "on":
+        problem(GUARD, "team switch: /ai-dev-team:resume should turn the team on with the resume note")
+    guard.team_prompt(dict(team, prompt="/ai-dev-team:off"))
     guard.team_prompt(dict(team, prompt="<command-message>ai-dev-team:on</command-message>\n<command-name>/ai-dev-team:on</command-name>"))
     if guard.team_switch(team) != "on" or not guard.leading_run(team):
         problem(GUARD, "team switch: a typed /ai-dev-team:on should make the session a leader")
@@ -673,6 +680,76 @@ with tempfile.TemporaryDirectory() as tmp:
     creds.write_text('{"shared": 1}')
     if (stale, real, old) != ("default", "real@example.com", "default") or "login:u9:o9>login:u1:o1" not in moves:
         problem(LAUNCHER, f"team-accounts.py identity by credential: {stale!r} {real!r} {old!r} {sorted(moves)}")
+    # the launcher's limit watcher: only a main-loop usage limit written after the launch asks for a switch, to the
+    # signed-in account with the most quota left; spent, unsigned and recently left accounts are passed over
+    import importlib.util
+    import threading
+    spec = importlib.util.spec_from_file_location("team_accounts", ROOT / "scripts" / "team-accounts.py")
+    ta = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ta)
+    lw = Path(tmp) / "limit"
+    lstate, lshared, lcwd = lw / "accounts", lw / "claude", lw / "project"
+    for folder in (lstate / ".quota", lshared / "sessions", lshared / "projects" / "-p", lcwd):
+        folder.mkdir(parents=True)
+    for acc, pct, signed in (("cur", 10, True), ("spent", 99, True), ("fresh", 40, True), ("calm", 5, False)):
+        (lstate / acc).mkdir()
+        if signed:
+            (lstate / acc / ta.MARK).write_text("")
+        (lstate / ".quota" / f"{acc}.json").write_text(json.dumps({"email": f"{acc}@example.com", "windows": [
+            {"kind": "five_hour", "pct": pct, "resetsAt": "2999-01-01T00:00:00Z"}]}))
+    (lstate / ".quota" / "default.json").write_text(json.dumps({"email": "", "windows": [
+        {"kind": "seven_day", "pct": 97, "resetsAt": "2999-01-01T00:00:00Z"}]}))
+    since = 1_000_000
+    (lshared / "sessions" / "11.json").write_text(json.dumps({"pid": 11, "sessionId": "sess-limit-1", "cwd": str(lcwd), "startedAt": since + 5}))
+    (lshared / "sessions" / "12.json").write_text(json.dumps({"pid": 12, "sessionId": "sess-other-2", "cwd": str(lcwd), "startedAt": since - 5}))
+    hit = lambda **extra: json.dumps({"type": "assistant", "error": "rate_limit", "isApiErrorMessage": True, **extra,
+                                      "message": {"content": [{"type": "text", "text": "You've hit your 5-hour limit"}]}}) + "\n"
+    log_path = lshared / "projects" / "-p" / "sess-limit-1.jsonl"
+    log_path.write_text(hit())  # a limit of the resumed conversation's past
+    (lshared / "projects" / "-p" / "sess-other-2.jsonl").write_text("")
+    accts = ta.Accounts(str(lstate), str(lw / "global.json"))
+    sw = lw / "switch.json"
+    def watch(lines, rounds=30, stall=120):
+        def later():
+            time.sleep(0.15)
+            with open(log_path, "a") as fh:
+                fh.write("".join(lines))
+        writer = threading.Thread(target=later)
+        writer.start()
+        ta.watch_limit(accts, "cur", str(sw), str(lcwd), str(lshared), since, poll=0.02, rounds=rounds, stall=stall)
+        writer.join()
+        return json.loads(sw.read_text()) if sw.exists() else None
+    quiet = watch([hit(isSidechain=True), json.dumps({"type": "assistant", "error": "server_error"}) + "\n"])
+    asked = watch([hit()])
+    auto_note = json.loads((lstate / ".auto.json").read_text()) if (lstate / ".auto.json").exists() else {}
+    if quiet is not None or not asked or asked.get("account") != "fresh" or asked.get("session") != "sess-limit-1" \
+            or "usage limit" not in asked.get("prompt", "") or "cur" not in auto_note.get("tried", {}) or len(auto_note.get("switches", [])) != 1:
+        problem(LAUNCHER, f"watch-limit must switch a main-loop usage limit to the account with quota left: {quiet} {asked} {auto_note}")
+    sw.unlink(missing_ok=True)
+    (lstate / ".auto.json").write_text(json.dumps({"enabled": False}))
+    if watch([hit()]) is not None:
+        problem(LAUNCHER, "watch-limit must not switch while /ai-dev-team:account auto off")
+    (lstate / ".auto.json").write_text(json.dumps({"enabled": True, "tried": {"fresh": time.time() * 1000}, "switches": []}))
+    if watch([hit()]) is not None:
+        problem(LAUNCHER, "watch-limit must not pick an account an automatic switch left within the hour")
+    # an API error Claude Code did not name a usage limit counts as one only with the quota line near full and the
+    # session silent since
+    other_error = [json.dumps({"type": "assistant", "error": "unknown", "isApiErrorMessage": True,
+                               "message": {"content": [{"type": "text", "text": "API Error"}]}}) + "\n"]
+    def cur_quota(pct):
+        (lstate / ".quota" / "cur.json").write_text(json.dumps({"email": "cur@example.com", "windows": [
+            {"kind": "five_hour", "pct": pct, "resetsAt": "2999-01-01T00:00:00Z"}]}))
+        (lstate / ".auto.json").write_text(json.dumps({"enabled": True}))
+    cur_quota(50)
+    calm = watch(other_error, stall=0.05)
+    cur_quota(92)
+    stalled = watch(other_error, rounds=40, stall=0.1)
+    if calm is not None or not stalled or stalled.get("account") != "fresh":
+        problem(LAUNCHER, f"watch-limit: a stalled API error switches only with the quota near full: {calm} {stalled}")
+    sw.unlink(missing_ok=True)
+    for name in ("watch-limit", '"$SHARED"', 'limiter=$!', 'kill "$watcher" "$limiter"'):
+        if name not in LAUNCHER.read_text():
+            problem(LAUNCHER, f"the launcher must run the limit watcher beside Claude Code ({name})")
     # a switch request stops a claude that never exits on its own (an exit dialog no one answers) and its children
     blocked = Path(tmp) / "blocked-claude"
     blog = Path(tmp) / "blog"
@@ -852,11 +929,12 @@ with tempfile.TemporaryDirectory() as tmp:
         problem(SKILLS / "project-profiling" / "references" / "plugin-update.sh", f"plugin-update.sh must update a folder marketplace: {pu.stdout!r}")
 
 for path, names in ((ROOT / "scripts" / "ai-dev-team.ps1", ("auth login", "Junction", "HardLink", "$Mark", "--resume", "team-accounts.py",
-                                                     "'rename'", "Invoke-Names settle", "AI_DEV_TEAM_GLOBAL", "Update-Plugin 180", "$resumeFile", "AI_DEV_TEAM_RESTART_DELAY")),
+                                                     "'rename'", "Invoke-Names settle", "AI_DEV_TEAM_GLOBAL", "Update-Plugin 180", "$resumeFile", "AI_DEV_TEAM_RESTART_DELAY",
+                                                     "watch-limit", "$limiter")),
                     (ROOT / "install.ps1", ("plugin install $Plugin --scope user", "ai-dev-team.ps1", "'User'", "-Uninstall"))):
     if not all(n in path.read_text() for n in names):
         problem(path, f"Windows script must keep {names}")
-for name in ("'StatusLine'", "loadColor", "fetchUsage", "resetClock", "accountsStep", "quotaResetAt", "await next(e)", "accountsStart", "registerAccounts", "'ai-dev-team:account'", "accountsStopFailure", "session.measure", "AI_DEV_TEAM_SWITCH"):
+for name in ("'StatusLine'", "loadColor", "fetchUsage", "resetClock", "accountsStep", "quotaResetAt", "await next(e)", "accountsStart", "registerAccounts", "'ai-dev-team:account'", "session.measure", "AI_DEV_TEAM_SWITCH"):
     if name not in (ROOT / "hooks" / "accounts.tsx").read_text():
         problem(ROOT / "hooks" / "accounts.tsx", f"accounts module must carry {name}")
 
@@ -1314,6 +1392,44 @@ for path in docs:
         if key in seen and seen[key] != path:
             problem(path, f"sentence also in {seen[key].relative_to(ROOT)} — keep one copy, point to it: {key[:80]!r}")
         seen.setdefault(key, path)
+
+# pause.sh: a pause pushes the work as it is without touching the checkout, refuses a secret file, and a restore in
+# another clone (on a branch that moved on) puts the work and the worktree back
+PAUSE = SKILLS / "project-profiling" / "references" / "pause.sh"
+with tempfile.TemporaryDirectory() as tmp:
+    genv = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    genv.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e",
+                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    sh = lambda cmd, cwd: subprocess.run(cmd, shell=True, cwd=cwd, env=genv, capture_output=True, text=True)
+    t = Path(tmp)
+    sh("git init -q --bare remote.git && git clone -q remote.git a && mkdir x && git clone -q remote.git x/c", t)
+    a, c = t / "a", t / "x" / "c"
+    sh("git checkout -q -b dev && echo one > f.txt && echo gone > d.txt && git add f.txt d.txt && git commit -qm init "
+       "&& git push -q -u origin dev && git worktree add -q -b task-1 ../wt-a/t1 && echo w > ../wt-a/t1/n.txt "
+       "&& echo two >> f.txt && git add f.txt && rm d.txt && echo u > u.txt", a)
+    before = sh("git status --porcelain", a).stdout
+    sh("echo K=1 > .env", a)
+    secret = sh(f"bash {PAUSE} save", a)
+    sh("rm .env", a)
+    saved = sh(f"bash {PAUSE} save", a)
+    sh("git fetch -q && git checkout -q dev && echo o > o.txt && git add o.txt && git commit -qm later", c)
+    restored = sh(f"bash {PAUSE} restore", c)
+    after = sh("git status --porcelain", c).stdout
+    if secret.returncode != 2 or ".env" not in secret.stderr:
+        problem(PAUSE, f"pause.sh save must refuse a secret file: {secret.returncode} {secret.stderr!r}")
+    if saved.returncode != 0 or sh("git status --porcelain", a).stdout != before:
+        problem(PAUSE, f"pause.sh save must push and leave the checkout as it was: {saved.returncode} {saved.stderr!r}")
+    if restored.returncode != 0 or sorted(after.split("\n")) != sorted(before.replace("M  f.txt", " M f.txt").split("\n")) \
+            or not (t / "x" / "wt-a" / "t1" / "n.txt").exists():
+        problem(PAUSE, f"pause.sh restore must put the work back as uncommitted changes: {restored.stderr!r} {after!r} {before!r}")
+    if sh(f"bash {PAUSE} restore", c).returncode != 2:
+        problem(PAUSE, "pause.sh restore must refuse a checkout with changes of its own")
+    if sh(f"bash {PAUSE} drop", c).returncode != 0 or "pause" in sh("git ls-remote --heads origin", c).stdout:
+        problem(PAUSE, "pause.sh drop must delete the pause branches on the remote")
+for path, names in ((SKILLS / "pause" / "SKILL.md", ("pause.sh save", "## Paused", "resume:")),
+                    (SKILLS / "resume" / "SKILL.md", ("pause.sh restore", "pause.sh drop", "ai-dev-team:dev-team"))):
+    if not all(n in path.read_text() for n in names):
+        problem(path, f"must keep {names}")
 
 if problems:
     print("\n".join(problems))

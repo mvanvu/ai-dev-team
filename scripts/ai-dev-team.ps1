@@ -1,6 +1,6 @@
 # ai-dev-team for Windows (PowerShell 5.1 or 7): the same launcher as scripts/ai-dev-team.
-# Runs Claude Code on one of the user's accounts and, when the ai-dev-team plugin asks (/ai-dev-team:account <name>, or a
-# usage limit), starts it again on another account with the same conversation resumed. Each account keeps its own
+# Runs Claude Code on one of the user's accounts and, when the user asks (/ai-dev-team:account <name>) or a turn ends on a
+# usage limit, starts it again on another account with the same conversation resumed. Each account keeps its own
 # login in its own folder; every other entry of the Claude folder is linked to the shared one (folders by junction,
 # files by symbolic link, or a hard link where Windows allows no symbolic link), so a switch touches no other session.
 $ErrorActionPreference = 'Stop'
@@ -357,9 +357,14 @@ while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
   $watcher = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -PassThru -ArgumentList @(
     '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand',
     [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($watch)))
+  # a turn that ends on a usage limit: the helper picks another account and writes the switch request
+  $since = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 2000
+  $limiter = Start-Process -FilePath $Py -WindowStyle Hidden -PassThru -ArgumentList @('-I', "`"$Helper`"", "`"$State`"",
+    "`"$Global`"", 'watch-limit', $account, "`"$switchFile`"", "`"$((Get-Location).Path)`"", "`"$Shared`"", "$since")
   & $Bin @run
   $code = $LASTEXITCODE
   if ($watcher -and -not $watcher.HasExited) { Stop-Process -Id $watcher.Id -Force -ErrorAction SilentlyContinue }
+  if ($limiter -and -not $limiter.HasExited) { Stop-Process -Id $limiter.Id -Force -ErrorAction SilentlyContinue }
   Set-Config $OrigConfig
   $requestFile = $switchFile
   if (-not (Test-Path -LiteralPath $switchFile)) {

@@ -11,8 +11,6 @@ import type { Register } from 'claude-code'
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$/
 const BAR = 8
 const SPENT = 95 // a window at or past this percent counts as spent
-const AUTO_MAX = 4 // automatic switches per hour
-const RETRY_MS = 60 * 60 * 1000 // an account an automatic switch left is not picked again within this
 const SHORT: Record<string, string> = { five_hour: '5h', seven_day: '7d', fable: 'Fable' }
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1'
 const PROFILE_URL = 'https://api.anthropic.com/api/oauth/profile'
@@ -24,7 +22,6 @@ const INSTALL = 'https://raw.githubusercontent.com/mvanvu/ai-dev-team/master'
 // the launcher stops every agent and background task of the old process, so the resumed turn records and restarts them
 const STOPPED = 'Every agent and background task of the previous process was stopped. If any was running, first record ' +
   'where it stood (in an open dev-team run: one line in decisions.md and the board rows of the interrupted tasks), then start it again.'
-const CONTINUE = `The account was switched after a usage limit. ${STOPPED} Then continue the work where it stopped.`
 const MANUAL = `The account was switched by the user's command. ${STOPPED} If nothing was running, only wait for the user.`
 
 type Window = { kind: string; pct: number; resetsAt?: string }
@@ -268,11 +265,6 @@ export function accountsStep($: any, e: { agentId?: string; model: string; effor
   }
 }
 
-// classic.StopFailure (one hook for the plugin, in register.tsx): a usage limit asks for a switch to another account
-export async function accountsStopFailure($: any, error: string): Promise<void> {
-  if (error === 'rate_limit') await autoSwitch($)
-}
-
 // when the spent quota windows (session's or usage API's) have all reset, in ms; undefined when none is spent
 export function quotaResetAt(): number | undefined {
   let at: number | undefined
@@ -303,50 +295,6 @@ async function requestSwitch($: any, target: string, prompt = '', shown = target
     void $.command.run({ command: 'exit' }).catch(() => $.ui.toast(`Type /exit: ai-dev-team then resumes on ${shown}.`))
   })
   return `Switching to ${shown}: running agents and tasks are stopped, then Claude Code restarts on it and resumes this conversation.`
-}
-
-async function spent($: any, name: string, email: string): Promise<number | undefined> {
-  const note = await readJson<{ email: string; windows: Window[] }>($, `${root}/.quota/${name}.json`, { email: '', windows: [] })
-  // a note from another login of the same folder id (a default session on another config folder) is not this one's
-  if (note.email && email && note.email.toLowerCase() !== email.toLowerCase()) return 0
-  let worst = 0
-  for (const w of note.windows) {
-    const resets = w.resetsAt ? Date.parse(w.resetsAt) : NaN
-    if (w.pct >= SPENT && !(resets <= Date.now())) return undefined
-    if (!(resets <= Date.now())) worst = Math.max(worst, w.pct)
-  }
-  return worst
-}
-
-async function autoSwitch($: any): Promise<void> {
-  if (!switchFile) return
-  const path = `${root}/.auto.json`
-  const auto = await readJson<Auto>($, path, { enabled: true, tried: {}, switches: [] })
-  if (!auto.enabled) return
-  const now = Date.now()
-  auto.switches = auto.switches.filter(t => now - t < 3_600_000)
-  if (auto.switches.length >= AUTO_MAX) {
-    $.ui.toast(`Usage limit on ${accountName || account}: ${AUTO_MAX} automatic switches this hour already, so none now.`)
-    return
-  }
-  auto.tried[account] = now
-  windows = windows.map(w => (w.kind === 'five_hour' ? { ...w, pct: Math.max(w.pct, 100) } : w))
-  await saveQuota($)
-  let best: { id: string; name: string; load: number } | undefined
-  for (const a of await accounts($)) {
-    if (a.id === account || !a.signedIn || now - (auto.tried[a.id] ?? 0) < RETRY_MS) continue
-    const load = await spent($, a.id, a.email)
-    if (load !== undefined && (!best || load < best.load)) best = { id: a.id, name: a.name, load }
-  }
-  if (!best) {
-    await $.fs.write(path, JSON.stringify(auto)).catch(() => undefined)
-    $.ui.toast(`Usage limit on ${accountName || account}: no other signed-in account has quota left.`)
-    return
-  }
-  auto.switches.push(now)
-  await $.fs.write(path, JSON.stringify(auto)).catch(() => undefined)
-  const from = accountName || account
-  await requestSwitch($, best.id, `${CONTINUE} (${from} → ${best.name})`, best.name)
 }
 
 // run by the plugin's one session.start hook (register.tsx)

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# ai-dev-team: runs Claude Code on one of the user's accounts and, when the ai-dev-team plugin asks (/ai-dev-team:account <name>,
-# or a usage limit), starts it again on another account with the same conversation resumed.
+# ai-dev-team: runs Claude Code on one of the user's accounts and, when the user asks (/ai-dev-team:account <name>) or a
+# turn ends on a usage limit, starts it again on another account with the same conversation resumed.
 # Each account keeps its own login in its own folder; every other entry of the Claude folder is linked to the shared
 # one, so skills, plugins, settings, memory and conversations are the same on every account and no other session is
-# touched by a switch. The plugin writes the switch request to $AI_DEV_TEAM_SWITCH; this script alone acts on it.
+# touched by a switch. The plugin (a user's switch or a context hand-off) or the helper's limit watcher writes the
+# switch request to $AI_DEV_TEAM_SWITCH; this script alone acts on it.
 set -u
 
 STATE="${AI_DEV_TEAM_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/ai-dev-team/accounts}"
@@ -315,10 +316,13 @@ while :; do
   names approve-moves "$account" >/dev/null 2>&1
   watch_switch &
   watcher=$!
+  # a turn that ends on a usage limit: the helper picks another account and writes the switch request
+  python3 -I "$HELPER" "$STATE" "$GLOBAL" watch-limit "$account" "$switch" "$PWD" "$SHARED" "$(($(date +%s) * 1000 - 2000))" </dev/null >/dev/null 2>&1 &
+  limiter=$!
   env -u CLAUDE_CONFIG_DIR "${envs[@]}" "$BIN" ${run[@]+"${run[@]}"}
   rc=$?
-  kill "$watcher" 2>/dev/null
-  wait "$watcher" 2>/dev/null
+  kill "$watcher" "$limiter" 2>/dev/null
+  wait "$watcher" "$limiter" 2>/dev/null
   if [ -f "$switch" ]; then
     request=$switch
   else

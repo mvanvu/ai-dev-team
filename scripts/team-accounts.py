@@ -26,16 +26,32 @@ usage: team-accounts.py <state> <shared global config> <command> [args]
   copy-config <src> <dst>     write the global config without its sign-in
   read-switch <file>          print the switch request's account, session, prompt and mode, one per line
   approve-moves <id>          let a session another of the accounts started go on in <id> without Claude Code asking
+  watch-limit <id> <switch file> <cwd> <shared Claude folder> <since ms>
+                              run beside the session the launcher started (until it is stopped): when a turn of that
+                              session ends on a usage limit, pick the signed-in account with the most quota left and
+                              write the switch request; the launcher then resumes the conversation on it
 """
+import glob
 import json
 import os
 import re
 import sys
+import time
 
 ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$')
 MARK = '.team-signed-in'
 RESERVED = {'list', 'auto', 'cancel', 'setup', 'rename', 'login', 'remove', 'help'}
 SIGN_IN_KEYS = ('oauthAccount', 'primaryApiKey', 'customApiKeyResponses')
+SPENT = 95  # a quota window at or past this percent counts as spent
+AUTO_MAX = 4  # automatic switches per hour
+RETRY_MS = 60 * 60 * 1000  # an account an automatic switch left is not picked again within this
+LIMIT_TEXT = re.compile(r'limit', re.I)
+NEAR = 90  # with a stalled API error, a quota window this full counts as the limit
+STALL_S = 120  # how long a session stays silent after an API error before that error counts as the limit
+STOPPED = ('Every agent and background task of the previous process was stopped. If any was running, first record '
+           'where it stood (in an open dev-team run: one line in decisions.md and the board rows of the interrupted '
+           'tasks), then start it again.')
+CONTINUE = f'The account was switched after a usage limit. {STOPPED} Then continue the work where it stopped.'
 
 
 def load_json(path, fallback):
@@ -232,6 +248,178 @@ def copy_config(src, dst):
         json.dump(data, fh, indent=2)
 
 
+def write_json(path, data):
+    tmp = f'{path}.team-{os.getpid()}'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+        json.dump(data, fh)
+    os.replace(tmp, path)
+
+
+def parse_ms(stamp):
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(str(stamp).replace('Z', '+00:00')).timestamp() * 1000
+    except (TypeError, ValueError):
+        return None
+
+
+# the highest share of a quota window still running on the account's note; None while one is spent
+def spent(accounts, account, now):
+    note = accounts.note(account)
+    email = accounts.email(account)
+    if note.get('email') and email and str(note['email']).lower() != email.lower():
+        return 0
+    worst = 0
+    for window in note.get('windows') or []:
+        if not isinstance(window, dict):
+            continue
+        resets = parse_ms(window.get('resetsAt'))
+        running = resets is None or resets > now
+        pct = float(window.get('pct') or 0)
+        if pct >= SPENT and running:
+            return None
+        if running:
+            worst = max(worst, pct)
+    return worst
+
+
+# the automatic switch after a usage limit: the signed-in account (not this one, not left within RETRY_MS) with the
+# most quota left; None when switching is off, AUTO_MAX switches this hour are done, or every other account is spent
+def pick(accounts, account, now):
+    path = os.path.join(accounts.state, '.auto.json')
+    auto = load_json(path, {})
+    if auto.get('enabled') is False:
+        return None
+    tried = auto.get('tried') if isinstance(auto.get('tried'), dict) else {}
+    switches = [t for t in auto.get('switches') or [] if isinstance(t, (int, float)) and now - t < 3_600_000]
+    if len(switches) >= AUTO_MAX:
+        return None
+    tried[account] = now
+    note_path = os.path.join(accounts.state, '.quota', f'{account}.json')
+    note = load_json(note_path, {})
+    if note:
+        windows = [w for w in note.get('windows') or [] if isinstance(w, dict)]
+        note['windows'] = [dict(w, pct=max(float(w.get('pct') or 0), 100)) if w.get('kind') == 'five_hour' else w
+                           for w in windows]
+        try:
+            write_json(note_path, note)
+        except OSError:
+            pass
+    best = None
+    for other in accounts.ids():
+        if other == account or not accounts.signed_in(other) or now - float(tried.get(other) or 0) < RETRY_MS:
+            continue
+        load = spent(accounts, other, now)
+        if load is not None and (best is None or load < best[1]):
+            best = (other, load)
+    if best:
+        switches.append(now)
+    try:
+        write_json(path, {'enabled': True, 'tried': tried, 'switches': switches})
+    except OSError:
+        pass
+    return best[0] if best else None
+
+
+# the conversation the launcher's Claude Code process runs: the session note of the first process started in cwd
+# since the launch (Claude Code keeps one per process under sessions/, and updates its id on /clear)
+def own_session(shared, cwd, since):
+    found = None
+    for path in glob.glob(os.path.join(shared, 'sessions', '*.json')):
+        note = load_json(path, {})
+        started = note.get('startedAt')
+        if not isinstance(started, (int, float)) or started < since or not note.get('sessionId'):
+            continue
+        if os.path.realpath(str(note.get('cwd') or '')) != cwd:
+            continue
+        if found is None or started < found[0]:
+            found = (started, str(note['sessionId']))
+    return found[1] if found else ''
+
+
+# a main-loop line (a subagent's lines live in their own files): 'limit' for a usage limit, 'error' for another API
+# error, 'ok' for anything else, '' for a line of no turn (a subagent's, an unreadable one)
+def classify(line):
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return ''
+    if not isinstance(entry, dict) or entry.get('isSidechain') or entry.get('type') not in ('assistant', 'user'):
+        return ''
+    if not (entry.get('error') or entry.get('isApiErrorMessage')):
+        return 'ok'
+    content = (entry.get('message') or {}).get('content') if isinstance(entry.get('message'), dict) else None
+    text = ' '.join(c.get('text', '') for c in content if isinstance(c, dict)) if isinstance(content, list) else str(content or '')
+    return 'limit' if entry.get('error') == 'rate_limit' and LIMIT_TEXT.search(text) else 'error'
+
+
+# the account's own quota note shows a window at NEAR or past it that has not reset yet
+def near_limit(accounts, account, now):
+    for window in accounts.note(account).get('windows') or []:
+        if isinstance(window, dict) and float(window.get('pct') or 0) >= NEAR:
+            resets = parse_ms(window.get('resetsAt'))
+            if resets is None or resets > now:
+                return True
+    return False
+
+
+def watch_limit(accounts, account, switch, cwd, shared, since, poll=2.0, rounds=None, stall=STALL_S):
+    cwd = os.path.realpath(cwd)
+    session, transcript, offset, partial = '', '', 0, b''
+    last, judged = '', False  # the kind of the last main-loop line, and whether its stall was weighed
+    parent = os.getppid()
+    while rounds is None or rounds > 0:
+        if rounds is not None:
+            rounds -= 1
+        # the launcher is gone (its watcher outlives a killed launcher otherwise), or a switch is already asked
+        if os.getppid() != parent or os.path.exists(switch):
+            return 0
+        current = own_session(shared, cwd, since)
+        if current and current != session:
+            session = current
+            found = glob.glob(os.path.join(shared, 'projects', '*', f'{session}.jsonl'))
+            transcript = found[0] if found else ''
+            # only what the session writes from now on: a resumed conversation keeps its old limits
+            offset, partial = (os.path.getsize(transcript) if transcript else 0), b''
+        elif session and not transcript:
+            found = glob.glob(os.path.join(shared, 'projects', '*', f'{session}.jsonl'))
+            transcript, offset, partial = (found[0] if found else ''), 0, b''
+        hit = False
+        if transcript:
+            try:
+                with open(transcript, 'rb') as fh:
+                    fh.seek(offset)
+                    data = fh.read()
+            except OSError:
+                data = b''
+            offset += len(data)
+            lines = (partial + data).split(b'\n')
+            partial = lines.pop()
+            for line in lines:
+                kind = classify(line.decode('utf-8', 'replace')) if line.strip() else ''
+                if kind:
+                    hit, last, judged = hit or kind == 'limit', kind, False
+            # an error Claude Code did not name a usage limit: the quota line near full and the session silent since
+            if not hit and last == 'error' and not judged:
+                try:
+                    silent = time.time() - os.path.getmtime(transcript)
+                except OSError:
+                    silent = 0
+                if silent >= stall:
+                    judged = True
+                    hit = near_limit(accounts, account, time.time() * 1000)
+        if hit and not os.path.exists(switch):
+            target = pick(accounts, account, time.time() * 1000)
+            if target:
+                prompt = f'{CONTINUE} ({accounts.name(account)} → {accounts.name(target)})'
+                write_json(switch, {'account': target, 'session': session, 'prompt': prompt})
+                return 0
+        if rounds is None or rounds > 0:
+            time.sleep(poll)
+    return 0
+
+
 def read_switch(path):
     data = load_json(path, {})
     for key in ('account', 'session', 'prompt', 'mode'):
@@ -285,6 +473,11 @@ def main(argv):
     if command == 'approve-moves' and args:
         accounts.approve_moves(args[0])
         return 0
+    if command == 'watch-limit' and len(args) == 5:
+        try:
+            return watch_limit(accounts, args[0], args[1], args[2], args[3], float(args[4]))
+        except KeyboardInterrupt:
+            return 0
     if command == 'read-switch' and args:
         read_switch(args[0])
         return 0

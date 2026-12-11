@@ -1,0 +1,28 @@
+---
+name: pause
+description: "Pauses the run: records where it stands, snapshots all unfinished work to a pause branch and pushes it, so /ai-dev-team:resume goes on in a later session. Typed by the user only."
+disable-model-invocation: true
+---
+
+# /pause — stop here, go on later from the pause branch
+
+The user typed `/ai-dev-team:pause` (text after it is a note to keep with the pause). The work stops now and must be
+taken up later by `/ai-dev-team:resume`, maybe on another machine or account. Reply in the user's language.
+
+1. **Stop the work.** Start no new task, spawn or checkpoint. Tell every running agent of this session (`SendMessage`)
+   to stop at once and answer with one line: what it finished, what is half done, the next step. Wait at most
+   ~2 minutes for those answers, then stop what still runs (`TaskStop` on your own background tasks and agents).
+2. **Record where it stands**, when a run is open (`$TEAM_WS`):
+   - each interrupted task's notes (`$TEAM_WS/04_dev_T{id}.md`) get the agent's line under `## Paused`;
+   - the board keeps the task statuses as they are, and gets one `resume:` note: the next step, open questions,
+     the user's note, what is uncommitted and which worktrees hold work;
+   - `decisions.md` gets one line: `<time> paused by the user`.
+   Without a run, skip this step.
+3. **Snapshot and push**: run `$TEAM_BIN/pause.sh save` from the repository (outside a run, `TEAM_BIN` is this
+   plugin's `skills/project-profiling/references`). It commits the main checkout and every worktree exactly as they
+   are on `ai-dev-team/pause/<branch>/…` branches and pushes them; the branch in use, its index and the files stay
+   as they were, so nothing is lost here either. Exit 2 names files that look like secrets: tell the user, change
+   nothing, and pause again once they are git-ignored or gone. Exit 4 (push failed) is reported with the error;
+   the snapshot is not kept elsewhere.
+4. **Report** in a few lines: the pause branches pushed, the tasks and their state, and how to go on:
+   `/ai-dev-team:resume` in a session on this repository (any machine that can fetch it). Then wait.

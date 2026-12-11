@@ -271,12 +271,16 @@ def leading_run(data, honour_switch=True):
 STATE_ROOT = os.path.join(os.path.expanduser('~'), '.local', 'state', 'ai-dev-team')
 TEAM_DIR = os.path.join(STATE_ROOT, 'team')
 TEAM_PREFIX = 'ai-dev-team-team-'
-TEAM_ON = re.compile(r'^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?on(?![\w:-])')
+TEAM_ON = re.compile(r'^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:(?:ai-dev-team:)?on|ai-dev-team:(resume))(?![\w:-])')
 TEAM_OFF = re.compile(r'^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?off(?![\w:-])')
 LEADER_HABITS = " Leader habits the guard enforces: absolute paths and `git -C`, never `cd`; agents change project files, never the leader."
 TEAM_NOTE_ON = (
     "ai-dev-team: the user typed /ai-dev-team:on, so this session is a dev-team session from now on: follow the "
     "`ai-dev-team:on` skill (load `ai-dev-team:dev-team` with the Skill tool and lead the team)." + LEADER_HABITS)
+TEAM_NOTE_RESUME = (
+    "ai-dev-team: the user typed /ai-dev-team:resume, so this session is a dev-team session from now on: follow the "
+    "`ai-dev-team:resume` skill (restore the paused work, then load `ai-dev-team:dev-team` and lead the team)."
+    + LEADER_HABITS)
 TEAM_NOTE_AUTO = (
     "ai-dev-team: this session was started with the `ai-dev-team` launcher, so the team is on, as if the user had typed "
     "/ai-dev-team:on with this prompt: follow the `ai-dev-team:on` skill (load `ai-dev-team:dev-team` with the Skill "
@@ -341,7 +345,8 @@ def team_prompt(data):
     hotfix. Returns the note to add, or None."""
     marker = team_marker(data)
     prompt = str(data.get('prompt') or '')
-    state = 'on' if TEAM_ON.search(prompt) else 'off' if TEAM_OFF.search(prompt) else None
+    typed_on = TEAM_ON.search(prompt)
+    state = 'on' if typed_on else 'off' if TEAM_OFF.search(prompt) else None
     if not marker or not state:
         return None
     os.makedirs(TEAM_DIR, exist_ok=True)
@@ -354,7 +359,9 @@ def team_prompt(data):
                 os.remove(path)
             except (OSError, TypeError):
                 pass
-    return TEAM_NOTE_ON if state == 'on' else TEAM_NOTE_OFF
+    if state == 'off':
+        return TEAM_NOTE_OFF
+    return TEAM_NOTE_RESUME if typed_on.group(1) else TEAM_NOTE_ON
 
 
 def team_off_denied(data):
@@ -400,7 +407,7 @@ HOTFIX_ON = re.compile(r'\bhot[- ]?fix(es|ing)?\b', re.I)
 HOTFIX_OFF = re.compile(
     r"\bhot[- ]?fix\s+(off|done|over|ended|end)\b|\b(end|stop|finish|no|not|without|don't)\s+(the\s+|a\s+)?hot[- ]?fix\b",
     re.I)
-DEV_TEAM_PROMPT = re.compile(r'(^|\s)/(ai-dev-team:)?on(?![\w:-])')
+DEV_TEAM_PROMPT = re.compile(r'(^|\s)/((ai-dev-team:)?on|ai-dev-team:resume)(?![\w:-])')
 HOTFIX_NOTE_ON = (
     "ai-dev-team: the user asked for a hotfix. Until the user says `hotfix off` (or types /ai-dev-team:on), the "
     "leader guard lets this session change project files directly, with no board task, agents or watchdog required. "

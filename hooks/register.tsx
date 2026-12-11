@@ -1,5 +1,5 @@
 import type { Register } from 'claude-code'
-import { accountsStart, accountsStep, accountsStopFailure, registerAccounts } from './accounts'
+import { accountsStart, accountsStep, registerAccounts } from './accounts'
 import { hangUpStart, registerHangUp } from './hang-up-mode'
 import { registerWatchdog, watchdogStart, watchdogStep, watchdogStopFailure } from './watchdog'
 
@@ -17,7 +17,6 @@ export const register: Register = on => {
   on('classic.StopFailure', async ($, e, next) => {
     const result = await next(e)
     watchdogStopFailure(String(e.error || ''))
-    await accountsStopFailure($, String(e.error || '')).catch(() => undefined)
     return result
   }).catch(($, e, next) => next(e))
   on('session.start', async ($, e, next) => {
