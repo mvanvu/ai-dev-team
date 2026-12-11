@@ -2156,6 +2156,25 @@ def handoff_nudge(data, transcript):
     return True
 
 
+DRAIN_REASON = (
+    "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~250k, so the run drains "
+    "for a hand-off: no new agent is spawned. Let the running agents finish (answer them with SendMessage, record "
+    "their results on the board); once none runs, the turn end brings the hand-off. The task you meant to start "
+    "goes on the board for the next session.")
+
+
+def drain_denied(data):
+    """A leader past CONTEXT_LIMIT spawns no new agent, so the running ones drain and the hand-off can come. Not when
+    no hand-off can follow (hang-up without the launcher, a vr-ide native session), nor once the Stop reminder was
+    given (the leader then said why the work goes on). Returns the size in k, or None."""
+    if native_session() or (not launcher_switch() and hangup_state(data) in ('active', 'handoff')):
+        return None
+    if os.path.exists(os.path.join(tempfile.gettempdir(), f"{CONTEXT_PREFIX}{_session(data)}-leader")):
+        return None
+    size = transcript_context(str(data.get('transcript_path') or ''))
+    return size // 1000 if size >= CONTEXT_LIMIT else None
+
+
 def launcher_handoff(data):
     """Stop in a launcher session: a leader message opening with 🔄, with no agent running, asks the launcher for a
     fresh session (mode `clear`) that resumes the run from the board. Returns True when the request was written."""
@@ -2334,6 +2353,10 @@ def main():
     if tool == 'Agent':
         if spawn_denied(data):
             deny(MODEL_REASON)
+            return
+        size = drain_denied(data)
+        if size:
+            deny(DRAIN_REASON.format(k=size))
         return
     if tool == 'Bash' and cd_denied(data):
         deny(CD_REASON)

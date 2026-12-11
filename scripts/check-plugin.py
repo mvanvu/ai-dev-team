@@ -461,14 +461,25 @@ def handoff_out(size):
         with contextlib.redirect_stdout(out):
             guard.handoff_nudge(lead_ctx, str(tr))
         return json.loads(out.getvalue())["reason"] if out.getvalue() else ""
+def drain(size):
+    with tempfile.TemporaryDirectory() as tmp:
+        tr = Path(tmp) / "t.jsonl"
+        tr.write_text(json.dumps({"type": "assistant", "message": {"role": "assistant", "usage": {
+            "input_tokens": 5, "cache_read_input_tokens": size * 1000, "cache_creation_input_tokens": 0}}}) + "\n")
+        return guard.drain_denied(dict(lead_ctx, tool_name="Agent", transcript_path=str(tr)))
 launcher_env = {k: os.environ.pop(k) for k in ("AI_DEV_TEAM_LAUNCHER", "AI_DEV_TEAM_SWITCH") if k in os.environ}
 try:
+    # a leader past ~250k spawns no new agent until the hand-off reminder came, so the running ones drain
+    if drain(180) or drain(270) != 270:
+        problem(GUARD, "leader drain: past ~250k a new spawn is refused, under it never")
     if handoff_out(180):
         problem(GUARD, "leader hand-off: a leader under ~250k is not sent back")
     if "/clear" not in handoff_out(270):
         problem(GUARD, "leader hand-off: a leader past ~250k with no agent running is sent back once, to /clear")
     if handoff_out(300):
         problem(GUARD, "leader hand-off: the reminder comes once per session")
+    if drain(300):
+        problem(GUARD, "leader drain: once the hand-off reminder came, a leader that goes on may spawn again")
 finally:
     os.environ.update(launcher_env)
     with contextlib.suppress(OSError):
