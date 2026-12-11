@@ -22,7 +22,12 @@ usage: team-accounts.py <state> <shared global config> <command> [args]
   name <id>                   print the name
   rename <query> <new name>   set the label (exit 1: no such account, 2: name taken or not allowed)
   new-id                      a free id for an account being signed in
-  settle <id>                 after a sign-in: move the folder to an id made from the e-mail; print the final id
+  settle <id>                 after a sign-in: move the folder to an id made from the e-mail, or into the place of
+                              the folder that already holds that Claude account; print the final id
+  show                        the lines `ai-dev-team list` prints
+  extras                      folders to tidy away (another folder of the same Claude account, or never signed in):
+                              id, name, reason
+  remove <id>                 delete an account folder (links removed, never followed), its quota note and name
   copy-config <src> <dst>     write the global config without its sign-in
   read-switch <file>          print the switch request's account, session, prompt and mode, one per line
   approve-moves <id>          let a session another of the accounts started go on in <id> without Claude Code asking
@@ -222,7 +227,17 @@ class Accounts:
             n += 1
         return f'account-{n}'
 
+    # a folder signed in again to the Claude account another folder already holds takes that folder's place (its id,
+    # name and default), so one Claude account keeps one folder; prints the id it ends up with
     def settle(self, account):
+        email = self.email(account).lower()
+        twins = [other for other in self.ids() if other not in ('default', account) and email
+                 and self.email(other).lower() == email]
+        if twins:
+            keep = self.keeper(twins)
+            remove_folder(os.path.join(self.state, keep))
+            os.rename(os.path.join(self.state, account), os.path.join(self.state, keep))
+            return keep
         local = self.email(account).split('@', 1)[0]
         base = re.sub(r'[^A-Za-z0-9_.-]+', '-', local).strip('.-_')[:28] or account
         if not ID_RE.match(base) or base == account:
@@ -237,6 +252,95 @@ class Accounts:
             with open(self.names_path, 'w', encoding='utf-8') as fh:
                 json.dump(labels, fh, indent=2, ensure_ascii=False)
         return candidate
+
+
+    # of several folders of one Claude account, the one to keep: the default, then a named one, a signed-in one, an id
+    # without a -<n> suffix, then the one a session used last
+    def keeper(self, ids):
+        labels, default = self.labels(), self.default()
+        def rank(account):
+            at = self.note(account).get('at')
+            return (account == default, account in labels, self.signed_in(account),
+                    not re.search(r'-\d+$', account), at if isinstance(at, (int, float)) else 0)
+        return max(ids, key=rank)
+
+    # folders that only repeat another (same Claude account) or were never signed in: (id, reason)
+    def extras(self):
+        found, groups = [], {}
+        for account in self.ids()[1:]:
+            email = self.email(account).lower()
+            if not self.signed_in(account) and not email:
+                found.append((account, 'never signed in'))
+            elif email:
+                groups.setdefault(email, []).append(account)
+        for email, ids in groups.items():
+            if len(ids) > 1:
+                keep = self.keeper(ids)
+                found += [(other, f'same Claude account as {keep}') for other in ids if other != keep]
+        return found
+
+    def remove(self, account):
+        if account == 'default' or account not in self.ids():
+            return 1
+        if self.default() == account:
+            self.set_default('default')
+        remove_folder(os.path.join(self.state, account))
+        try:
+            os.remove(os.path.join(self.state, '.quota', f'{account}.json'))
+        except FileNotFoundError:
+            pass
+        labels = self.labels()
+        if labels.pop(account, None) is not None:
+            write_json(self.names_path, labels)
+        return 0
+
+    # what `ai-dev-team list` shows: the id beside a name more than one account carries, and which folders sign in to
+    # the Claude account of the shared login
+    def show(self):
+        ids = self.ids()
+        names = {account: self.name(account) for account in ids}
+        default, shared = self.default(), self.email('default').lower()
+        lines = []
+        for account in ids:
+            email = self.email(account)
+            line = names[account]
+            if email and email != line:
+                line += f' ({email})'
+            if list(names.values()).count(names[account]) > 1:
+                line += f' [{account}]'
+            if account == 'default':
+                line += ' \u2b50, the shared login'
+            elif shared and email.lower() == shared:
+                line += ', same Claude account as \u2b50'
+            if account == default:
+                line += ', the default'
+            if not self.signed_in(account):
+                line += ', not signed in'
+            lines.append(line)
+        return lines
+
+
+# an account folder holds links to the shared Claude folder (folders by junction on Windows): a link is removed
+# itself, never followed, so nothing shared is deleted
+def remove_folder(path):
+    import shutil
+    try:
+        entries = list(os.scandir(path))
+    except FileNotFoundError:
+        return
+    for entry in entries:
+        full = entry.path
+        junction = getattr(os.path, 'isjunction', lambda _: False)(full)
+        if entry.is_symlink() or junction:
+            try:
+                os.unlink(full)
+            except (IsADirectoryError, PermissionError):
+                os.rmdir(full)
+        elif entry.is_dir(follow_symlinks=False):
+            shutil.rmtree(full)
+        else:
+            os.remove(full)
+    os.rmdir(path)
 
 
 def copy_config(src, dst):
@@ -477,6 +581,15 @@ def main(argv):
     if command == 'approve-moves' and args:
         accounts.approve_moves(args[0])
         return 0
+    if command == 'show':
+        print('\n'.join(accounts.show()))
+        return 0
+    if command == 'extras':
+        for account, why in accounts.extras():
+            print(f'{account}\x1f{accounts.name(account)}\x1f{why}')
+        return 0
+    if command == 'remove' and len(args) == 1:
+        return accounts.remove(args[0])
     if command == 'watch-limit' and len(args) == 5:
         try:
             return watch_limit(accounts, args[0], args[1], args[2], args[3], float(args[4]))

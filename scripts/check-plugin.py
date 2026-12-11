@@ -748,6 +748,54 @@ with tempfile.TemporaryDirectory() as tmp:
     if calm is not None or not stalled or stalled.get("account") != "fresh":
         problem(LAUNCHER, f"watch-limit: a stalled API error switches only with the quota near full: {calm} {stalled}")
     sw.unlink(missing_ok=True)
+    # one Claude account keeps one folder: a sign-in takes the place of the folder that holds its account, tidy finds
+    # the extra folders and the never-signed-in ones, remove never follows a link, list tells repeated names apart
+    tw = Path(tmp) / "twins"
+    tstate, tshared = tw / "accounts", tw / "shared"
+    (tshared / "projects").mkdir(parents=True)
+    (tshared / "projects" / "keep.txt").write_text("shared")
+    (tstate / ".quota").mkdir(parents=True)
+    for acc, email in (("work", "x@example.com"), ("work-2", "x@example.com"), ("spare", "x@example.com"),
+                       ("home", "y@example.com"), ("account-3", ""), ("account-9", "y@example.com")):
+        (tstate / acc).mkdir()
+        if email:
+            (tstate / acc / ta.MARK).write_text("")
+            (tstate / ".quota" / f"{acc}.json").write_text(json.dumps({"email": email, "windows": []}))
+    (tstate / "spare" / "projects").symlink_to(tshared / "projects")
+    (tstate / ".names.json").write_text(json.dumps({"work": "Work"}))
+    twins = ta.Accounts(str(tstate), str(tw / "global.json"))
+    shown = twins.show()
+    extras = dict(twins.extras())
+    settled = twins.settle("account-9")
+    if set(extras) != {"work-2", "spare", "account-3", "account-9"}:
+        problem(LAUNCHER, f"team-accounts.py extras: the named folder stays, its twins and a never-signed-in one go: {extras}")
+    if not any("[work-2]" in line for line in shown) or not any("[spare]" in line for line in shown) \
+            or any("[work]" in line for line in shown):
+        problem(LAUNCHER, f"team-accounts.py show: the id goes beside a name two accounts share, only there: {shown}")
+    if settled != "home" or (tstate / "account-9").exists() or not (tstate / "home" / ta.MARK).exists():
+        problem(LAUNCHER, f"team-accounts.py settle: a sign-in to an account a folder holds takes that folder's place: {settled}")
+    if twins.remove("spare") != 0 or (tstate / "spare").exists() or not (tshared / "projects" / "keep.txt").exists():
+        problem(LAUNCHER, "team-accounts.py remove: the folder goes, what its links point to stays")
+    # the launcher's own list and tidy, on a home of their own
+    th = Path(tmp) / "tidy-home"
+    tst = th / ".local" / "state" / "ai-dev-team" / "accounts"
+    (th / ".claude" / "projects").mkdir(parents=True)
+    (tst / ".quota").mkdir(parents=True)
+    for acc, email in (("work", "x@example.com"), ("work-2", "x@example.com"), ("home", "y@example.com"), ("account-3", "")):
+        (tst / acc).mkdir()
+        if email:
+            (tst / acc / ta.MARK).write_text("")
+            (tst / ".quota" / f"{acc}.json").write_text(json.dumps({"email": email}))
+    (tst / "work-2" / "projects").symlink_to(th / ".claude" / "projects")
+    tenv = dict(env, HOME=str(th))
+    trun = lambda *a: subprocess.run(["bash", str(LAUNCHER), *a], env=tenv, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    tlisted, tasked = trun("list"), trun("tidy")
+    kept = (tst / "work-2").exists()
+    tidied, tafter = trun("tidy", "--yes"), trun("list")
+    if "[work-2]" not in tlisted.stdout or tasked.returncode == 0 or not kept \
+            or tidied.returncode != 0 or (tst / "work-2").exists() or (tst / "account-3").exists() \
+            or not (tst / "work").exists() or not (th / ".claude" / "projects").exists() or "[" in tafter.stdout:
+        problem(LAUNCHER, f"ai-dev-team list/tidy: {tlisted.stdout!r} {tasked.stderr!r} {tidied.stdout!r} {tafter.stdout!r}")
     for name in ("watch-limit", '"$SHARED"', 'limiter=$!', 'kill "$watcher" "$limiter"'):
         if name not in LAUNCHER.read_text():
             problem(LAUNCHER, f"the launcher must run the limit watcher beside Claude Code ({name})")

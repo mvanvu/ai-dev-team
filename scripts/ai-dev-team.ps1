@@ -188,8 +188,12 @@ usage: ai-dev-team [--account <account>] [claude options...]   run Claude Code o
        ai-dev-team default                    pick the default account from the signed-in ones
        ai-dev-team update                     update the ai-dev-team plugin (and this launcher) now
        ai-dev-team login [<name>]             sign an account in (the browser opens); without a name it is named by
-                                              its Claude e-mail; with the name of an existing account, sign it in again
-       ai-dev-team list                       the accounts and whether each is signed in
+                                              its Claude e-mail; with the name of an existing account, or as a Claude
+                                              account a folder already holds, sign that one in again
+       ai-dev-team list                       the accounts and whether each is signed in ([id] beside a name
+                                              two accounts share)
+       ai-dev-team tidy [--yes]               remove folders that repeat another folder's Claude account or were
+                                              never signed in (asks first)
        ai-dev-team rename <account> <name>    give an account (default included) another name
        ai-dev-team remove <account>           delete an account's folder and its login
 <account> is a name, the Claude e-mail or the folder id. In a session: /ai-dev-team:account (list, <account>,
@@ -198,14 +202,27 @@ rename <name>, auto on|off).
     exit 0
   }
   'list' {
-    foreach ($row in @(Invoke-Names list)) {
-      $id, $name, $email, $signed, $chosen = ([string]$row).Split([char]0x1f)
-      $line = $name
-      if ($email -and $email -ne $name) { $line += " ($email)" }
-      if ($id -eq 'default') { $line += ' ' + [char]::ConvertFromUtf32(0x2B50) + ', the shared login' }
-      if ($chosen -eq 'yes') { $line += ', the default' }
-      if ($signed -ne 'yes') { $line += ', not signed in' }
-      $line
+    Invoke-Names show
+    exit 0
+  }
+  'tidy' {
+    # folders that repeat another folder's Claude account, or were never signed in
+    $ids = New-Object System.Collections.Generic.List[string]
+    foreach ($row in @(Invoke-Names extras)) {
+      if (-not $row) { continue }
+      $id, $name, $why = ([string]$row).Split([char]0x1f)
+      $ids.Add($id)
+      "  $name [$id]: $why"
+    }
+    if ($ids.Count -eq 0) { 'ai-dev-team: nothing to tidy'; exit 0 }
+    if ($second -ne '--yes') {
+      if ([Console]::IsInputRedirected) { Fail 'ai-dev-team tidy asks before it deletes: run it in a terminal, or add --yes' }
+      $answer = Read-Host "Remove these $($ids.Count) account folders and their logins? [y/N]"
+      if ($answer -notin 'y', 'Y', 'yes') { 'ai-dev-team: nothing removed'; exit 0 }
+    }
+    foreach ($id in $ids) {
+      Invoke-Names remove $id | Out-Null
+      if ($script:NamesCode -eq 0) { "ai-dev-team: removed $id" }
     }
     exit 0
   }

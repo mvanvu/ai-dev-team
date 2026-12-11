@@ -271,7 +271,9 @@ test('the shared login carries a star, and an e-mail two accounts share switches
   for (let i = 0; i < 300; i++) await Promise.resolve()
 
   const listed = await $.command.run({ command: 'ai-dev-team:account', args: 'list' } as any)
-  expect(listed.text).toContain('● me@example.com ⭐, the shared login')
+  expect(listed.text).toContain('● me@example.com ⭐ [default], the shared login')
+  expect(listed.text).toContain('○ me@example.com [me], same Claude account as ⭐')
+  expect(listed.text).not.toContain('ai-dev-team tidy')
   expect(listed.text).toContain('👤 me@example.com ⭐ ')
   const fits = await $.command.run({ command: 'ai-dev-team:account', args: 'me@example.com' } as any)
   expect(fits.text).toBe('"me@example.com" fits more than one account: default, me. Type the id.')

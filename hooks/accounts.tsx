@@ -367,11 +367,19 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
     const rest = words.slice(1).join(' ')
     if (verb === 'list') {
       await fetchUsage($, true).catch(() => undefined)
-      const rows = (await accounts($)).map(a =>
+      const list = await accounts($)
+      // the id beside a name two accounts share, so `ai-dev-team remove <id>` or `ai-dev-team tidy` can tell them apart
+      const shared = (list.find(a => a.id === 'default')?.email ?? '').toLowerCase()
+      const rows = list.map(a =>
         `${a.id === account ? '●' : '○'} ${a.name}${star(a.id)}${a.email && a.email !== a.name ? ` (${a.email})` : ''}` +
-        `${a.id === 'default' ? ', the shared login' : ''}${a.signedIn ? '' : `, not signed in: ai-dev-team login "${a.name}"`}`)
+        `${list.filter(b => b.name === a.name).length > 1 ? ` [${a.id}]` : ''}` +
+        `${a.id === 'default' ? ', the shared login' : shared && a.email.toLowerCase() === shared ? ', same Claude account as ⭐' : ''}` +
+        `${a.signedIn ? '' : `, not signed in: ai-dev-team login "${a.name}"`}`)
+      // ai-dev-team tidy removes extra folders of one Claude account; the shared login is never one of them
+      const folders = list.filter(a => a.id !== 'default' && a.email).map(a => a.email.toLowerCase())
+      const twins = new Set(folders).size < folders.length ? ['repeated accounts: ai-dev-team tidy in a terminal removes the extra folders'] : []
       const auto = await readJson<Auto>($, `${root}/.auto.json`, { enabled: true, tried: {}, switches: [] })
-      return { text: [...rows, `auto switch on a usage limit: ${auto.enabled ? 'on' : 'off'}`, line()].join('\n') }
+      return { text: [...rows, ...twins, `auto switch on a usage limit: ${auto.enabled ? 'on' : 'off'}`, line()].join('\n') }
     }
     if (verb === 'setup') {
       return {
