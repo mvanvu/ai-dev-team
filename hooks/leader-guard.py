@@ -1867,13 +1867,57 @@ def _ts(value):
         return None
 
 
+RESTARTED = b'background task of the previous process was stopped'
+
+
+def restart_time(transcript):
+    """When the session last came back in a new process (an account switch, a restart after a crash): every agent
+    of the old process died then, and its meta file still reads as running. 0 when it never did."""
+    try:
+        with open(transcript, 'rb') as fh:
+            data = fh.read()
+    except OSError:
+        return 0
+    end = len(data)
+    # the prompt itself carries the time; a metadata line that repeats it (the last prompt) does not
+    while True:
+        at = data.rfind(RESTARTED, 0, end)
+        if at < 0:
+            return 0
+        start = data.rfind(b'\n', 0, at) + 1
+        stop = data.find(b'\n', at)
+        match = re.search(rb'"timestamp":\s*"([^"]+)"', data[start:stop if stop >= 0 else len(data)])
+        if match:
+            return _ts(match.group(1).decode()) or 0
+        end = start
+
+
+def agent_stopped(log, restarted):
+    """An agent whose run ended without its meta saying so: started before the last restart, or interrupted."""
+    try:
+        with open(log, 'rb') as fh:
+            first = fh.readline()
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 4096))
+            tail = fh.read().rstrip().rsplit(b'\n', 1)[-1]
+    except OSError:
+        return False
+    match = re.search(rb'"timestamp":\s*"([^"]+)"', first)
+    started = _ts(match.group(1).decode()) if match else None
+    if restarted and started is not None and started < restarted:
+        return True
+    return b'[Request interrupted' in tail
+
+
 def running_agents(transcript, metas=None):
-    """Background agents of this session whose run has not finished (from the subagents' meta files).
+    """Background agents of this session whose run has not finished (from the subagents' meta files; an agent the
+    last restart or an interruption ended counts as finished).
 
     With a `metas` list, each running agent's meta is appended to it too."""
     folder = os.path.join(transcript[:-len('.jsonl')], 'subagents')
     names = []
     now = time.time()
+    restarted = restart_time(transcript) if os.path.isdir(folder) else 0
     for name in os.listdir(folder) if os.path.isdir(folder) else []:
         if not name.endswith('.meta.json'):
             continue
@@ -1883,7 +1927,8 @@ def running_agents(transcript, metas=None):
             continue
         with open(path, encoding='utf-8') as fh:
             meta = json.load(fh)
-        if meta.get('requestShape') == 'background' and not meta.get('finished') and not meta.get('stoppedByUser'):
+        if meta.get('requestShape') == 'background' and not meta.get('finished') and not meta.get('stoppedByUser') \
+                and not agent_stopped(log, restarted):
             names.append(meta.get('description') or name)
             if metas is not None:
                 metas.append(meta)
@@ -2175,17 +2220,29 @@ def drain_denied(data):
     return size // 1000 if size >= CONTEXT_LIMIT else None
 
 
+HANDOFF_WAIT = (
+    "ai-dev-team leader guard (dev-team Phase 0 step 7): the 🔄 hand-off did not start a fresh session, because "
+    "these agents still run: {names}. Wait for them (spawn nothing new) and record their results on the board, or "
+    "stop one that no longer matters with TaskStop; then end with the 🔄 message again.")
+
+
 def launcher_handoff(data):
     """Stop in a launcher session: a leader message opening with 🔄, with no agent running, asks the launcher for a
-    fresh session (mode `clear`) that resumes the run from the board. Returns True when the request was written."""
+    fresh session (mode `clear`) that resumes the run from the board; with agents still running, the turn goes back
+    naming them. Returns True when the Stop is handled (request written or turn sent back)."""
     switch = launcher_switch()
     transcript = data.get('transcript_path') or ''
     session = _session(data)
     if not switch or not transcript.endswith('.jsonl') or not SESSION_ID.fullmatch(session or ''):
         return False
     text = str(data.get('last_assistant_message') or '') or last_assistant_text(transcript)
-    if not text.lstrip().startswith('🔄') or not leading_run(data) or running_agents(transcript):
+    if not text.lstrip().startswith('🔄') or not leading_run(data):
         return False
+    running = running_agents(transcript)
+    if running:
+        # the leader believes it handed off; say why no fresh session comes
+        print(json.dumps({'decision': 'block', 'reason': HANDOFF_WAIT.format(names=', '.join(running))}))
+        return True
     request = {'account': os.environ.get('AI_DEV_TEAM_ACCOUNT') or 'default', 'session': session,
                'prompt': '/ai-dev-team:on continue', 'mode': 'clear'}
     try:

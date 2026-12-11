@@ -485,6 +485,28 @@ finally:
     with contextlib.suppress(OSError):
         os.remove(os.path.join(tempfile.gettempdir(), f"{guard.CONTEXT_PREFIX}{lead_ctx['session_id']}-leader"))
 
+# 9c3b: running agents — a background agent whose meta was never marked finished counts as running, unless the
+# session restarted after it began (an account switch, a crash restart) or its transcript ends interrupted
+with tempfile.TemporaryDirectory() as tmp:
+    lead_tr = Path(tmp) / "lead.jsonl"
+    sub = Path(tmp) / "lead" / "subagents"
+    sub.mkdir(parents=True)
+    def agent(name, started, last):
+        (sub / f"agent-{name}.meta.json").write_text(json.dumps({"requestShape": "background", "description": name}))
+        (sub / f"agent-{name}.jsonl").write_text(
+            json.dumps({"type": "user", "timestamp": started, "message": {"content": "brief"}}) + "\n" + last + "\n")
+    busy = json.dumps({"type": "assistant", "timestamp": "2026-01-01T10:30:00.000Z", "message": {"content": []}})
+    agent("old", "2026-01-01T09:00:00.000Z", busy)
+    agent("cut", "2026-01-01T10:10:00.000Z", json.dumps({"type": "user", "message": {"content": [
+        {"type": "text", "text": "[Request interrupted by user]"}]}}))
+    agent("live", "2026-01-01T10:20:00.000Z", busy)
+    restart = json.dumps({"type": "user", "timestamp": "2026-01-01T10:00:00.000Z", "message": {"content":
+        "The account was switched by the user's command. Every agent and background task of the previous process was stopped."}})
+    lead_tr.write_text(restart + "\n" + json.dumps({"type": "last-prompt", "lastPrompt":
+        "Every agent and background task of the previous process was stopped."}) + "\n")
+    if guard.running_agents(str(lead_tr)) != ["live"]:
+        problem(GUARD, f"running agents: only an agent begun after the last restart and not interrupted runs: {guard.running_agents(str(lead_tr))}")
+
 # 9c4: launcher hand-off — a 🔄 message asks the launcher for a fresh session; the hang-up state moves over
 saved_env = {k: os.environ.pop(k) for k in ("AI_DEV_TEAM_LAUNCHER", "AI_DEV_TEAM_SWITCH", "AI_DEV_TEAM_FROM_SESSION")
              if k in os.environ}
@@ -501,6 +523,17 @@ try:
         if guard.launcher_handoff(dict(stop, last_assistant_message="T3 done, starting T4")) or switch_file.exists():
             problem(GUARD, "launcher hand-off: only a message opening with 🔄 asks for a fresh session")
         guard.team_prompt(dict(stop, prompt="/ai-dev-team:on"))
+        # with an agent still running, the 🔄 turn goes back naming it, and no fresh session is asked yet
+        live = Path(tmp) / "lead" / "subagents"
+        live.mkdir(parents=True)
+        (live / "agent-x.meta.json").write_text(json.dumps({"requestShape": "background", "description": "T5 build"}))
+        (live / "agent-x.jsonl").write_text(json.dumps({"type": "user", "timestamp": "2026-01-01T10:00:00.000Z"}) + "\n")
+        held = io.StringIO()
+        with contextlib.redirect_stdout(held):
+            handled = guard.launcher_handoff(dict(stop, last_assistant_message="🔄 handing off; next: T4"))
+        if not handled or "T5 build" not in held.getvalue() or switch_file.exists():
+            problem(GUARD, f"launcher hand-off: a 🔄 with an agent running goes back naming it: {held.getvalue()!r}")
+        shutil.rmtree(live)
         if not guard.launcher_handoff(dict(stop, last_assistant_message="🔄 handing off; next: T4")) \
                 or json.loads(switch_file.read_text()).get("mode") != "clear":
             problem(GUARD, "launcher hand-off: a leader's 🔄 message should write a clear request for the launcher")
