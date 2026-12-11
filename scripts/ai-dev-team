@@ -19,6 +19,9 @@ while [ -L "$src" ]; do
   case $src in /*) ;; *) src="$dir/$src" ;; esac
 done
 HELPER="$(cd -P "$(dirname "$src")" && pwd)/team-accounts.py"
+src="$(cd -P "$(dirname "$src")" && pwd)/${src##*/}"
+# bash keeps the loop below as it read it: an update of this file reaches a running launcher at its next restart
+OWN=$(cksum <"$src")
 NAME_RE='^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$'
 SESSION_RE='^[A-Za-z0-9][A-Za-z0-9-]{7,63}$'
 # options whose value is the next argument; kept on a restart with their value
@@ -314,7 +317,9 @@ watch_switch() {
   done
 }
 run=(${args[@]+"${args[@]}"})
-from=
+# a launcher that replaced its older self goes on with the hand-off that one had started
+from=${AI_DEV_TEAM_RELAUNCH_FROM:-}
+unset AI_DEV_TEAM_RELAUNCH_FROM
 while :; do
   rm -f -- "$switch" "$resume"
   envs=(AI_DEV_TEAM_LAUNCHER=1 "AI_DEV_TEAM_ACCOUNT=$account" "AI_DEV_TEAM_ROOT=$STATE" "AI_DEV_TEAM_SWITCH=$switch" "AI_DEV_TEAM_GLOBAL=$GLOBAL")
@@ -365,4 +370,10 @@ while :; do
   fi
   account=$target
   if [ -n "$prompt" ]; then run+=("$prompt"); fi
+  # an update replaced this file since it started: the restart goes on in the new launcher (same process id, so
+  # the switch and resume files stay where the session expects them)
+  if [ "$(cksum <"$src" 2>/dev/null)" != "$OWN" ] && bash -n "$src" 2>/dev/null; then
+    printf 'ai-dev-team: the launcher was updated, going on in the new one\n' >&2
+    AI_DEV_TEAM_RELAUNCH_FROM=$from exec bash "$src" --account "$account" ${run[@]+"${run[@]}"}
+  fi
 done

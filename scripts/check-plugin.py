@@ -957,6 +957,7 @@ with tempfile.TemporaryDirectory() as tmp:
         '  echo "from=${AI_DEV_TEAM_FROM_SESSION:-}" >> "$LOG"\n'
         '  if [ ! -e "$CLEAR" ]; then : > "$CLEAR"\n'
         '    printf \'{"account": "default", "session": "sess-0001-old", "prompt": "/ai-dev-team:on continue", "mode": "clear"}\' > "$AI_DEV_TEAM_SWITCH"\n'
+        '    [ -n "${UPDATE:-}" ] && printf "\\n# updated\\n" >> "$UPDATE"\n'
         "  fi\n"
         "fi\n"
         "exit 0\n")
@@ -989,6 +990,14 @@ with tempfile.TemporaryDirectory() as tmp:
             or "context handed off" not in cleared.stderr:
         problem(LAUNCHER, f"ai-dev-team context hand-off: a clear request should start a fresh session (no --resume, "
                           f"the old one named): {calls()} {cleared.stderr!r}")
+    # an update of the launcher file while a session runs: the restart goes on in the new launcher, same hand-off
+    log.unlink()
+    (Path(tmp) / "cleared").unlink()
+    updated = launch("--model", "opus", "build it", CLEAR=str(Path(tmp) / "cleared"), UPDATE=str(scripts / "ai-dev-team"))
+    if calls() != ["--model opus build it", "from=", "--model opus /ai-dev-team:on continue", "from=sess-0001-old"] \
+            or "the launcher was updated" not in updated.stderr or "context handed off" not in updated.stderr:
+        problem(LAUNCHER, f"ai-dev-team self-update: a restart after an update must go on in the new launcher: "
+                          f"{calls()} {updated.stderr!r}")
 
 # a folder marketplace is read in place, never copied: install.sh, the launcher and plugin-update.sh find it there
 with tempfile.TemporaryDirectory() as tmp:

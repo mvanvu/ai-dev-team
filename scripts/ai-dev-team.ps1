@@ -337,7 +337,11 @@ $switchFile = Join-Path $State ".switch\$PID.json"
 $resumeFile = Join-Path $State ".switch\$PID.resume.json"
 $RestartDelay = if ($env:AI_DEV_TEAM_RESTART_DELAY) { [int]$env:AI_DEV_TEAM_RESTART_DELAY } else { 60 }
 $run = @($rest)
-$from = ''
+# a launcher that replaced its older self goes on with the hand-off that one had started
+$from = [string]$env:AI_DEV_TEAM_RELAUNCH_FROM
+Remove-Item Env:AI_DEV_TEAM_RELAUNCH_FROM -ErrorAction SilentlyContinue
+# PowerShell keeps this script as it read it: an update of the file reaches a running launcher at its next restart
+$Own = (Get-FileHash -LiteralPath $PSCommandPath).Hash
 while ($true) {
   Remove-Item -Force -LiteralPath $switchFile, $resumeFile -ErrorAction SilentlyContinue
   # a fresh session after a context hand-off names the one it replaces, so the guard moves its hang-up state over
@@ -416,4 +420,11 @@ while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
   }
   $account = $target
   if ($prompt) { $run += $prompt }
+  $now = (Get-FileHash -LiteralPath $PSCommandPath -ErrorAction SilentlyContinue).Hash
+  if ($now -and $now -ne $Own) {
+    [Console]::Error.WriteLine('ai-dev-team: the launcher was updated, going on in the new one')
+    $env:AI_DEV_TEAM_RELAUNCH_FROM = $from
+    & $PSCommandPath --account $account @run
+    exit $LASTEXITCODE
+  }
 }
