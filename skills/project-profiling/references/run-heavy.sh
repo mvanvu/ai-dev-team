@@ -18,6 +18,9 @@
 #                               MAKEFLAGS=-jN and RUST_TEST_THREADS unless the caller set them.
 #        AI_DEV_TEAM_MIN_FREE_GB  available RAM a second or later concurrent heavy command needs before it starts
 #                               (default: `heavy_min_free_gb` in local.md, else 4); the first one always starts.
+#        AI_DEV_TEAM_MAX_GB     hard memory cap of one heavy command's scope (MemoryMax; default: `heavy_max_gb` in
+#                               local.md, else (total RAM - heavy_min_free_gb) / slots, at least 4; 0 = no cap). A
+#                               command past it is killed (exit 137) instead of pushing the machine into swap.
 #        AI_DEV_TEAM_IO_MAX     I/O pressure (% of the last 10 s every task stalled on I/O, /proc/pressure/io
 #                               `full avg10`) above which a heavy command waits before it starts (default 40)
 #        AI_DEV_TEAM_IO_WAIT    max seconds to wait for that pressure to fall; then it starts anyway (default 300)
@@ -27,7 +30,8 @@
 # Exit:  the command's exit code, 75 when the wait for a slot timed out, 124 when the command ran past the timeout.
 # While waiting it prints, once to stderr, what holds each slot (command, directory = project, start time).
 # The command runs at low CPU and idle I/O priority (`nice`, `ionice -c3`) in its own systemd user scope with a
-# low CPU weight and a MemoryHigh of the RAM above `heavy_min_free_gb` (or its own session without systemd), so the
+# low CPU weight, a MemoryHigh of the RAM above `heavy_min_free_gb` and a MemoryMax of `heavy_max_gb` (or its own
+# session without systemd), so the
 # desktop keeps its memory and page cache while a build writes gigabytes, and the processes it leaves behind — a test fake that ignores SIGTERM, a server a failed test never stopped — are found and stopped
 # when it ends, and named on stderr as a leak to report.
 set -u
@@ -69,6 +73,16 @@ export RUST_TEST_THREADS="${RUST_TEST_THREADS:-$jobs}"
 [ -n "${MAKEFLAGS:-}" ] || export MAKEFLAGS="-j$jobs"
 min_free_gb="${AI_DEV_TEAM_MIN_FREE_GB:-$(local_value heavy_min_free_gb)}"
 [ -n "$min_free_gb" ] || min_free_gb=4
+max_gb="${AI_DEV_TEAM_MAX_GB:-$(local_value heavy_max_gb)}"
+if [ -z "$max_gb" ]; then
+  total_gb=$(awk '/^MemTotal:/ {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null)
+  if [ -n "$total_gb" ]; then
+    max_gb=$(( (total_gb - min_free_gb) / slots ))
+    [ "$max_gb" -ge 4 ] || max_gb=4
+  else
+    max_gb=0
+  fi
+fi
 keep="${AI_DEV_TEAM_KEEP:-GradleDaemon|KotlinCompileDaemon|kotlin-daemon|sccache|ccache|flutter_tools|dart.*frontend_server}"
 
 io_max="${AI_DEV_TEAM_IO_MAX:-40}"
@@ -151,16 +165,26 @@ if [ "${AI_DEV_TEAM_KEEP_CHILDREN:-0}" != "1" ] && command -v systemd-run >/dev/
   scope="ai-dev-team-heavy-$$-$(date +%s)"
 fi
 # Scope limits, kept only where the user manager accepts them: MemoryHigh makes the command reclaim its own page
-# cache and memory before the desktop's (RAM above heavy_min_free_gb, at least 2 GB).
+# cache and memory before the desktop's (RAM above heavy_min_free_gb, at least 2 GB); MemoryMax kills a command that
+# grows past heavy_max_gb after it started (no swap for it: a capped command that swaps is the thrash itself), so the
+# slots together never push the desktop into swap.
 scope_props=""
 if [ -n "$scope" ]; then
   high=$(( $(mem_avail_mb || echo 0) - min_free_gb * 1024 ))
   [ "$high" -ge 2048 ] || high=2048
+  if [ "$max_gb" -gt 0 ] 2>/dev/null; then
+    [ "$high" -le $(( max_gb * 1024 )) ] || high=$(( max_gb * 1024 ))
+  fi
   if systemd-run --user --scope --quiet -p CPUWeight=20 -p MemoryHigh="${high}M" true >/dev/null 2>&1; then
     scope_props="-p CPUWeight=20 -p MemoryHigh=${high}M"
+    if [ "$max_gb" -gt 0 ] 2>/dev/null \
+      && systemd-run --user --scope --quiet -p MemoryMax="${max_gb}G" -p MemorySwapMax=0 true >/dev/null 2>&1; then
+      scope_props="$scope_props -p MemoryMax=${max_gb}G -p MemorySwapMax=0"
+    fi
   fi
 fi
 child=""
+oom=0
 leftover_pids() {
   if [ -n "$scope" ]; then
     local cg
@@ -195,7 +219,8 @@ stop_leftovers() {
 run_command() {
   if [ -n "$scope" ]; then
     # shellcheck disable=SC2086
-    systemd-run --user --scope --quiet --collect --unit="$scope" $scope_props -- $limit $prio "$@" <&0 &
+    # No --collect: a scope that failed stays until reset-failed below, so its Result (oom-kill) can be read.
+    systemd-run --user --scope --quiet --unit="$scope" $scope_props -- $limit $prio "$@" <&0 &
   elif [ "${AI_DEV_TEAM_KEEP_CHILDREN:-0}" != "1" ] && command -v setsid >/dev/null 2>&1; then
     # A background child of this script is not a group leader, so setsid runs in it without forking:
     # its pid is the new session id.
@@ -207,6 +232,10 @@ run_command() {
   wait "$child"
   rc=$?
   stop_leftovers
+  if [ -n "$scope" ] && [ "$rc" -ne 0 ]; then
+    [ "$(systemctl --user show -p Result --value "$scope.scope" 2>/dev/null)" = "oom-kill" ] && oom=1
+    systemctl --user reset-failed "$scope.scope" >/dev/null 2>&1
+  fi
 }
 on_signal() {
   [ -n "$child" ] && kill -TERM "$child" 2>/dev/null
@@ -267,6 +296,11 @@ if command -v flock >/dev/null 2>&1; then
   # cannot hold the slot after it exits.
   run_command "$@" 9>&-
   exec 9>&-
+  if [ "$oom" -eq 1 ]; then
+    echo "run-heavy: killed at the ${max_gb} GB memory cap (heavy_max_gb), exit 137: $*" >&2
+    echo "run-heavy: report it; lower the command's workers, or the user raises heavy_max_gb in local.md" >&2
+    exit 137
+  fi
   [ "$rc" -eq 124 ] && [ -n "$limit" ] && timed_out "$@"
   exit "$rc"
 fi
