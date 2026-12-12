@@ -8,7 +8,8 @@
 # Env:   AI_DEV_TEAM_LOCK       lock path (default: $TMPDIR or /tmp + ai-dev-team-heavy.lock; machine-wide; slot N > 1
 #                               uses <lock>.N; without flock there is one slot, the directory <lock>.d holding the pid)
 #        AI_DEV_TEAM_SLOTS      slots (default: `heavy_slots` in .ai-dev-team/local.md of the working directory,
-#                               else max(1, CPU threads / 8))
+#                               else max(1, min(CPU threads / 8, (available RAM GB - heavy_min_free_gb) / build_gb)),
+#                               build_gb from local.md, else 3), so a machine without local.md is sized by RAM too
 #        AI_DEV_TEAM_LOCK_WAIT  max seconds to wait for a slot (default 1800)
 #        AI_DEV_TEAM_TIMEOUT    max seconds the command may run once it has a slot (default 1800; 0 = no limit).
 #                               A hung test runner or build is killed instead of holding the slot and its
@@ -54,25 +55,35 @@ fi
 if [ -z "$slots" ] && [ -f "$local_md" ]; then
   slots=$(sed -n 's/^heavy_slots:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$local_md" | head -n 1)
 fi
-if [ -z "$slots" ]; then
-  threads=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 8)
-  slots=$(( threads / 8 ))
-fi
-[ "$slots" -ge 1 ] 2>/dev/null || slots=1
-command -v flock >/dev/null 2>&1 || slots=1
-
 local_value() {
   [ -f "$local_md" ] && sed -n "s/^$1:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$local_md" | head -n 1
 }
 threads=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 8)
+min_free_gb="${AI_DEV_TEAM_MIN_FREE_GB:-$(local_value heavy_min_free_gb)}"
+[ -n "$min_free_gb" ] || min_free_gb=4
+if [ -z "$slots" ]; then
+  # Same formula as the profile's: min(CPU threads / 8, (available RAM - heavy_min_free_gb) / build GB), build GB
+  # from `build_gb` in local.md (decimals allowed), else 3; without /proc (macOS) the CPU bound alone.
+  slots=$(( threads / 8 ))
+  build_mb=""
+  [ -f "$local_md" ] && build_mb=$(sed -n 's/^build_gb:[[:space:]]*\([0-9][0-9.]*\).*/\1/p' "$local_md" | head -n 1 \
+    | awk '{printf "%d", $1 * 1024}')
+  [ -n "$build_mb" ] && [ "$build_mb" -gt 0 ] 2>/dev/null || build_mb=3072
+  avail_mb=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null)
+  if [ -n "$avail_mb" ]; then
+    ram_slots=$(( (avail_mb - min_free_gb * 1024) / build_mb ))
+    [ "$ram_slots" -lt "$slots" ] && slots=$ram_slots
+  fi
+fi
+[ "$slots" -ge 1 ] 2>/dev/null || slots=1
+command -v flock >/dev/null 2>&1 || slots=1
+
 jobs="${AI_DEV_TEAM_JOBS:-$(local_value heavy_workers)}"
 if [ -z "$jobs" ]; then jobs=$(( threads / 4 )); [ "$jobs" -ge 2 ] || jobs=2; fi
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$jobs}"
 export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-$jobs}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-$jobs}"
 [ -n "${MAKEFLAGS:-}" ] || export MAKEFLAGS="-j$jobs"
-min_free_gb="${AI_DEV_TEAM_MIN_FREE_GB:-$(local_value heavy_min_free_gb)}"
-[ -n "$min_free_gb" ] || min_free_gb=4
 max_gb="${AI_DEV_TEAM_MAX_GB:-$(local_value heavy_max_gb)}"
 if [ -z "$max_gb" ]; then
   total_gb=$(awk '/^MemTotal:/ {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null)
