@@ -1547,6 +1547,19 @@ with tempfile.TemporaryDirectory() as tmp:
             or "pause" in heads or not sh("git log -1 --format=%s", c).stdout.startswith("ai-dev-team pause: WIP dev") \
             or "n.txt" not in sh("git show --stat --format= origin/task-1", c).stdout + sh("git fetch -q && git show --stat --format= origin/task-1", c).stdout:
         problem(PAUSE, f"pause.sh save --current must commit and push the work on the branches themselves: {current.stderr!r} {heads!r}")
+    # a worktree or another repository inside the checkout, not git-ignored in this clone, is never committed as a link
+    sh("git clone -q remote.git n && cd n && git checkout -q dev && git worktree add -q -b task-3 .worktrees/t3 "
+       "&& git init -q inner && git -C inner commit -q --allow-empty -m x && echo n > n.txt", t)
+    n = t / "n"
+    links = []
+    for args in ("save", "drop", "save --current"):
+        run = sh(f"bash {PAUSE} {args}", n)
+        if args != "drop":
+            ref = "origin/ai-dev-team/pause/dev/main" if args == "save" else "HEAD"
+            sh("git fetch -q", n)
+            links.append((args, run.returncode, [l for l in sh(f"git ls-tree -r {ref}", n).stdout.splitlines() if l.startswith("160000")]))
+    if any(code != 0 or found for _, code, found in links):
+        problem(PAUSE, f"pause.sh must not commit a nested worktree or repository as a submodule link: {links!r}")
 for path, names in ((SKILLS / "pause" / "SKILL.md", ("pause.sh save", "--current", "## Paused", "resume:")),
                     (SKILLS / "continue" / "SKILL.md", ("pause.sh restore", "pause.sh drop", "ai-dev-team:dev-team"))):
     if not all(n in path.read_text() for n in names):

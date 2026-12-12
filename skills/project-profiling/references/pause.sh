@@ -38,7 +38,14 @@ snapshot() {
   index=$(mktemp)
   # a private index: the checkout's own index and staged state stay as they are
   GIT_INDEX_FILE=$index git -C "$dir" read-tree HEAD || { rm -f "$index"; return 4; }
-  GIT_INDEX_FILE=$index git -C "$dir" add -A . || { rm -f "$index"; return 4; }
+  GIT_INDEX_FILE=$index git -C "$dir" -c advice.addEmbeddedRepo=false add -A . || { rm -f "$index"; return 4; }
+  # `add -A` records a worktree or repository inside the checkout as a submodule link when this clone does not ignore
+  # it; a pulled link leaves an empty folder where the worktree was, so new links are dropped (the worktrees have their
+  # own snapshots)
+  GIT_INDEX_FILE=$index git -C "$dir" diff --cached --raw --no-renames --diff-filter=A HEAD |
+    awk -F '\t' '$1 ~ /^:000000 160000 / {print $2}' |
+    while IFS= read -r link; do GIT_INDEX_FILE=$index git -C "$dir" update-index --force-remove -- "$link" || exit 4; done ||
+    { rm -f "$index"; return 4; }
   secrets=$(GIT_INDEX_FILE=$index git -C "$dir" diff --cached --name-only --diff-filter=AM HEAD | grep -E "$SECRET" | grep -vE "$SECRET_OK")
   if [ -n "$secrets" ]; then
     rm -f "$index"
