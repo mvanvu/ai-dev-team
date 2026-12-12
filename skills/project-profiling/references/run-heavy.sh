@@ -22,6 +22,9 @@
 #        AI_DEV_TEAM_MAX_GB     hard memory cap of one heavy command's scope (MemoryMax; default: `heavy_max_gb` in
 #                               local.md, else (total RAM - heavy_min_free_gb) / slots, at least 4; 0 = no cap). A
 #                               command past it is killed (exit 137) instead of pushing the machine into swap.
+#        AI_DEV_TEAM_CPU_PCT    hard CPU cap of one heavy command's scope, in % of the machine's threads (CPUQuota;
+#                               default: `heavy_cpu_pct` in local.md, else 75; 0 or 100 = no cap), so threads no worker
+#                               variable bounds (a parallel linker) still leave the desktop and the sessions some cores.
 #        AI_DEV_TEAM_IO_MAX     I/O pressure (% of the last 10 s every task stalled on I/O, /proc/pressure/io
 #                               `full avg10`) above which a heavy command waits before it starts (default 40)
 #        AI_DEV_TEAM_IO_WAIT    max seconds to wait for that pressure to fall; then it starts anyway (default 300)
@@ -84,6 +87,8 @@ export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$jobs}"
 export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-$jobs}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-$jobs}"
 [ -n "${MAKEFLAGS:-}" ] || export MAKEFLAGS="-j$jobs"
+cpu_pct="${AI_DEV_TEAM_CPU_PCT:-$(local_value heavy_cpu_pct)}"
+[ -n "$cpu_pct" ] || cpu_pct=75
 max_gb="${AI_DEV_TEAM_MAX_GB:-$(local_value heavy_max_gb)}"
 if [ -z "$max_gb" ]; then
   total_gb=$(awk '/^MemTotal:/ {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null)
@@ -191,6 +196,13 @@ if [ -n "$scope" ]; then
     if [ "$max_gb" -gt 0 ] 2>/dev/null \
       && systemd-run --user --scope --quiet -p MemoryMax="${max_gb}G" -p MemorySwapMax=0 true >/dev/null 2>&1; then
       scope_props="$scope_props -p MemoryMax=${max_gb}G -p MemorySwapMax=0"
+    fi
+    if [ "$cpu_pct" -gt 0 ] 2>/dev/null && [ "$cpu_pct" -lt 100 ]; then
+      quota=$(( threads * cpu_pct ))
+      [ "$quota" -ge 100 ] || quota=100
+      if systemd-run --user --scope --quiet -p CPUQuota="${quota}%" true >/dev/null 2>&1; then
+        scope_props="$scope_props -p CPUQuota=${quota}%"
+      fi
     fi
   fi
 fi
