@@ -111,7 +111,7 @@ heavy_slots: N
 max_agents: N
 max_verifiers: N
 heavy_min_free_gb: 4
-heavy_cpu_pct: <hard CPU cap of one heavy command in % of the threads; omit for 75; 0 = none>
+heavy_cpu_pct: <hard CPU cap of one heavy command in % of the threads, only when the user asks for one; omit for none>
 heavy_max_gb: <hard RAM cap of one heavy command; omit for (total RAM − heavy_min_free_gb) ÷ heavy_slots; 0 = none>
 build_gb: <peak RAM of one build-and-test run, measured or estimated>
 app_url: <the app URL on this machine, e.g. http://localhost:8080>

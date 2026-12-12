@@ -23,8 +23,8 @@
 #                               local.md, else (total RAM - heavy_min_free_gb) / slots, at least 4; 0 = no cap). A
 #                               command past it is killed (exit 137) instead of pushing the machine into swap.
 #        AI_DEV_TEAM_CPU_PCT    hard CPU cap of one heavy command's scope, in % of the machine's threads (CPUQuota;
-#                               default: `heavy_cpu_pct` in local.md, else 75; 0 or 100 = no cap), so threads no worker
-#                               variable bounds (a parallel linker) still leave the desktop and the sessions some cores.
+#                               default: `heavy_cpu_pct` in local.md, else 0 = no cap; 100 = no cap either), for a
+#                               machine whose user wants builds kept off part of the cores.
 #        AI_DEV_TEAM_IO_MAX     I/O pressure (% of the last 10 s every task stalled on I/O, /proc/pressure/io
 #                               `full avg10`) above which a heavy command waits before it starts (default 40)
 #        AI_DEV_TEAM_IO_WAIT    max seconds to wait for that pressure to fall; then it starts anyway (default 300)
@@ -88,7 +88,7 @@ export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-$jobs}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-$jobs}"
 [ -n "${MAKEFLAGS:-}" ] || export MAKEFLAGS="-j$jobs"
 cpu_pct="${AI_DEV_TEAM_CPU_PCT:-$(local_value heavy_cpu_pct)}"
-[ -n "$cpu_pct" ] || cpu_pct=75
+[ -n "$cpu_pct" ] || cpu_pct=0
 max_gb="${AI_DEV_TEAM_MAX_GB:-$(local_value heavy_max_gb)}"
 if [ -z "$max_gb" ]; then
   total_gb=$(awk '/^MemTotal:/ {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null)
