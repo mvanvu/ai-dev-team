@@ -2,6 +2,10 @@
 
 Parts of this plugin are adapted from third-party work.
 
+## Karpathy guidelines (multica-ai/andrej-karpathy-skills)
+
+The ideas behind `BASE-1` (surgical changes), `BASE-56` (simplest sufficient code) and the "Two readings" step of `skills/implementation/SKILL.md` are adapted, in new wording, from the `karpathy-guidelines` skill of https://github.com/multica-ai/andrej-karpathy-skills, released under the MIT License (same terms as the notice below).
+
 ## QR Code generator library (Project Nayuki)
 
 `skills/project-profiling/references/qr.mjs` is adapted from the QR Code generator library by Project Nayuki, https://www.nayuki.io/page/qr-code-generator-library (reduced to byte mode, error correction levels L and M, and a subset of the mask penalty rules), used under the MIT License:

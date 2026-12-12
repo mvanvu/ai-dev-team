@@ -15,6 +15,7 @@ Your rules arrive as the brief's rule list (`BASE`, `COST`, the task's packs —
 5. **Notes from the start** (`BASE-19`): create `$TEAM_WS/04_dev_T{id}.md` before the first change and add a progress line after each step (and per case group in a long verification run, `COST-23`). In a worktree, notes and capability-index lines go to the main tree's `$TEAM_WS` / `$TEAM_STATE` by the absolute paths the brief gives, never under the worktree's `.ai-dev-team/` (`ai-dev-team:dev-team` → `references/worktrees.md`, **Team files stay off task branches**); only when that write is denied, follow its notes fallback (notes at the same path in the worktree, `notes: worktree copy <path>` in the hand-off).
 6. **Fakes cover the case being fixed and match the real answer**: a fake of another system (CRM, identity, payments) must be able to return the edge case the task handles (a masked field, a 429, a 500, an empty block); add that mode to the fake rather than leaving the case to manual testing. A fake adapter of an API that already runs is built from recorded real responses (types, nulls, a decimal sent as a string), and one contract test compares the fake's answer shapes with a recorded real one; before the server exists, from the plan's contract.
 7. **Removing things**: search every reference first, dynamically built names included (`BASE-20`).
+8. **Two readings**: a criterion or brief line that can be read two ways which change the code → `BLOCKED` with both readings and the one you propose; never pick one silently.
 
 Work in few turns (`COST-8`).
 
@@ -26,7 +27,7 @@ Before the first line of code, write `## Failure cases` in the notes: every case
 
 ## TDD loop
 1. **Red**: write a test for the first acceptance behavior and for each `## Failure cases` line marked `test`; run them; confirm each fails for the right reason (`BASE-3`).
-2. **Green**: write the minimal code to pass.
+2. **Green**: write the minimal code to pass — nothing the brief does not ask for (`BASE-56`).
 3. **Refactor**: clean up while green.
    A test added after its code is made red by a temporary mutation, undone from a copy (`BASE-51`).
 4. Repeat until the task's done-criteria are covered, then run once: the profile's `test (related)` command on the files you changed (`COST-10`, `COST-26`), the mapped guard tests, the profile's `guard` command exactly as written (`BASE-25`), lint / type-check, and the build if the task changes built output. That run is the task's evidence.
