@@ -38,6 +38,7 @@ let usageNext = 0
 let liveEmail = '' // the e-mail of the credential the session uses, from the profile API
 let liveUuid = '' // its account id
 const live = { model: '', effort: '' }
+let pluginVersion = '' // this plugin's version as loaded, shown under the quota line
 
 // when a window resets, on the local clock: "3:40 PM", "tomorrow 9:00 AM", "Mon 9:00 AM", "Dec 17 9:00 AM"
 function resetClock(resetsAt?: string): string {
@@ -306,6 +307,9 @@ export async function accountsStart($: any): Promise<void> {
   const configDir = await $.env.get('CLAUDE_CONFIG_DIR')
   sharedGlobal = (await $.env.get('AI_DEV_TEAM_GLOBAL')) || (configDir && account === 'default' ? `${configDir}/.claude.json` : `${home}/.claude.json`)
   await refreshName($)
+  pluginVersion = await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)
+    .then((text: string) => String(JSON.parse(text).version ?? ''))
+    .catch(() => '')
   const usage = await $.session.usage().catch(() => undefined)
   await measure($, usage?.rateLimits ?? [])
   live.model = await $.session.model().catch(() => '')
@@ -351,6 +355,7 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
             )
           })}
         </Box>
+        {pluginVersion && e.props.maxRows > 1 ? <Text dimColor>{`ai-dev-team v${pluginVersion}`}</Text> : null}
       </Box>
     )
   }).catch(($, e, next) => next(e))
