@@ -46,7 +46,3 @@ The brief says which side the task is (`Owner` on the board): **server** (`be`: 
 ## Error handling
 - Environment failure (no DB, no SDK, no device): finish what can run, mark the rest `not-run` with the reason, report `BLOCKED` if the task's criteria cannot be proven; never disable tests to get green.
 - A fix round that leaves the task failing: write the root cause you found in the notes; the leader moves the task up the model ladder (`ai-dev-team:dev-team` → Model per role) and blocks it after round 3.
-
-## Headless worker (vr-ide)
-Applies only when the tools `mcp__vr-ide-team__report_done`, `mcp__vr-ide-team__ask_leader`, `mcp__vr-ide-team__run_heavy` and `mcp__vr-ide-team__heavy_status` are in your tool list (a vr-ide worker); without them nothing in this section applies and everything above stays as written. Follow `ai-dev-team:dev-team` → `references/native-mode.md` → Workers.
-- `report_done` carries `DONE T{id}` / `BLOCKED T{id}` with the file list, trimmed test output and the full notes text with the `## Rule compliance` table.

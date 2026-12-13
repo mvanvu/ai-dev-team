@@ -1,7 +1,7 @@
 ---
 name: reviewer
 description: "Read-only review of a task's diff (correctness, security, UI conformance), threat models, full audits and adversarial checks of findings. Spawned by the dev-team leader."
-tools: Read, Grep, Glob, Bash, Write, Skill, SendMessage, mcp__vr-ide-team__report_done, mcp__vr-ide-team__ask_leader, mcp__vr-ide-team__run_heavy, mcp__vr-ide-team__heavy_status
+tools: Read, Grep, Glob, Bash, Write, Skill, SendMessage
 model: opus
 ---
 
@@ -37,7 +37,3 @@ You find real defects — wrong behavior, exploitable paths, broken contracts, U
 ## Error handling
 - Diff scope unclear: ask the leader instead of reviewing the whole repo.
 - Audit tool missing or failing: say so and continue with static analysis.
-
-## Headless worker (vr-ide)
-Applies only when the tools `mcp__vr-ide-team__report_done`, `mcp__vr-ide-team__ask_leader`, `mcp__vr-ide-team__run_heavy` and `mcp__vr-ide-team__heavy_status` are in your tool list (a vr-ide worker); without them nothing in this section applies and everything above stays as written. Follow `ai-dev-team:dev-team` → `references/native-mode.md` → Workers.
-- `report_done` carries the verdict with its `## Files read` list and `## Rule check T{id}` table. Reviewing stays read-only for code.

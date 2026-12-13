@@ -12,12 +12,11 @@ leading time is ahead of the clock is denied (note times come from `date`). Agen
 A team agent whose context passed ~250k tokens has its next call refused once, so it writes its notes and hands over (COST-16);
 a leader past ~250k with no agent running has one turn end sent back, to hand off (dev-team Phase 0 step 7): in a
 launcher session its `🔄` message makes the guard ask the launcher for a fresh session, and the hang-up state moves along.
-Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed. Any error lets the call through, except inside the native-mode rules.
+Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed. Any error lets the call through.
 
 Team sessions only: repositories without a team workspace, and every session that is not a team session, are left
 alone - nothing is denied and no note is added. A team session is the leader that loaded the dev-team skill (a Skill
-call, not the skill listing), the agents it spawned (same session), or a session vr-ide started for its team
-(`AI_DEV_TEAM_NATIVE=1` for its leader, `AI_DEV_TEAM_WORKER` for its headless workers).
+call, not the skill listing) or the agents it spawned (same session).
 
 Team switch (UserPromptSubmit): a typed `/ai-dev-team:on` makes the session a team session, a typed `/ai-dev-team:off`
 ends that until the next `on`: while off the leader rules, the watchdog check and the hotfix marker no longer apply, and
@@ -39,26 +38,9 @@ with a question or idle is sent back once, and permission prompts are answered �
 refused with a hold note. No tool call may touch the state file. The user sees the state as a label at the right
 of the prompt footer, drawn by the hooks module (`register.tsx` → `hang-up-mode.tsx`) from the same state file.
 
-Native mode (`AI_DEV_TEAM_NATIVE=1`, which vr-ide sets for its team leader session only, or `AI_DEV_TEAM_WORKER` in a
-vr-ide headless worker): an Edit / Write, or a Bash write or removal of a known form, of a rendered board file
-(`.ai-dev-team/workspace/02_tasks*.md`, `board-*.json`) is denied, before the run-root return and whatever
-`leader_guard` says, for the leader and the agents of its process (they share its env); the leader alone may Write /
-Edit a board markdown vr-ide does not own yet (no `board-<feature>.json` beside it, no link in the path: the first
-board, or one whose first import failed), and `notes-<feature>.md` is never judged. Writes to Claude settings and hooks
-files, and any Bash command naming a `.claude` folder (other than `.claude/worktrees/<id>`), a settings file or the
-config folder, are denied too, as is any tool call that adds or changes a `leader_guard` line of local.md or
-changes local.md through Bash (only the user switches the guard off), and an interpreter run that names a board
-file. A worker is judged as an agent, never as the leader, and gets no Stop or prompt check.
-Names are compared case folded; an error inside these rules denies. Without either env nothing of it applies, and the
-prose path is unchanged.
-
-Turned off for one machine by the user with `leader_guard: off` in `.ai-dev-team/local.md` (not the native-mode rules).
-A native session ignores that line entirely: vr-ide decides whether the guard runs there, so no write to local.md can
-switch it off.
+Turned off for one machine by the user with `leader_guard: off` in `.ai-dev-team/local.md`.
 """
 import calendar
-import fnmatch
-import glob
 import json
 import mmap
 import os
@@ -155,12 +137,8 @@ REASON = (
 
 def find_root(start):
     path = os.path.abspath(start or os.getcwd())
-    native = native_session()
     while True:
-        ws = os.path.join(path, '.ai-dev-team', 'workspace')
-        # a native run may have only a feature board `02_tasks-<feature>.md`; the prose path knows `02_tasks.md` only
-        if os.path.isfile(os.path.join(ws, '02_tasks.md')) or (
-                native and glob.glob(os.path.join(glob.escape(ws), '02_tasks-*.md'))):
+        if os.path.isfile(os.path.join(path, '.ai-dev-team', 'workspace', '02_tasks.md')):
             return path
         parent = os.path.dirname(path)
         if parent == path:
@@ -194,10 +172,7 @@ def find_run_root(data):
 
 
 def guard_off(root):
-    """The user's `leader_guard: off` switch in local.md. A native session ignores it (D123): vr-ide decides whether
-    the guard runs there, so no write to local.md, however an interpreter builds it, can switch the guard off."""
-    if native_session():
-        return False
+    """The user's `leader_guard: off` switch in local.md."""
     try:
         with open(os.path.join(root, '.ai-dev-team', 'local.md'), encoding='utf-8') as fh:
             return re.search(r'^leader_guard:\s*off\b', fh.read(), re.M) is not None
@@ -331,7 +306,7 @@ def launcher_prompt(data):
     prompt itself is /ai-dev-team:on or /ai-dev-team:off. Returns the note to add, or None."""
     marker = team_marker(data)
     prompt = str(data.get('prompt') or '')
-    if (native_session() or default_switch() != 'on' or not marker or os.path.exists(marker)
+    if (default_switch() != 'on' or not marker or os.path.exists(marker)
             or TEAM_ON.search(prompt) or TEAM_OFF.search(prompt)):
         return None
     os.makedirs(TEAM_DIR, exist_ok=True)
@@ -367,7 +342,7 @@ def team_prompt(data):
 def team_off_denied(data):
     """While the team is off (typed, or by default in a plain session): a Skill call loading dev-team or a spawn of a
     team agent."""
-    if native_session() or (team_switch(data) or default_switch()) != 'off':
+    if (team_switch(data) or default_switch()) != 'off':
         return False
     tool_input = data.get('tool_input') if isinstance(data.get('tool_input'), dict) else {}
     tool = data.get('tool_name')
@@ -502,39 +477,12 @@ def edit_denied(data, root):
     return True
 
 
-# Native mode: vr-ide runs the team (dev-team references/native-mode.md). Nothing below applies without its env.
-EDIT_TOOLS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
-
-
 def _tool_target(data):
     tool_input = data.get('tool_input') or {}
     target = tool_input.get('file_path') or tool_input.get('notebook_path')
     if not target:
         return None
     return os.path.abspath(os.path.join(data.get('cwd') or os.getcwd(), str(target)))
-
-
-NATIVE_ENV = 'AI_DEV_TEAM_NATIVE'
-# vr-ide's headless worker (`claude -p --agent ...`) has no `agent_id` on its main thread. It is told apart by
-# AI_DEV_TEAM_WORKER in the `env` of the settings vr-ide writes for the worker; the guard then treats every call of
-# the process as an agent's and never as the leader's.
-WORKER_ENV = 'AI_DEV_TEAM_WORKER'
-
-
-def worker_session():
-    """AI_DEV_TEAM_WORKER=1, or the worker's role (`developer`, `reviewer`, `qc`), which also gives the hook input an
-    `agent_type` the headless main thread does not carry."""
-    return os.environ.get(WORKER_ENV, '') not in ('', '0')
-
-
-def worker_role():
-    value = os.environ.get(WORKER_ENV, '')
-    return 'ai-dev-team:' + value if re.fullmatch(r"[a-z][a-z-]*", value) else None
-
-
-def native_session():
-    """A session vr-ide started for its team: the leader (AI_DEV_TEAM_NATIVE=1) or a headless worker."""
-    return os.environ.get(NATIVE_ENV) == '1' or worker_session()
 
 
 def _leader_transcript(data):
@@ -606,10 +554,9 @@ def context_nudge(data):
 
 
 def team_session(data):
-    """True for a session the guard judges: a vr-ide team session (native leader or worker), the leader that loaded
-    the dev-team skill, or an agent of that leader. Any other session (a plain Claude session in the same repo, a
-    vr-ide tab that is not a team) is never denied, blocked or given a note (AC-T10)."""
-    if native_session() or leading_run(data):
+    """True for a session the guard judges: the leader that loaded the dev-team skill, or an agent of that leader.
+    Any other session (a plain Claude session in the same repo) is never denied, blocked or given a note (AC-T10)."""
+    if leading_run(data):
         return True
     if data.get('agent_id'):
         leader = _leader_transcript(data)
@@ -640,375 +587,6 @@ def started_before_off(data):
     return started is None or started < off_at
 
 
-SETTINGS_REASON = (
-    "ai-dev-team guard: Claude settings files (`.claude/settings*.json`, `~/.claude/settings*`, the config folder's) "
-    "carry hooks, permissions and env of the session, so no agent and no leader changes them - that is the user's job. "
-    "Report the need in your result instead.")
-
-
-ALLOWED_CLAUDE = re.compile(r"\.claude/worktrees/[\w.-]+(?:/[^\s'\"`;&|()<>$]*)?")
-CLAUDE_SEGMENT = re.compile(r"(?<![\w.-])\.claude(?![\w.-])")
-SETTINGS_NAME = re.compile(r"(?<![\w-])settings(?:\.local)?\.json(?![\w-])")
-
-
-def _claude_dir(path):
-    """A path that is, or is inside, a `.claude` folder or the config folder, other than `.claude/worktrees/<id>`."""
-    for p in {path, os.path.realpath(path)}:
-        if ALLOWED_CLAUDE.search(p + '/') and '..' not in p.split('/'):
-            continue
-        if '.claude' in p.split('/'):
-            return True
-        config = os.environ.get('CLAUDE_CONFIG_DIR')
-        if config and inside(p, os.path.abspath(config)):
-            return True
-        if inside(p, os.path.join(os.path.expanduser('~'), '.claude')):
-            return True
-    return False
-
-
-TEAM_VAR_WORD = re.compile(r"\$\{?TEAM_(?:WS|STATE|BIN|TOOLS)\}?(?:/[^\s$`*?\[\\]*)?")
-WORD = re.compile(r"[^\s;&|()<>]+")
-DEST_PROGRAMS = ('cd', 'cp', 'mv', 'rm', 'tee', 'ln', 'install', 'rsync', 'unlink', 'shred', 'rmdir')
-
-
-def _claude_homes():
-    """The folders whose settings and hooks stay protected: ~/.claude and the account config folder."""
-    homes = [os.path.expanduser('~/.claude')]
-    config = os.environ.get('CLAUDE_CONFIG_DIR')
-    if config:
-        homes.append(os.path.abspath(config))
-    return homes
-
-
-def _home_word(word):
-    """`~/x`, `$HOME/x`, `${HOME}/x` expanded; other words as given."""
-    home = os.path.expanduser('~')
-    for lead in ('~', '$HOME', '${HOME}'):
-        if word == lead or word.startswith(lead + '/'):
-            return home + word[len(lead):]
-    return word
-
-
-TEAM_NAME = re.compile(r"(?:TEAM_\w+|CLAUDE_CONFIG_DIR)")
-EXPORT_STMT = re.compile(r"(?<![\w$])export\s+((?:(?:TEAM_\w+|PATH)=[^\s;&|]*\s*)+)(?=$|[;&|\n])")
-
-
-def _protected_literal(word):
-    """A literal absolute path that is, holds or sits in a protected folder (resolved through links and `..`)."""
-    word = _home_word(word.strip('"\''))
-    if not os.path.isabs(word) or re.search(r"[$`\\*?\[()]", word):
-        return True
-    real = os.path.realpath(word)
-    for home in _claude_homes():
-        home = os.path.realpath(home)
-        rel = os.path.relpath(real, home)
-        if rel == '.' or inside(home, real) or (not rel.startswith('..') and (
-                rel.split('/')[0] == 'hooks' or re.fullmatch(r"settings[^/]*\.json", os.path.basename(rel)))):
-            return True
-    return '.claude' in real.split('/') and not ALLOWED_CLAUDE.search(real + '/')
-
-
-def _team_var_tampered(command):
-    """Fail closed: TEAM_* and CLAUDE_CONFIG_DIR may appear only as a `$NAME` / `${NAME}` read, or in the literal
-    brief line `export TEAM_BIN=<abs path> TEAM_WS=<abs path> PATH=...` whose paths are not in a protected folder.
-    Any other form (assignment, printf -v, mapfile, read, unset, declare -n, eval ...) is denied."""
-    allowed = []
-    for m in EXPORT_STMT.finditer(command):
-        for a in re.finditer(r"(TEAM_\w+|PATH)=([^\s;&|]*)", m.group(1)):
-            if a.group(1).startswith('TEAM_') and not _protected_literal(a.group(2)):
-                allowed.append((m.start(1) + a.start(1), m.start(1) + a.end(1)))
-    for m in TEAM_NAME.finditer(command):
-        before = command[:m.start()]
-        if before.endswith('$') or (before.endswith('${') and command[m.end():m.end() + 1] == '}'):
-            continue
-        if before.endswith('AI_DEV_'):
-            continue  # AI_DEV_TEAM_*: the team's own switches, not the brief variables
-        if any(a <= m.start() < b for a, b in allowed):
-            continue
-        return True
-    return False
-
-
-def _bash_names_claude(command, cwd):
-    """Fail closed: the command text names a repo `.claude` folder (other than `.claude/worktrees/<id>/...`), a
-    settings file name, or runs from or writes into such a folder; under ~/.claude and the config folder only
-    `settings*.json`, `hooks/` and the folder itself are protected (the plugin cache scripts run by path); a word
-    that cannot be read (`$`, a backtick, an unquoted glob) and may build such a name, or is the destination of
-    cd / cp / mv / rm / tee / ln / install / sed -i or a redirect, is denied (a documented residual beyond this)."""
-    homes = _claude_homes()
-    def keep(m):
-        return ' ' if '..' not in m.group(0).split('/') else m.group(0)
-    def home_word(m):
-        word = _home_word(m.group(0))
-        if not os.path.isabs(word) or re.search(r"[$`*?\[]", word):
-            return m.group(0)
-        word = os.path.realpath(word)
-        for home in homes:
-            home = os.path.realpath(home)
-            if word == home or word.startswith(home + '/'):
-                rel = os.path.relpath(word, home)
-                if rel == '.' or rel.split('/')[0] == 'hooks' or re.fullmatch(r"settings[^/]*\.json", os.path.basename(rel)):
-                    raise _Protected()
-                return ' '
-        return m.group(0)
-    command = re.sub(r"\\(.)", r"\1", command, flags=re.S)  # backslash escapes: `.\claude` is `.claude`
-    if _team_var_tampered(command):
-        return True
-    try:
-        text = ALLOWED_CLAUDE.sub(keep, command)
-        text = re.sub(r"[^\s'\"`;&|()<>]+", home_word, text)
-    except _Protected:
-        return True
-    plain = text.replace('"', '').replace("'", "")
-    if any(CLAUDE_SEGMENT.search(t) or SETTINGS_NAME.search(t) or 'CLAUDE_CONFIG_DIR' in t for t in (text, plain)):
-        return True
-    if _claude_dir(cwd):
-        return True
-    targets, _ = bash_write_targets(command)
-    for t in targets:
-        if not t.startswith('$') and _claude_dir(os.path.abspath(os.path.join(cwd, os.path.expanduser(t)))):
-            return True
-    # unreadable words
-    def dynamic(word):
-        quoted_out = re.sub(r"\"[^\"]*\"|'[^']*'", '', word)
-        return '$' in word or '`' in word or bool(re.search(r"[*?\[]", quoted_out))
-    def exempt(word):
-        word = word.strip('"\'')
-        return bool(TEAM_VAR_WORD.fullmatch(word)) and not SETTINGS_NAME.search(word) and 'hooks' not in word
-    for w in WORD.findall(text):
-        if dynamic(w) and not exempt(w) and re.search(r"cl|\.c|sett|CLAUDE", w.replace('"', '').replace("'", "").replace('.cargo/', '/')):
-            return True
-    dests = list(targets) + _removed_or_moved(command)
-    for line in command.replace('\n', ';').split(';'):
-        toks = _line_tokens(line) or line.split()
-        for seg in _segments(toks):
-            k = _command_at(seg)
-            if 0 <= k < len(seg) and os.path.basename(seg[k]) in DEST_PROGRAMS:
-                dests += [t for t in seg[k + 1:] if not t.startswith('-')]
-    return any(dynamic(d) and not exempt(d) for d in dests)
-
-
-class _Protected(Exception):
-    pass
-
-
-def _hooks_path(path):
-    """`.claude/hooks/**` anywhere, `~/.claude/hooks/**` and the config folder's `hooks/**`, through links and `..`."""
-    for p in {os.path.abspath(path), os.path.realpath(path)}:
-        parts = p.split('/')
-        if any(a == '.claude' and b == 'hooks' for a, b in zip(parts, parts[1:])):
-            return True
-        for home in _claude_homes():
-            for h in {os.path.join(home, 'hooks'), os.path.join(os.path.realpath(home), 'hooks')}:
-                if inside(p, h):
-                    return True
-    return False
-
-
-def settings_write_denied(data):
-    """Native mode only (the caller checks native_session): an Edit / Write onto a Claude settings or hooks file, and
-    any Bash command that names a `.claude` folder, a settings file or the config folder, or runs from one (reads
-    too: no agent needs them). A vr-ide worker runs with edits accepted and no permission prompt, so these files are
-    the only way it could switch its own hooks or permissions off."""
-    try:
-        if data.get('tool_name') in EDIT_TOOLS:
-            target = _tool_target(data)
-            return bool(target) and (_settings_file(target) or _hooks_path(target) or (_claude_dir(target) and bool(
-                re.fullmatch(r"settings[^/]*\.json", os.path.basename(target)))))
-        if data.get('tool_name') == 'Bash':
-            command = (data.get('tool_input') or {}).get('command') or ''
-            return _bash_names_claude(command, data.get('cwd') or os.getcwd())
-    except Exception:  # fail closed: any error inside a native rule denies
-        return True
-    return False
-
-
-def _native_find_denied(command):
-    """Native mode: `find` with -delete, -ok / -okdir, or -exec / -execdir of a removing program, whatever its path."""
-    for seg in _segments(_line_tokens(command.replace('\n', ' ')) or command.split()):
-        i = _command_at(seg)
-        if i < 0 or i >= len(seg):
-            continue
-        rest = seg[i + 1:]
-        if os.path.basename(seg[i]) == 'xargs':
-            if any(os.path.basename(t) in ('rm', 'unlink', 'shred', 'mv', 'rmdir', 'sh', 'bash') for t in rest):
-                return True
-            continue
-        if os.path.basename(seg[i]) != 'find':
-            continue
-        if any(t in ('-delete', '-ok', '-okdir') for t in rest):
-            return True
-        for k, t in enumerate(rest[:-1]):
-            if t in ('-exec', '-execdir') and os.path.basename(rest[k + 1]) in ('rm', 'unlink', 'shred', 'mv', 'rmdir', 'sh', 'bash'):
-                return True
-    return False
-
-
-NATIVE_BOARD_NAMES = ('02_tasks*.md', 'board-*.json')
-NATIVE_BOARD_REASON = (
-    "ai-dev-team guard (native mode, AI_DEV_TEAM_NATIVE=1): the task board belongs to vr-ide - `.ai-dev-team/workspace/"
-    "board-*.json` is its store and `02_tasks*.md` its rendering, so neither is edited by hand (only the leader "
-    "writes a board markdown vr-ide does not own yet, with no board-<feature>.json beside it; run-level note lines go "
-    "in `notes-<feature>.md`). Change the board "
-    "with the mcp__vr-ide-team__ tools (board_list, board_add_task, board_update_task, board_set_status; a row "
-    "reaches done only through merge_task); a refused call is read again with board_list and redone.")
-
-
-NATIVE_WS_VARS = ('$TEAM_WS', '${TEAM_WS}', '$TEAM_STATE/workspace', '${TEAM_STATE}/workspace')
-LEADING_CD = re.compile(r"""^\s*cd\s+(?P<dir>"[^"]*"|'[^']*'|[^\s;&|'"]+)\s*(?:&&|;)""")
-
-
-def _native_board_path(path):
-    """True for a rendered board file: `<...>/.ai-dev-team/workspace/02_tasks*.md` or `board-*.json`, by the given
-    path or the file it resolves to; `$TEAM_WS/<name>` / `$TEAM_STATE/workspace/<name>` count too (a shell target
-    not yet expanded)."""
-    for p in {path, os.path.realpath(path)} if os.path.isabs(path) else {path}:
-        parent, name = os.path.split(p.rstrip('/'))
-        # case folded: on a case-insensitive volume (macOS) `02_Tasks.md` is the board
-        if not any(fnmatch.fnmatchcase(name.lower(), pat) for pat in NATIVE_BOARD_NAMES):
-            continue
-        if parent.endswith('.ai-dev-team/workspace') or parent in NATIVE_WS_VARS:
-            return True
-    return False
-
-
-def _native_resolve(cwd, t):
-    if t.startswith('$'):
-        return t
-    if cwd.startswith('$'):
-        return t if os.path.isabs(t) else cwd.rstrip('/') + '/' + t
-    return os.path.abspath(os.path.join(cwd, t))
-
-
-SOURCE_PROGRAMS = ('rm', 'mv', 'unlink', 'shred', 'rmdir')
-GLOB_CHARS = re.compile(r"[*?\[]")
-
-
-def _removed_or_moved(command, depth=0):
-    """The operands of rm / mv / unlink / shred / rmdir in a command (any option dropped): their source side."""
-    if depth > 6:
-        return []
-    out = []
-    flat, bodies = _split_substitutions(_drop_note_heredocs(re.sub(r"\\\r?\n", '', command)))
-    for body in bodies:
-        out += _removed_or_moved(body, depth + 1)
-    for line in flat.split('\n'):
-        tokens = _line_tokens(line) if line.strip() else []
-        if tokens is None:
-            tokens = line.split()  # unreadable: judge the words as they are
-        for tok in tokens:
-            if re.search(r"\s", tok):
-                out += _removed_or_moved(tok, depth + 1)
-        for seg in _segments(tokens):
-            i = _command_at(seg)
-            if i < 0 or i >= len(seg):
-                continue
-            prog, rest = os.path.basename(seg[i]), seg[i + 1:]
-            if prog in SOURCE_PROGRAMS:
-                out += [t for t in rest if t == '--' or not t.startswith('-')]
-            elif prog == 'git' and 'clean' in rest:
-                after = [t for t in rest[rest.index('clean') + 1:] if t != '--' and not t.startswith('-')]
-                out += after or ['.']
-            elif prog == 'find' and ('-delete' in rest or '-exec' in rest or '-execdir' in rest):
-                start = []
-                for t in rest:
-                    if t.startswith(('-', '(', '!')):
-                        break
-                    start.append(t)
-                out += start or ['.']
-    return [t for t in out if t != '--']
-
-
-def _native_board_source(path):
-    """A removed / moved operand that is a board file, a glob in the workspace folder, or the workspace itself
-    (or its `.ai-dev-team` parent)."""
-    if _native_board_path(path):
-        return True
-    parent, name = os.path.split(path.rstrip('/'))
-    in_ws = parent.endswith('.ai-dev-team/workspace') or parent in NATIVE_WS_VARS
-    if in_ws and GLOB_CHARS.search(name):
-        return True
-    return path.rstrip('/').endswith(('.ai-dev-team/workspace', '.ai-dev-team')) or path.rstrip('/') in NATIVE_WS_VARS
-
-
-def _native_board_unowned(data, target):
-    """A leader Write / Edit of a board markdown vr-ide does not own yet: no `board-<feature>.json` beside it (the
-    first board before its import, or one whose first import was refused as unparseable, so the leader can fix it;
-    a fresh checkout too, the json is git-ignored). Never through a link anywhere in the path. Once the json exists
-    the markdown is vr-ide's rendering and stays denied (a later refused re-import is the user's to clear)."""
-    if data.get('agent_id') or data.get('tool_name') not in ('Write', 'Edit', 'MultiEdit'):
-        return False
-    parent, name = os.path.split(target)
-    # no link from the run root down (a linked ancestor above the repo, e.g. a linked home or macOS /tmp, is fine)
-    run_root = os.path.dirname(os.path.dirname(os.path.normpath(parent)))
-    rel = os.path.relpath(os.path.normpath(target), run_root)
-    if rel.startswith('..') or os.path.realpath(target) != os.path.join(os.path.realpath(run_root), rel):
-        return False
-    m = re.fullmatch(r"02_tasks(?:-([a-z0-9-]+))?\.md", name, flags=re.I)
-    if not m:
-        return False
-    json_name = f"board-{m.group(1) or 'main'}.json".lower()
-    try:
-        entries = os.listdir(parent)
-    except FileNotFoundError:
-        entries = []
-    # case folded, so a case-insensitive volume cannot hide the json behind another spelling
-    return not any(e.lower() == json_name for e in entries)
-
-
-def native_board_denied(data):
-    """Native mode only (AI_DEV_TEAM_NATIVE=1, set by vr-ide for the team leader session): an Edit / Write (or a
-    Bash write by a known form) of a rendered board file, by the leader or any agent of its process (they share its
-    env). The leader alone may write a board markdown vr-ide does not own yet (`_native_board_unowned`). An
-    interpreter run (python, node, perl, ruby, ...) whose command names a board file is denied too, since its writes
-    cannot be read. Without the env nothing changes; any error inside denies (it runs ahead of the leader rules)."""
-    if os.environ.get(NATIVE_ENV) != '1' and not worker_session():
-        return False
-    try:
-        tool = data.get('tool_name')
-        if tool in EDIT_TOOLS:
-            target = _tool_target(data)
-            if not target or not _native_board_path(target):
-                return False
-            return not _native_board_unowned(data, target)
-        if tool == 'Bash':
-            command = (data.get('tool_input') or {}).get('command') or ''
-            cwd = data.get('cwd') or os.getcwd()
-            cd = LEADING_CD.match(command)
-            if cd:
-                where = cd.group('dir')
-                if where[:1] in '"\'' and where[-1:] == where[:1]:
-                    where = where[1:-1]
-                cwd = where if where.startswith('$') else os.path.abspath(os.path.join(cwd, os.path.expanduser(where)))
-            if _native_find_denied(command):
-                return True
-            if INTERPRETER_WORD.search(command) and BOARD_NAME_WORD.search(command):
-                return True
-            targets, _ = bash_write_targets(command)
-            for t in targets:
-                if _native_board_path(_native_resolve(cwd, t)):
-                    return True
-            for t in _removed_or_moved(command):
-                if _native_board_source(_native_resolve(cwd, t)):
-                    return True
-        return False
-    except Exception:  # fail closed: any error inside a native rule denies
-        return True
-
-
-# A program that runs code given on its command line or stdin; its file writes cannot be read from the command.
-INTERPRETER_WORD = re.compile(
-    r"(?:^|[\s;&|(`])(?:[^\s;&|()<>`'\"]*/)?(?:python[\d.]*|pypy[\d.]*|node(?:js)?|perl|ruby|php|deno|bun|lua|tclsh|"
-    r"osascript)(?=[\s;&|)<>`'\"]|$)")
-BOARD_NAME_WORD = re.compile(r"(?<![\w-])(?:02_tasks[\w.-]*\.md|board-[\w.-]*\.json)(?![\w-])", re.I)
-
-GUARD_LINE = re.compile(r'^[ \t]*leader_guard\b.*$', re.M)
-GUARD_LINE_REASON = (
-    "ai-dev-team guard (native mode): only the user turns the guard off - no tool call adds or changes a "
-    "`leader_guard` line, and `.ai-dev-team/local.md` is changed only with Edit or Write (never a Bash redirect, tee, "
-    "cp, mv, sed -i or a script), so the guard can read the change. Report the need to the leader instead.")
-
-
 def _edited_text(data, current):
     """The file text an Edit / Write / MultiEdit call would leave, from the current text."""
     tool_input = data.get('tool_input') or {}
@@ -1023,68 +601,6 @@ def _edited_text(data, current):
         old, new = str(edit.get('old_string') or ''), str(edit.get('new_string') or '')
         text = text.replace(old, new) if edit.get('replace_all') else text.replace(old, new, 1)
     return text
-
-
-BRACE = re.compile(r"\{([^{}]*)\}")
-
-
-def _brace_words(word, limit=64):
-    """The words a shell brace expansion makes of `word` (`{a,b}` lists and single-character `{a..c}` ranges)."""
-    for match in BRACE.finditer(word):
-        body = match.group(1)
-        if ',' in body:
-            alts = body.split(',')
-        elif re.fullmatch(r"(.)\.\.(.)", body) and ord(body[3]) - ord(body[0]) < limit:
-            alts = [chr(c) for c in range(ord(body[0]), ord(body[3]) + 1)]
-        else:
-            continue
-        out = []
-        for alt in alts:
-            out += _brace_words(word[:match.start()] + alt + word[match.end():], limit)
-            if len(out) > limit:
-                break
-        return out[:limit + 1]
-    return [word]
-
-
-def _matches_name(target, name):
-    base = target.rstrip('/').rsplit('/', 1)[-1]
-    return any(fnmatch.fnmatchcase(name, w) for w in _brace_words(base)) if base else False
-
-
-def guard_line_denied(data):
-    """Native mode only (the caller checks native_session), ahead of the `leader_guard: off` switch: a tool call that
-    would add or change a `leader_guard` line of local.md, or change local.md through Bash, where the result cannot be
-    read. Only the user turns the guard off; a worker or agent never can. Any error inside denies."""
-    try:
-        tool = data.get('tool_name')
-        if tool in EDIT_TOOLS:
-            target = _tool_target(data)
-            # resolved first, so a link elsewhere that points at local.md is judged as local.md
-            target = os.path.realpath(target) if target else None
-            if not target or os.path.basename(target) != 'local.md':
-                return False
-            if tool == 'NotebookEdit':
-                return True
-            try:
-                with open(target, encoding='utf-8', errors='replace') as fh:
-                    current = fh.read()
-            except FileNotFoundError:
-                current = ''
-            before = set(GUARD_LINE.findall(current))
-            return bool(set(GUARD_LINE.findall(_edited_text(data, current))) - before)
-        if tool != 'Bash':
-            return False
-        command = (data.get('tool_input') or {}).get('command') or ''
-        targets, unread = bash_write_targets(command)
-        if any(_matches_name(t, 'local.md') for t in targets) or (unread and 'local.md' in command):
-            return True
-        if 'leader_guard' in command:
-            writes = [t for t in targets if t not in ('/dev/null', '/dev/stdout', '/dev/stderr')]
-            return bool(writes or unread or re.search(r"\b(python3?|perl|node|ruby|sh|bash|zsh|eval)\b", command))
-        return False
-    except Exception:  # fail closed
-        return True
 
 
 # Bash write targets: a redirect, tee, cp / mv / ln / install / rsync (destination), dd of=, truncate, and the
@@ -1170,17 +686,6 @@ def bash_write_targets(command, depth=0):
                 targets += more
                 unread = unread or bad
     return targets, unread
-
-
-def _settings_file(path):
-    """A Claude settings file (hooks, permissions, `disableAllHooks`): `settings*.json` in a `.claude` folder (the
-    project's or ~/.claude) or in the account config folder."""
-    if not re.fullmatch(r"settings[^/]*\.json", os.path.basename(path)):
-        return False
-    folders = {os.path.dirname(path), os.path.dirname(os.path.realpath(path))}
-    config = os.environ.get('CLAUDE_CONFIG_DIR')
-    return any(os.path.basename(d) == '.claude' for d in folders) or bool(
-        config and any(inside(d, os.path.abspath(config)) for d in folders))
 
 
 def _line_tokens(line):
@@ -2124,7 +1629,7 @@ def hangup_permission(data):
 def hangup_marker_touched(data):
     tool_input = data.get('tool_input')
     if not isinstance(tool_input, dict):
-        return False  # malformed input is judged by the rules below (the native rules deny it)
+        return False  # malformed input is judged by the rules below
     text = ' '.join(str(tool_input.get(k) or '') for k in ('command', 'file_path', 'notebook_path'))
     return (HANGUP_PREFIX in text or 'ai-dev-team/hang-up' in text or TEAM_PREFIX in text
             or 'ai-dev-team/team' in text)
@@ -2165,8 +1670,7 @@ HANDOFF_REASON = (
     "so this is the point for a hand-off before the automatic summary near ~365k drops the rules. Update the board "
     "and write its `resume:` note (the next step, open questions, what is uncommitted), then ")
 HANDOFF_PLAIN = (
-    "end the turn telling the user, in their language, to type `/clear` and then `/ai-dev-team:on continue`; with "
-    "`VR_IDE_HANDOFF` set, write the hand-off file instead. If the work cannot stop here, say why in one line and go "
+    "end the turn telling the user, in their language, to type `/clear` and then `/ai-dev-team:on continue`. If the work cannot stop here, say why in one line and go "
     "on. This reminder comes once per session.")
 HANDOFF_LAUNCHER = (
     "end the turn with a message that opens with `🔄` (one line: the hand-off and the next step): the launcher then "
@@ -2210,9 +1714,9 @@ DRAIN_REASON = (
 
 def drain_denied(data):
     """A leader past CONTEXT_LIMIT spawns no new agent, so the running ones drain and the hand-off can come. Not when
-    no hand-off can follow (hang-up without the launcher, a vr-ide native session), nor once the Stop reminder was
+    no hand-off can follow (hang-up without the launcher), nor once the Stop reminder was
     given (the leader then said why the work goes on). Returns the size in k, or None."""
-    if native_session() or (not launcher_switch() and hangup_state(data) in ('active', 'handoff')):
+    if not launcher_switch() and hangup_state(data) in ('active', 'handoff'):
         return None
     if os.path.exists(os.path.join(tempfile.gettempdir(), f"{CONTEXT_PREFIX}{_session(data)}-leader")):
         return None
@@ -2295,12 +1799,6 @@ def main():
     data = json.load(sys.stdin)
     if not isinstance(data, dict):
         return
-    if worker_session():
-        if data.get('hook_event_name') in ('Stop', 'UserPromptSubmit'):
-            return  # a vr-ide worker is not the leader: no leader turn checks
-        data['agent_id'] = data.get('agent_id') or 'headless-worker'
-        if not data.get('agent_type') and worker_role():
-            data['agent_type'] = worker_role()
     event = data.get('hook_event_name')
     if event == 'PermissionRequest':
         decision = hangup_permission(data)
@@ -2347,23 +1845,10 @@ def main():
     if hangup_state(data) == 'active' and data.get('tool_name') in ('AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'):
         deny(HANGUP_ASK_REASON)
         return
-    # Native mode: before the run-root return, since a native board may be only `02_tasks-<feature>.md`; the path
-    # test itself names the board files. Neither rule applies without the vr-ide env.
-    if native_board_denied(data):
-        deny(NATIVE_BOARD_REASON)
-        return
-    if native_session() and settings_write_denied(data):
-        deny(SETTINGS_REASON)
-        return
-    # guard_off ignores local.md in a native session (D123); this rule still keeps a native session from planting an
-    # off line that a later prose run on this machine would honour
-    if native_session() and guard_line_denied(data):
-        deny(GUARD_LINE_REASON)
-        return
     root = find_run_root(data)
     if not root or guard_off(root):
         return
-    # AC-T10: a session that is neither a team leader, an agent of one nor a vr-ide team session is left alone.
+    # AC-T10: a session that is neither a team leader nor an agent of one is left alone.
     if not team_session(data):
         return
     agent = bool(data.get('agent_id'))

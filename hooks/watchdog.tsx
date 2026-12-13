@@ -6,8 +6,7 @@ import { hangUpState } from './hang-up-mode'
 // again with a growing delay and no cap; in hang-up mode a session left idle without the final report, a checkpoint
 // that never fired and a prompt or dialog nobody answers are moved on too; a main turn with no step for STUCK is
 // stopped and continued. While a run is watched, a resume note lets the launcher restart a process that died.
-// Any prompt the user types resets the count. Plain sessions, vr-ide native sessions and the team switched off are
-// never touched.
+// Any prompt the user types resets the count. Plain sessions and the team switched off are never touched.
 
 const MIN = 60_000
 export const WATCHDOG = {
@@ -49,7 +48,6 @@ export const NUDGE = {
 type Failure = { kind: string; turnId: string; at: number; attempt: number }
 
 const w = {
-  off: false, // a vr-ide native session or worker: vr-ide alone runs those
   session: '',
   home: '',
   temp: '',
@@ -87,7 +85,6 @@ const stuckMs = () =>
   ([...w.inFlight.values()].some(tool => BLOCKING.has(tool)) ? WATCHDOG.blockingMin : WATCHDOG.stuckMin) * MIN
 
 export function watchdogScope(): '' | 'away' | 'team' {
-  if (w.off) return ''
   if (hangUpState() === 'active') return 'away'
   if (w.teamSwitch === 'off') return ''
   return w.team || w.teamSwitch === 'on' ? 'team' : ''
@@ -210,7 +207,6 @@ export function watchdogStopFailure(error: string): void {
 
 // run by the plugin's one session.start hook (register.tsx)
 export async function watchdogStart($: any): Promise<void> {
-  w.off = Boolean((await $.env.get('AI_DEV_TEAM_NATIVE')) || (await $.env.get('AI_DEV_TEAM_WORKER')))
   w.session = await $.session.id()
   w.home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || ''
   w.temp = (await $.env.get('TMPDIR')) || (await $.env.get('TEMP')) || (await $.env.get('TMP')) || '/tmp'

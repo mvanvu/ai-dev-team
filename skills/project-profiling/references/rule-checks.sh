@@ -8,7 +8,7 @@
 #   list-storage [dir...]   LIST-4    list state (filters, sort, page, search) kept in web storage
 #   commits [base]          BASE-7    AI attribution in commit messages of base..HEAD (default: upstream, else the
 #                                     merge-base with the default branch), only when the project forbids it
-#                                     (CLAUDE.md says so, or .claude/settings.json sets attribution to ""); an unknown
+#                                     (CLAUDE.md or .claude/CLAUDE.md says so, or .claude/settings.json sets attribution to ""); an unknown
 #                                     base exits 64
 #   prerelease              TOOL-2    pre-release versions in package.json / pubspec.yaml dependencies
 #   flutter-overflow <log>  COMPACT-6 "overflowed" in saved flutter test / run output
@@ -168,7 +168,11 @@ default_branch() {
 attribution_forbidden() {
   # The project forbids AI attribution when its settings blank the commit attribution or its CLAUDE.md says so.
   if [ -f .claude/settings.json ] && grep -Eq '"(commit|attribution)"[[:space:]]*:[[:space:]]*""' .claude/settings.json; then return 0; fi
-  [ -f CLAUDE.md ] && grep -Eiq 'no ai attribution|without ai attribution|no .?co-authored-by|never .*co-authored-by' CLAUDE.md
+  local f
+  for f in CLAUDE.md .claude/CLAUDE.md; do
+    [ -f "$f" ] && grep -Eiq 'no ai attribution|without ai attribution|no .?co-authored-by|never .*co-authored-by' "$f" && return 0
+  done
+  return 1
 }
 
 check_commits() {

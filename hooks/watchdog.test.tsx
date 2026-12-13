@@ -7,7 +7,7 @@ const RESUME = '/state/.switch/42.resume.json'
 const SID = '0b7c2a4e-1111-4222-8333-944455556666'
 
 // a session with the plugin's files in memory; `mode` puts the session in a team run, hang-up mode, or neither
-async function session($: any, on: any, mode: 'team' | 'away' | 'plain' | 'off', extra: Record<string, string> = {}) {
+async function session($: any, on: any, mode: 'team' | 'away' | 'plain' | 'off') {
   const clock = mock.clock(on, { now: Date.UTC(2026, 0, 1, 1, 0) })
   const id = SID
   on('session.id', () => ({ value: SID }) as any)
@@ -15,7 +15,7 @@ async function session($: any, on: any, mode: 'team' | 'away' | 'plain' | 'off',
   if (mode === 'team') files[`${HOME}/.local/state/ai-dev-team/team/ai-dev-team-team-${id}`] = JSON.stringify({ state: 'on' })
   if (mode === 'off') files[`${HOME}/.local/state/ai-dev-team/team/ai-dev-team-team-${id}`] = JSON.stringify({ state: 'off' })
   if (mode === 'away') files[`${HOME}/.local/state/ai-dev-team/hang-up/ai-dev-team-hang-up-${id}`] = JSON.stringify({ state: 'active' })
-  const env: Record<string, string> = { HOME, AI_DEV_TEAM_SWITCH: SWITCH, AI_DEV_TEAM_ACCOUNT: 'work', TMPDIR: '/tmp', ...extra }
+  const env: Record<string, string> = { HOME, AI_DEV_TEAM_SWITCH: SWITCH, AI_DEV_TEAM_ACCOUNT: 'work', TMPDIR: '/tmp' }
   const sent: string[] = []
   const aborted: string[] = []
   const status: (string | undefined)[] = []
@@ -79,13 +79,6 @@ test('a plain session or a team switched off is never touched', { timeoutMs: 120
   await s.clock.advance(30 * MIN)
   expect(s.sent.length).toBe(0)
   expect(s.files[RESUME]).toBe(undefined)
-})
-
-test('a vr-ide native session is left to vr-ide', { timeoutMs: 120_000 }, async ($, on) => {
-  const s = await session($, on, 'away', { AI_DEV_TEAM_NATIVE: '1' })
-  await s.turn('t1', 'error', '')
-  await s.clock.advance(30 * MIN)
-  expect(s.sent.length).toBe(0)
 })
 
 test('hang-up: an idle session is moved on after 10 minutes, never after the 🏁 final report', { timeoutMs: 120_000 }, async ($, on) => {

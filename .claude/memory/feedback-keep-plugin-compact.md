@@ -11,7 +11,7 @@ The plugin's agents, skills and the context they load must stay as compact as po
 
 **How to apply:**
 - A rule lives once, as a numbered check in one reference file. Agents, skills and SKILL.md point to it by ID and never restate it.
-- Text needed only on a trigger (worktrees, other repositories, Fable, native mode, hang-up) goes into a reference file. Leave a one-line stub in the skill that names the trigger.
+- Text needed only on a trigger (worktrees, other repositories, Fable, hang-up) goes into a reference file. Leave a one-line stub in the skill that names the trigger.
 - Agent and skill descriptions stay short, because they are loaded in every session.
 - Before adding text, search for an existing copy and rewrite it in place instead ([[feedback-enforce-rules-by-hook]], the "New or changed rule" line in CLAUDE.md).
 - When editing a file, remove the duplicates and stale text found in it, and report the bytes saved.
