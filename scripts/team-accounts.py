@@ -55,6 +55,7 @@ RETRY_MS = 60 * 60 * 1000  # an account an automatic switch left is not picked a
 LIMIT_TEXT = re.compile(r'limit', re.I)
 NEAR = 90  # with a stalled API error, a quota window this full counts as the limit
 STALL_S = 120  # how long a session stays silent after an API error before that error counts as the limit
+SCRIPT = os.path.abspath(__file__)  # a watcher restarts itself on this file's new code after a plugin update
 FRESH_MS = 30 * 60 * 1000  # a quota note older than this (no session of the account refreshes it) is a guess
 # API errors that end every turn of the account until someone signs in again: the account cannot go on
 SIGN_IN_ERRORS = {'authentication_failed', 'oauth_org_not_allowed', 'account_on_hold', 'verification_required',
@@ -519,12 +520,25 @@ def watch_limit(accounts, account, switch, cwd, shared, since, poll=2.0, rounds=
     session, transcript, offset, partial = '', '', 0, b''
     last, judged = '', False  # the kind of the last main-loop line, and whether its stall was weighed
     parent = os.getppid()
+    try:
+        code = os.path.getmtime(SCRIPT)
+    except OSError:
+        code = None
     while rounds is None or rounds > 0:
         if rounds is not None:
             rounds -= 1
         # the launcher is gone (its watcher outlives a killed launcher otherwise), or a switch is already asked
         if os.getppid() != parent or os.path.exists(switch):
             return 0
+        # a plugin update brought new code: run it in this process (same parent, same launch time), so a session the
+        # old code left stuck is read again from its launch and switched without the launcher restarting
+        try:
+            changed = code is not None and os.path.getmtime(SCRIPT) != code
+        except OSError:
+            changed = False
+        if changed:
+            os.execv(sys.executable, [sys.executable, '-I', SCRIPT, accounts.state, accounts.shared_global, 'watch-limit',
+                                      account, switch, cwd, shared, str(since)])
         current = own_session(shared, cwd, since)
         early = None  # the transcript read when the session is found: only lines written since the launch count
         if current and current != session:

@@ -823,6 +823,30 @@ with tempfile.TemporaryDirectory() as tmp:
     if not colleague or colleague.get("account") != "mate":
         problem(LAUNCHER, f"watch-limit must pick an account of the same company first: {colleague}")
     sw.unlink(missing_ok=True)
+    # a plugin update reaches a running watcher: on new code it runs it in place with the same arguments (a folder with
+    # no session, so nothing switches first)
+    code_copy = lw / "team-accounts.py"
+    code_copy.write_text("")
+    execs = []
+    class Reran(Exception):
+        pass
+    def fake_execv(path, argv):
+        execs.append(argv)
+        raise Reran()
+    real_script, real_execv = ta.SCRIPT, ta.os.execv
+    ta.SCRIPT, ta.os.execv = str(code_copy), fake_execv
+    bump = threading.Thread(target=lambda: (time.sleep(0.1), os.utime(code_copy, (1, 1))))
+    bump.start()
+    try:
+        ta.watch_limit(accts, "cur", str(sw), str(lw), str(lshared), since, poll=0.02, rounds=30)
+    except Reran:
+        pass
+    finally:
+        ta.SCRIPT, ta.os.execv = real_script, real_execv
+        bump.join()
+    if not execs or execs[0][2:] != [str(code_copy), str(lstate), str(lw / "global.json"), "watch-limit", "cur", str(sw),
+                                     os.path.realpath(lw), str(lshared), str(since)]:
+        problem(LAUNCHER, f"watch-limit must rerun itself on a plugin update with the same arguments: {execs}")
     # one Claude account keeps one folder: a sign-in takes the place of the folder that holds its account, tidy finds
     # the extra folders and the never-signed-in ones, remove never follows a link, list tells repeated names apart
     tw = Path(tmp) / "twins"
