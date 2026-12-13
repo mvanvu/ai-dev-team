@@ -337,7 +337,7 @@ stray_team_files() {
   local hits="" d
   for d in .superpowers _workspace .claude/team; do [ -e "$d" ] && hits="$hits$d/: move to \$TEAM_WS (team-paths.md §4)"$'\n'; done
   for d in _workspace_*; do [ -e "$d" ] && hits="$hits$d/: move to \$TEAM_STATE"$'\n'; done
-  # Mockup code inside a source tree (lib/mockup*, src/mockup*, apps/*/lib/mockup*): design drafts belong in $TEAM_WS/design.
+  # Mockup code inside a source tree (lib/mockup*, src/mockup*, apps/*/lib/mockup*): design drafts belong in $TEAM_WS.
   while IFS= read -r d; do [ -n "$d" ] && hits="$hits$d: design draft in the source tree (DESIGN-3)"$'\n'; done \
     < <(find . -path ./node_modules -prune -o -path ./.git -prune -o -path ./.ai-dev-team -prune -o -type d \
         \( -path '*/lib/mockup*' -o -path '*/src/mockup*' \) -print 2>/dev/null | head -20)

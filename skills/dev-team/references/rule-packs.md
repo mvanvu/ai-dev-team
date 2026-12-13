@@ -36,7 +36,7 @@ Paths are relative to the plugin's `skills/` directory. "Verified by" names the 
 | `GOLDEN` | regenerates or changes golden or snapshot images | `code-review-checklist/references/golden-review.md` | §1 | reviewer |
 | `QUERY` | reads or writes the database for a list, a detail with children, an export, a bulk action, a background job or a GraphQL resolver — or a client screen that loads data per row | `code-review-checklist/references/query-performance.md` | §4 | reviewer |
 | `PTR` | builds or changes a phone screen that shows server data in a vertically scrolling list or feed (mobile web, PWA, Capacitor, Flutter, native) | `pwa-headless-ui/references/pull-to-refresh.md` | §8 | qc |
-| `DESIGN` | is a UI design task (developer in UI design mode: UI spec, the design Artifact, layout options) | `ui-ux-design/references/design-gate.md` | §6 | leader (the user approves the design on the Artifact) |
+| `DESIGN` | is a UI design task (developer in UI design mode: UI spec with wireframes, layout options) | `ui-ux-design/references/design-gate.md` | §6 | leader (the user approves the UI spec in the chat) |
 | `REAL` | builds or changes any user-facing screen, template pack or marketing page, or draws a design | `ui-ux-design/references/authentic-design.md` | §5 | reviewer (design QA); `REAL-10`, `REAL-11`, `REAL-13` qc |
 | `EASE` | builds, changes or designs any user-facing screen (always together with `REAL`) | `ui-ux-design/references/ease-of-use.md` | §3 | reviewer (design QA); `EASE-5` qc |
 | `CONN` | touches a mobile app or installed PWA that uses online data | `pwa-headless-ui/references/connectivity.md` | §10 | qc |

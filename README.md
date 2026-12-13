@@ -40,7 +40,7 @@ Open a project and start Claude Code with `ai-dev-team`: the team is on from you
 
 With the team on, requests such as "build feature X", "fix this bug" or "review this branch" go to the team. Say `hotfix` to let the session edit files directly for a small fix, and `hotfix off` to end it.
 
-While it works, every message starts with a board line (done · running · waiting), designs come as Artifact links for your approval before screens are built, and nothing is committed or pushed unless you ask.
+While it works, every message starts with a board line (done · running · waiting), designs come as a UI spec with wireframes for your approval before screens are built, and nothing is committed or pushed unless you ask.
 
 ### Several Claude accounts
 
