@@ -34,8 +34,9 @@ usage: team-accounts.py <state> <shared global config> <command> [args]
                               and trust the folder there (default: the current one), so no dialog stops a restart
   watch-limit <id> <switch file> <cwd> <shared Claude folder> <since ms>
                               run beside the session the launcher started (until it is stopped): when a turn of that
-                              session ends on a usage limit, pick the signed-in account with the most quota left and
-                              write the switch request; the launcher then resumes the conversation on it
+                              session ends on a usage limit or a failed sign-in, pick the signed-in account with the
+                              most quota left (the same company's first, a current quota note before a stale one) and write the
+                              switch request; the launcher then resumes the conversation on it
 """
 import glob
 import json
@@ -54,10 +55,16 @@ RETRY_MS = 60 * 60 * 1000  # an account an automatic switch left is not picked a
 LIMIT_TEXT = re.compile(r'limit', re.I)
 NEAR = 90  # with a stalled API error, a quota window this full counts as the limit
 STALL_S = 120  # how long a session stays silent after an API error before that error counts as the limit
+FRESH_MS = 30 * 60 * 1000  # a quota note older than this (no session of the account refreshes it) is a guess
+# API errors that end every turn of the account until someone signs in again: the account cannot go on
+SIGN_IN_ERRORS = {'authentication_failed', 'oauth_org_not_allowed', 'account_on_hold', 'verification_required',
+                  'billing_error'}
 STOPPED = ('Every agent and background task of the previous process was stopped. If any was running, first record '
            'where it stood (in an open dev-team run: one line in decisions.md and the board rows of the interrupted '
            'tasks), then start it again.')
 CONTINUE = f'The account was switched after a usage limit. {STOPPED} Then continue the work where it stopped.'
+SIGNED_OUT = (f'The account was switched because its sign-in failed. {STOPPED} Then continue the work where it '
+              'stopped, and tell the user in one line that the left account needs /login.')
 
 
 def load_json(path, fallback):
@@ -127,6 +134,14 @@ class Accounts:
         oauth = oauth if isinstance(oauth, dict) else {}
         user, org = oauth.get('accountUuid'), oauth.get('organizationUuid')
         return (user, org) if isinstance(user, str) and isinstance(org, str) and user and org else ('', '')
+
+    # the company the login works for: its organization id, else the domain of its e-mail; '' when neither is known
+    def company(self, account):
+        org = self.credential(account)[1] or self.recorded(account).get('organizationUuid')
+        if isinstance(org, str) and org:
+            return f'org:{org}'
+        email = self.email(account)
+        return f'domain:{email.rsplit("@", 1)[1].lower()}' if '@' in email else ''
 
     def recorded(self, account):
         found = load_json(self.config(account), {}).get('oauthAccount')
@@ -401,8 +416,8 @@ def spent(accounts, account, now):
     return worst
 
 
-# the automatic switch after a usage limit: the signed-in account (not this one, not left within RETRY_MS) with the
-# most quota left; None when switching is off, AUTO_MAX switches this hour are done, or every other account is spent
+# the automatic switch after a usage limit or a failed sign-in: the signed-in account (not this one, not left within
+# RETRY_MS) of the same company first, then the one whose quota note is current, then the one with the most quota left; None when switching is off, AUTO_MAX switches this hour are done, or every other account is spent
 def pick(accounts, account, now):
     path = os.path.join(accounts.state, '.auto.json')
     auto = load_json(path, {})
@@ -426,14 +441,23 @@ def pick(accounts, account, now):
     best = None
     # another folder signed in to the same Claude account shares its quota: moving there gains nothing
     own = accounts.email(account).lower()
+    company = accounts.company(account)
     for other in accounts.ids():
         if other == account or not accounts.signed_in(other) or now - float(tried.get(other) or 0) < RETRY_MS:
             continue
         if own and accounts.email(other).lower() == own:
             continue
         load = spent(accounts, other, now)
-        if load is not None and (best is None or load < best[1]):
-            best = (other, load)
+        if load is None:
+            continue
+        # a note no session refreshed lately (a signed-out or unused login) shows an old or no figure: it ranks after
+        # every account whose figure is current, so a working login is never passed over for a guess
+        at = accounts.note(other).get('at')
+        # an account of the same company comes first; another company's only when none of those can take over
+        rank = (0 if company and accounts.company(other) == company else 1,
+                0 if isinstance(at, (int, float)) and now - at < FRESH_MS else 1, load)
+        if best is None or rank < best[1]:
+            best = (other, rank)
     if best:
         switches.append(now)
     try:
@@ -459,17 +483,22 @@ def own_session(shared, cwd, since):
     return found[1] if found else ''
 
 
-# a main-loop line (a subagent's lines live in their own files): 'limit' for a usage limit, 'error' for another API
-# error, 'ok' for anything else, '' for a line of no turn (a subagent's, an unreadable one)
-def classify(line):
+# a main-loop line (a subagent's lines live in their own files): 'limit' for a usage limit, 'signin' for a failed
+# sign-in, 'error' for another API error, 'ok' for anything else, '' for a line of no turn (a subagent's, an
+# unreadable one, or with since given one written before it)
+def classify(line, since=None):
     try:
         entry = json.loads(line)
     except ValueError:
         return ''
     if not isinstance(entry, dict) or entry.get('isSidechain') or entry.get('type') not in ('assistant', 'user'):
         return ''
+    if since is not None and (parse_ms(entry.get('timestamp')) or 0) < since:
+        return ''
     if not (entry.get('error') or entry.get('isApiErrorMessage')):
         return 'ok'
+    if entry.get('error') in SIGN_IN_ERRORS:
+        return 'signin'
     content = (entry.get('message') or {}).get('content') if isinstance(entry.get('message'), dict) else None
     text = ' '.join(c.get('text', '') for c in content if isinstance(c, dict)) if isinstance(content, list) else str(content or '')
     return 'limit' if entry.get('error') == 'rate_limit' and LIMIT_TEXT.search(text) else 'error'
@@ -497,16 +526,15 @@ def watch_limit(accounts, account, switch, cwd, shared, since, poll=2.0, rounds=
         if os.getppid() != parent or os.path.exists(switch):
             return 0
         current = own_session(shared, cwd, since)
+        early = None  # the transcript read when the session is found: only lines written since the launch count
         if current and current != session:
             session = current
             found = glob.glob(os.path.join(shared, 'projects', '*', f'{session}.jsonl'))
-            transcript = found[0] if found else ''
-            # only what the session writes from now on: a resumed conversation keeps its old limits
-            offset, partial = (os.path.getsize(transcript) if transcript else 0), b''
+            transcript, offset, partial, early = (found[0] if found else ''), 0, b'', since
         elif session and not transcript:
             found = glob.glob(os.path.join(shared, 'projects', '*', f'{session}.jsonl'))
             transcript, offset, partial = (found[0] if found else ''), 0, b''
-        hit = False
+        hit, why = False, ''
         if transcript:
             try:
                 with open(transcript, 'rb') as fh:
@@ -517,10 +545,13 @@ def watch_limit(accounts, account, switch, cwd, shared, since, poll=2.0, rounds=
             offset += len(data)
             lines = (partial + data).split(b'\n')
             partial = lines.pop()
+            # a resumed conversation keeps its old limits; a turn that failed before the session was found still counts
             for line in lines:
-                kind = classify(line.decode('utf-8', 'replace')) if line.strip() else ''
+                kind = classify(line.decode('utf-8', 'replace'), early) if line.strip() else ''
                 if kind:
-                    hit, last, judged = hit or kind == 'limit', kind, False
+                    if kind in ('limit', 'signin') and not hit:
+                        hit, why = True, kind
+                    last, judged = kind, False
             # an error Claude Code did not name a usage limit: the quota line near full and the session silent since
             if not hit and last == 'error' and not judged:
                 try:
@@ -533,7 +564,8 @@ def watch_limit(accounts, account, switch, cwd, shared, since, poll=2.0, rounds=
         if hit and not os.path.exists(switch):
             target = pick(accounts, account, time.time() * 1000)
             if target:
-                prompt = f'{CONTINUE} ({accounts.name(account)} → {accounts.name(target)})'
+                text = SIGNED_OUT if why == 'signin' else CONTINUE
+                prompt = f'{text} ({accounts.name(account)} → {accounts.name(target)})'
                 write_json(switch, {'account': target, 'session': session, 'prompt': prompt})
                 return 0
         if rounds is None or rounds > 0:

@@ -740,12 +740,15 @@ with tempfile.TemporaryDirectory() as tmp:
     lstate, lshared, lcwd = lw / "accounts", lw / "claude", lw / "project"
     for folder in (lstate / ".quota", lshared / "sessions", lshared / "projects" / "-p", lcwd):
         folder.mkdir(parents=True)
-    for acc, pct, signed in (("cur", 10, True), ("spent", 99, True), ("fresh", 40, True), ("calm", 5, False), ("twin", 1, True)):
+    for acc, pct, signed in (("cur", 10, True), ("spent", 99, True), ("fresh", 40, True), ("calm", 5, False), ("twin", 1, True),
+                             ("idle", 0, True)):
         (lstate / acc).mkdir()
         if signed:
             (lstate / acc / ta.MARK).write_text("")
-        # twin: another folder signed in to cur's Claude account, so it shares cur's quota
-        (lstate / ".quota" / f"{acc}.json").write_text(json.dumps({"email": f"{'cur' if acc == 'twin' else acc}@example.com", "windows": [
+        # twin: another folder signed in to cur's Claude account, so it shares cur's quota; idle: a note no session
+        # refreshed (a signed-out login), so its low figure is a guess and ranks after fresh's current one
+        current = {"at": time.time() * 1000} if acc == "fresh" else {}
+        (lstate / ".quota" / f"{acc}.json").write_text(json.dumps({"email": f"{'cur' if acc == 'twin' else acc}@example.com", **current, "windows": [
             {"kind": "five_hour", "pct": pct, "resetsAt": "2999-01-01T00:00:00Z"}]}))
     (lstate / ".quota" / "default.json").write_text(json.dumps({"email": "", "windows": [
         {"kind": "seven_day", "pct": 97, "resetsAt": "2999-01-01T00:00:00Z"}]}))
@@ -779,7 +782,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (lstate / ".auto.json").write_text(json.dumps({"enabled": False}))
     if watch([hit()]) is not None:
         problem(LAUNCHER, "watch-limit must not switch while /ai-dev-team:account auto off")
-    (lstate / ".auto.json").write_text(json.dumps({"enabled": True, "tried": {"fresh": time.time() * 1000}, "switches": []}))
+    (lstate / ".auto.json").write_text(json.dumps({"enabled": True, "tried": {"fresh": time.time() * 1000, "idle": time.time() * 1000}, "switches": []}))
     if watch([hit()]) is not None:
         problem(LAUNCHER, "watch-limit must not pick an account an automatic switch left within the hour")
     # an API error Claude Code did not name a usage limit counts as one only with the quota line near full and the
@@ -796,6 +799,29 @@ with tempfile.TemporaryDirectory() as tmp:
     stalled = watch(other_error, rounds=40, stall=0.1)
     if calm is not None or not stalled or stalled.get("account") != "fresh":
         problem(LAUNCHER, f"watch-limit: a stalled API error switches only with the quota near full: {calm} {stalled}")
+    sw.unlink(missing_ok=True)
+    # a failed sign-in switches too, also when the turn failed before the watcher found the session (the first turn
+    # of a resumed conversation); a stale note's low figure never wins over a current one
+    cur_quota(10)
+    with open(log_path, "a") as fh:
+        fh.write(json.dumps({"type": "assistant", "error": "authentication_failed", "isApiErrorMessage": True,
+                             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                             "message": {"content": [{"type": "text", "text": "Please run /login"}]}}) + "\n")
+    signed_out = watch([])
+    if not signed_out or signed_out.get("account") != "fresh" or "sign-in failed" not in signed_out.get("prompt", ""):
+        problem(LAUNCHER, f"watch-limit must switch a failed sign-in, written before the session was found, to the "
+                          f"account with a current quota note: {signed_out}")
+    sw.unlink(missing_ok=True)
+    # an account of the same company (here: the e-mail's domain) comes before another company's fresher, emptier one
+    (lstate / "mate").mkdir()
+    (lstate / "mate" / ta.MARK).write_text("")
+    (lstate / ".quota" / "mate.json").write_text(json.dumps({"email": "mate@corp.test", "windows": [
+        {"kind": "five_hour", "pct": 70, "resetsAt": "2999-01-01T00:00:00Z"}]}))
+    (lstate / ".quota" / "cur.json").write_text(json.dumps({"email": "cur@corp.test", "windows": []}))
+    (lstate / ".auto.json").write_text(json.dumps({"enabled": True}))
+    colleague = watch([hit(timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))])
+    if not colleague or colleague.get("account") != "mate":
+        problem(LAUNCHER, f"watch-limit must pick an account of the same company first: {colleague}")
     sw.unlink(missing_ok=True)
     # one Claude account keeps one folder: a sign-in takes the place of the folder that holds its account, tidy finds
     # the extra folders and the never-signed-in ones, remove never follows a link, list tells repeated names apart
