@@ -3,6 +3,9 @@
 // Usage as a module: import { encodeQr, toTerminal, toSvg } from './qr.mjs'
 // Usage as a CLI:    node qr.mjs <text> [--svg <file>] (plain text unless stdout is a terminal; --light-bg flips it)
 
+import { realpathSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 const ECC_CODEWORDS_PER_BLOCK = {
   L: [-1, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28, 28, 30, 30, 26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30],
   M: [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28],
@@ -253,13 +256,14 @@ export function toSvg(modules, scale = 8) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${dim}" height="${dim}" viewBox="0 0 ${dim} ${dim}"><rect width="100%" height="100%" fill="#fff"/><path d="${path}" fill="#000"/></svg>\n`;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Run as a command (not imported): compare real paths, which also holds on Windows and through a symlinked TEAM_BIN.
+const realPath = (file) => { try { return realpathSync(file) } catch { return file } }
+if (process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))) {
   const [text, flag, file] = process.argv.slice(2).filter((a) => a !== '--light-bg');
   const lightBg = process.argv.includes('--light-bg');
   if (!text) { console.error('usage: node qr.mjs <text> [--svg <file>]'); process.exit(64); }
   const modules = encodeQr(text);
   if (flag === '--svg' && file) {
-    const { writeFileSync } = await import('node:fs');
     writeFileSync(file, toSvg(modules));
   } else console.log(toTerminal(modules, { ansi: Boolean(process.stdout.isTTY), lightBg }));
 }

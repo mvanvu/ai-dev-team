@@ -1,4 +1,4 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
 const LINE = {
   plugin: 'ai-dev-team',
@@ -300,4 +300,59 @@ test('the plugin version shows under the quota line', async ($, on) => {
   const one = await $.ui.mount({ ...LINE, props: { ...LINE.props, maxRows: 1 } } as any)
   expect(await one.find({ type: 'Text', text: /^ai-dev-team v/ })).toBe(undefined)
   await one.unmount()
+})
+
+test('auto on|off changes only the flag, keeping what the launcher records there', async ($, on) => {
+  const files: Record<string, string> = {
+    '/s/.auto.json': JSON.stringify({ enabled: true, tried: { work: 123 }, switches: [456] }),
+  }
+  const env: Record<string, string> = { HOME: '/h', AI_DEV_TEAM_ROOT: '/s', AI_DEV_TEAM_SWITCH: '/s/.switch/1.json' }
+  on('env.get', (_, e) => ({ value: env[e.name] }))
+  on('fs.read', (_, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }) as any)
+  on('fs.write', (_, e) => ((files[e.path] = e.text), { value: undefined }))
+  on('fs.exists', (_, e) => ({ value: e.path in files }))
+  on('fs.list', () => ({ value: [] }))
+  on('session.usage', () => ({ value: { rateLimits: [] } as any }))
+  on('session.model', () => ({ value: '' }))
+  on('session.authorize', () => ({ value: null }))
+  on('clock.every', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('session.start', (_, e) => ({ cwd: (e as any).cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  await $.command.run({ command: 'ai-dev-team:account', args: 'auto off' } as any)
+  expect(JSON.parse(files['/s/.auto.json']!)).toEqual({ enabled: false, tried: { work: 123 }, switches: [456] })
+})
+
+test('cancel right after a switch request stops the /exit left for an older launcher', async ($, on) => {
+  const clock = mock.clock(on, { now: Date.UTC(2026, 0, 1, 1, 0) })
+  const files: Record<string, string> = {
+    '/h/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }),
+    '/s/work/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'work@example.com' } }),
+    '/s/work/.team-signed-in': '',
+  }
+  const env: Record<string, string> = { HOME: '/h', AI_DEV_TEAM_ROOT: '/s', AI_DEV_TEAM_SWITCH: '/s/.switch/1.json' }
+  const ran: string[] = []
+  on('env.get', (_, e) => ({ value: env[e.name] }))
+  on('fs.read', (_, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }) as any)
+  on('fs.write', (_, e) => ((files[e.path] = e.text), { value: undefined }))
+  on('fs.remove', (_, e) => (delete files[e.path], { value: undefined }))
+  on('fs.exists', (_, e) => ({ value: e.path in files }))
+  on('fs.list', () => ({ value: [{ name: 'work', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }] }))
+  on('session.usage', () => ({ value: { rateLimits: [] } as any }))
+  on('session.model', () => ({ value: '' }))
+  on('session.id', () => ({ value: 'sid' }))
+  on('session.authorize', () => ({ value: null }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('command.run', { command: 'exit' }, (_, e) => (ran.push(e.command), { text: '' }) as any)
+  on('session.start', (_, e) => ({ cwd: (e as any).cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  const moved = await $.command.run({ command: 'ai-dev-team:account', args: 'work' } as any)
+  expect(moved.text).toContain('Switching to work@example.com')
+  expect(files['/s/.switch/1.json']).toBeTruthy()
+  const cancelled = await $.command.run({ command: 'ai-dev-team:account', args: 'cancel' } as any)
+  expect(cancelled.text).toBe('Switch cancelled.')
+  expect(files['/s/.switch/1.json']).toBeUndefined()
+  await clock.advance(10_000)
+  expect(ran).toEqual([])
 })

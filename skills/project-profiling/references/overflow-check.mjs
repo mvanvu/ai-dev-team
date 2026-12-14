@@ -15,16 +15,19 @@
 //   --allow <selector> ignore elements matching this CSS selector and their descendants (repeatable)
 //   --touch <px>       on phone widths, report controls whose hit area is smaller than px x px (44 for the
 //                      web, 48 for Android-sized app screens); the hit area is probed with elementFromPoint, so
-//                      padding and ::before/::after extensions of the control count
+//                      padding and ::before/::after extensions of the control count; each control is scrolled
+//                      to the centre first, so controls below the fold are probed too, and the summary counts
+//                      the controls that could not be brought fully on screen
 //   --empty <px>       report a column of a multi-column row (flex row or grid) whose content ends more than
 //                      px above its neighbours (REAL-11), and empty spacer blocks taller than px (REAL-11)
 //   --scrollbars       report scroll containers, the page included, that keep the browser's default scrollbar
-//                      (scrollbar-width and scrollbar-color both auto) (REAL-10)
+//                      (scrollbar-width and scrollbar-color both auto, no ::-webkit-scrollbar style) (REAL-10)
 //   --contrast         report boundary-defining elements (form controls, buttons, role=button/checkbox/radio/tab,
 //                      cards / tiles / chips / pills / badges / tags by class name, anything with a visible border)
 //                      whose edge is below 3:1 against the background behind it (WCAG 1.4.11 non-text contrast):
 //                      the best of border vs parent background and own background vs parent background counts;
-//                      rgba is composited over what is behind it; disabled controls are exempt; a control with
+//                      rgba is composited over what is behind it (down to the canvas, dark under a dark
+//                      color-scheme); disabled controls are exempt; a control with
 //                      no border, no fill, no text and no icon is reported as invisible; an element over a
 //                      background image is skipped. With --sheet, offenders get a dashed magenta outline
 //   --shots <dir>      save a full-page screenshot per url / width / theme / scale, and write
@@ -50,7 +53,7 @@
 // in the page at each width; an empty `offenders` array and `pageScroll: false` pass.
 import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
-import { accessSync, constants, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -156,42 +159,117 @@ export function findOverflow(arg = []) {
       offenders.push({ rule: 'COMPACT-2', kind: 'outside-viewport', el: describe(el), right: Math.round(rect.right) })
       continue
     }
-    const hasOwnText = [...el.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim())
-    if (!hasOwnText) continue
-    const clamped = /\d/.test(cs.webkitLineClamp || '')
-    const ellipsis = cs.textOverflow === 'ellipsis'
-    const clipsX = cs.overflowX === 'hidden' || cs.overflowX === 'clip'
-    const clipsY = cs.overflowY === 'hidden' || cs.overflowY === 'clip'
-    if (clipsX && !ellipsis && !clamped && el.scrollWidth > el.clientWidth + 1) {
-      offenders.push({ rule: 'COMPACT-2', kind: 'clipped-horizontally', el: describe(el) })
-    } else if (clipsY && !clamped && !ellipsis && el.scrollHeight > el.clientHeight + 1) {
-      offenders.push({ rule: 'COMPACT-2', kind: 'clipped-vertically', el: describe(el) })
+  }
+  // Clipped text (COMPACT-2): a text run that an ancestor with overflow hidden/clip cuts part-way, whether the
+  // text is the clipper's own or a descendant's. Text the clipper hides entirely (an inactive slide, a collapsed
+  // panel) is not a cut. text-overflow: ellipsis on the clipper excuses only a horizontal cut of nowrap text;
+  // -webkit-line-clamp on the way up excuses only a vertical cut. The innermost unexcused clipper is reported.
+  const ignoredCache = new Map()
+  const isIgnored = (node) => {
+    if (!ignoredCache.has(node)) ignoredCache.set(node, ignored(node))
+    return ignoredCache.get(node)
+  }
+  const clippedBy = new Set()
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  const range = document.createRange()
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    const owner = text.parentElement
+    if (!owner || !text.textContent.trim() || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TEXTAREA|OPTION)$/.test(owner.tagName)) continue
+    range.selectNodeContents(text)
+    const t = range.getBoundingClientRect()
+    if (t.width < 1 || t.height < 1 || isIgnored(owner)) continue
+    // Hidden as a whole by an outer clipper (collapsed panel, inactive slide): nothing of it shows.
+    const shown = visibleRect(owner, t)
+    if (shown.right - shown.left < 1 || shown.bottom - shown.top < 1) continue
+    const nowrap = /^(nowrap|pre)$/.test(getComputedStyle(owner).whiteSpace)
+    const slack = Math.max(2, parseFloat(getComputedStyle(owner).fontSize) * 0.3)
+    let position = getComputedStyle(owner).position
+    let clamped = false
+    for (let node = owner; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+      const cs = getComputedStyle(node)
+      if (node !== owner) {
+        const transformed = cs.transform !== 'none' || cs.filter !== 'none' || /paint|layout|strict|content/.test(cs.contain)
+        if (position === 'fixed' && !transformed) continue
+        if (position === 'absolute' && cs.position === 'static' && !transformed) continue
+        position = cs.position
+      }
+      // Screen-reader-only text (sr-only, visually-hidden: a 1px clipped box, clip: rect(0 0 0 0), clip-path
+      // inset(50%)) is hidden on purpose: no cut to report.
+      const tiny = (clips(cs.overflowX) || clips(cs.overflowY)) && (node.clientWidth <= 2 || node.clientHeight <= 2)
+      const clipHides = cs.clip && cs.clip !== 'auto'
+      const pathHides = cs.clipPath !== 'none' && /inset\(\s*(50|[5-9]\d|100)%|circle\(\s*0/.test(cs.clipPath)
+      if (tiny || clipHides || pathHides) break
+      clamped = clamped || /\d/.test(cs.webkitLineClamp || '')
+      const cx = clips(cs.overflowX) && node.scrollWidth > node.clientWidth + 1
+      const cy = clips(cs.overflowY) && node.scrollHeight > node.clientHeight + 1
+      if (!cx && !cy) continue
+      const r = node.getBoundingClientRect()
+      const box = { left: r.left + node.clientLeft, top: r.top + node.clientTop }
+      box.right = box.left + node.clientWidth
+      box.bottom = box.top + node.clientHeight
+      const cutX = cx && t.right > box.left && t.left < box.right && (t.left < box.left - 1 || t.right > box.right + 1)
+        && !(cs.textOverflow === 'ellipsis' && nowrap)
+      const cutY = cy && t.bottom > box.top && t.top < box.bottom && (t.top < box.top - slack || t.bottom > box.bottom + slack)
+        && !clamped
+      if (cutX || cutY) {
+        if (!clippedBy.has(node)) {
+          clippedBy.add(node)
+          offenders.push({ rule: 'COMPACT-2', kind: cutX ? 'clipped-horizontally' : 'clipped-vertically', el: describe(node) })
+        }
+        break
+      }
     }
   }
+  let touchSkipped = 0
   if (touch > 0) {
     // A control passes when points touch/2 - 1 px left, right, above and below its centre still hit it
     // (or one of its descendants): the hit area, not the drawn size, is what a finger needs.
     const controls = 'a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=link], [role=tab], [role=checkbox], [role=radio], [role=switch], [role=menuitem], [role=option]'
     const vh = document.documentElement.clientHeight
     const reach = touch / 2 - 1
-    for (const el of document.querySelectorAll(controls)) {
-      if (ignored(el) || el.closest('[aria-hidden=true], [inert], [disabled]')) continue
-      const rect = el.getBoundingClientRect()
-      if (rect.width < 1 || rect.height < 1) continue
-      const cx = rect.left + rect.width / 2
-      const cy = rect.top + rect.height / 2
-      // Only controls fully on screen can be probed; the sweep scrolls by taking full-page shots, not by probing.
-      if (cx - reach < 0 || cx + reach > vw || cy - reach < 0 || cy + reach > vh) continue
-      // Inline links inside running text are exempt (WCAG 2.5.8 inline exception).
-      if (el.tagName === 'A' && getComputedStyle(el).display === 'inline' && el.parentElement
-        && [...el.parentElement.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue
-      const hits = (x, y) => { const at = document.elementFromPoint(x, y); return Boolean(at) && (at === el || el.contains(at)) }
-      if (!hits(cx, cy)) continue
-      const wide = hits(cx - reach, cy) && hits(cx + reach, cy)
-      const tall = hits(cx, cy - reach) && hits(cx, cy + reach)
-      if (!wide || !tall) {
-        offenders.push({ rule: 'COMPACT-9', kind: `touch-target-under-${touch}px`, el: `${describe(el)} (${Math.round(rect.width)}x${Math.round(rect.height)} drawn)` })
+    // Each control is scrolled to the centre before it is probed, so controls below the fold count too; every
+    // scroll position touched is put back afterwards. A control that still cannot be fully on screen is counted
+    // in touchSkipped.
+    const scrolled = new Map()
+    const remember = (el) => {
+      for (let node = el.parentElement; node; node = node.parentElement) {
+        if (!scrolled.has(node)) scrolled.set(node, [node.scrollLeft, node.scrollTop])
       }
+      const root = document.scrollingElement || document.documentElement
+      if (!scrolled.has(root)) scrolled.set(root, [root.scrollLeft, root.scrollTop])
+    }
+    try {
+      for (const el of document.querySelectorAll(controls)) {
+        if (ignored(el) || el.closest('[aria-hidden=true], [inert], [disabled]')) continue
+        let rect = el.getBoundingClientRect()
+        if (rect.width < 1 || rect.height < 1) continue
+        // Inline links inside running text are exempt (WCAG 2.5.8 inline exception).
+        if (el.tagName === 'A' && getComputedStyle(el).display === 'inline' && el.parentElement
+          && [...el.parentElement.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue
+        // The drawn control must be fully on screen; a probe point past the screen edge counts as a miss.
+        const onScreen = (r) => r.left >= -1 && r.right <= vw + 1 && r.top >= -1 && r.bottom <= vh + 1
+        if (!onScreen(rect)) {
+          remember(el)
+          el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+          rect = el.getBoundingClientRect()
+        }
+        if (!onScreen(rect)) { touchSkipped++; continue }
+        const cx = rect.left + rect.width / 2
+        const cy = rect.top + rect.height / 2
+        const hits = (x, y) => {
+          if (x < 0 || y < 0 || x >= vw || y >= vh) return false
+          const at = document.elementFromPoint(x, y)
+          return Boolean(at) && (at === el || el.contains(at))
+        }
+        if (!hits(cx, cy)) continue
+        const wide = hits(cx - reach, cy) && hits(cx + reach, cy)
+        const tall = hits(cx, cy - reach) && hits(cx, cy + reach)
+        if (!wide || !tall) {
+          offenders.push({ rule: 'COMPACT-9', kind: `touch-target-under-${touch}px`, el: `${describe(el)} (${Math.round(rect.width)}x${Math.round(rect.height)} drawn)` })
+        }
+      }
+    } finally {
+      for (const [node, [left, top]] of [...scrolled].reverse()) node.scrollTo({ left, top, behavior: 'instant' })
     }
   }
   if (empty > 0) {
@@ -258,7 +336,9 @@ export function findOverflow(arg = []) {
     for (const el of scrollers) {
       const cs = getComputedStyle(el)
       if (cs.scrollbarWidth === 'none') continue
-      if (cs.scrollbarWidth === 'auto' && cs.scrollbarColor === 'auto') {
+      // A scrollbar styled through ::-webkit-scrollbar (Chromium, Safari) reports its own width, not auto.
+      const webkitStyled = getComputedStyle(el, '::-webkit-scrollbar').width !== 'auto'
+      if (cs.scrollbarWidth === 'auto' && cs.scrollbarColor === 'auto' && !webkitStyled) {
         offenders.push({ rule: 'REAL-10', kind: 'default-scrollbar', el: el === document.documentElement || el === document.scrollingElement ? 'page' : describe(el) })
       }
     }
@@ -295,7 +375,18 @@ export function findOverflow(arg = []) {
     const channel = (v) => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 }
     const luminance = (c) => 0.2126 * channel(c[0]) + 0.7152 * channel(c[1]) + 0.0722 * channel(c[2])
     const ratio = (x, y) => { const [hi, lo] = [luminance(x), luminance(y)].sort((p, q) => q - p); return (hi + 0.05) / (lo + 0.05) }
-    // The opaque colour behind an element: ancestors' backgrounds composited bottom-up over white.
+    // The canvas under the page: Chrome paints it #121212 when the root's used color-scheme is dark (the CSS
+    // property on html, else the color-scheme meta tag, resolved against prefers-color-scheme), white otherwise.
+    const schemes = (() => {
+      const css = getComputedStyle(document.documentElement).colorScheme
+      const meta = document.querySelector('meta[name="color-scheme"]')
+      const value = css && css !== 'normal' ? css : (meta && meta.content) || 'normal'
+      return value.split(/\s+/).filter((w) => w === 'light' || w === 'dark')
+    })()
+    const prefersDark = matchMedia('(prefers-color-scheme: dark)').matches
+    const darkCanvas = schemes.includes('dark') && (!schemes.includes('light') || prefersDark)
+    const canvasColor = darkCanvas ? [18, 18, 18, 1] : [255, 255, 255, 1]
+    // The opaque colour behind an element: ancestors' backgrounds composited bottom-up over the canvas.
     // null when an ancestor paints a background image (the colour behind is unknown).
     const behind = (el) => {
       const layers = []
@@ -306,7 +397,7 @@ export function findOverflow(arg = []) {
         if (c[3] > 0) layers.push(c)
         if (c[3] >= 1) break
       }
-      let base = [255, 255, 255, 1]
+      let base = canvasColor
       for (let i = layers.length - 1; i >= 0; i--) base = over(layers[i], base)
       return base
     }
@@ -353,7 +444,7 @@ export function findOverflow(arg = []) {
     }
   }
   const pageScroll = document.documentElement.scrollWidth > vw
-  return { pageScroll, scrollWidth: document.documentElement.scrollWidth, viewport: vw, offenders }
+  return { pageScroll, scrollWidth: document.documentElement.scrollWidth, viewport: vw, offenders, touchSkipped }
 }
 
 function parseArgs(argv) {
@@ -474,6 +565,7 @@ async function main() {
     groups.get(key).push(label)
   }
   let clean = 0
+  let touchSkipped = 0
   try {
     for (const width of options.widths) {
       const phone = width <= PHONE_MAX
@@ -504,6 +596,8 @@ async function main() {
             await page.waitForTimeout(options.wait)
             const result = await page.evaluate(findOverflow, { allow: options.allow, touch: phone ? options.touch : 0, empty: options.empty, scrollbars: options.scrollbars, contrast: options.contrast })
             const label = `${url} @ ${width}px ${theme} scale ${scale}`
+            touchSkipped += result.touchSkipped || 0
+            if (options.verbose && result.touchSkipped) console.log(`COMPACT-9 ${label}: ${result.touchSkipped} control(s) not probed (could not be scrolled fully on screen)`)
             const cell = `${width} ${theme}${scale === 1 ? '' : ` x${scale}`}`
             if (options.shots) {
               const file = path.join(options.shots, `${shotName(url)}-${width}-${theme}-x${scale}.png`)
@@ -561,13 +655,16 @@ async function main() {
   }
   if (!options.verbose) {
     for (const [key, cells] of groups) console.log(`${key} — ${cells.length} cell(s): ${cells.join(', ')}`)
-    console.log(`summary: ${clean} clean cell(s), ${groups.size} distinct offender(s), ${failures} occurrence(s)`)
+    console.log(`summary: ${clean} clean cell(s), ${groups.size} distinct offender(s), ${failures} occurrence(s)`
+      + (options.touch ? `, ${touchSkipped} touch probe(s) skipped (control not fully on screen after scrolling)` : ''))
   }
   if (options.shots) writeBuildId(options.shots)
   process.exit(failures ? 1 : 0)
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
+// Run as a command (not imported): compare real paths, which also holds on Windows and through a symlinked TEAM_BIN.
+const realPath = (file) => { try { return realpathSync(file) } catch { return path.resolve(file) } }
+if (process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))) {
   main().catch((error) => {
     console.error(error)
     process.exit(70)

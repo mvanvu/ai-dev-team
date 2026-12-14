@@ -43,7 +43,7 @@ Severity: **critical** — an unauthenticated actor gets code execution, the who
 - **Quick wins, then odd corners** — hardcoded or seed credentials, reachable debug, admin, metrics or env routes, committed keys, `eval` on input, cookie flags, stack traces in answers (trace the impact before reporting); then legacy, fallback and experimental code, routes the UI never calls, undocumented parameters, features never meant to combine, secrets removed but still in git history, code no test covers.
 
 ## 5. Report
-`$TEAM_WS/security-audit/REPORT.md` (or the user's path), written only after step 4:
+`$TEAM_WS/security-audit/REPORT.md` (or the user's path), written only after step 5 (Gaps):
 1. Scope, commit (clean or dirty), depth and coverage — never implying the target was exhausted.
 2. Confirmed findings, most severe first, in the `SKILL.md` finding format plus the conditions, a safe local reproduction with dummy data, the fix at the last trusted decision point and a regression test.
 3. `needs_validation` items: the hypothesis, the missing fact, the owner's safe check.

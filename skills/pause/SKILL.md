@@ -22,11 +22,13 @@ taken up later by `/ai-dev-team:continue`, maybe on another machine or account. 
 3. **Snapshot and push**: run `$TEAM_BIN/pause.sh save` from the repository (outside a run, `TEAM_BIN` is this
    plugin's `skills/project-profiling/references`). It commits the main checkout and every worktree exactly as they
    are on `ai-dev-team/pause/<branch>/…` branches and pushes them; the branch in use, its index and the files stay
-   as they were, so nothing is lost here either. Exit 2 names files that look like secrets: tell the user, change
-   nothing, and pause again once they are git-ignored or gone. Exit 4 (push failed) is reported with the error;
+   as they were, so nothing is lost here either. Exit 1: nothing to pause (every checkout clean and pushed). Exit 2
+   names files that look like secrets, or git has no user identity: tell the user, change nothing, and pause again
+   once they are git-ignored or gone (or the identity is set). Exit 4 (push failed) is reported with the error;
    the snapshot is not kept elsewhere.
    With `--current`, run `$TEAM_BIN/pause.sh save --current` instead: the user chose it, on any branch. Each
    checkout's work becomes one `ai-dev-team pause:` commit on its own branch, pushed there (no force); the files stay
-   as they are. A rejected push (the branch moved on) leaves everything as it was: report it and wait.
+   as they are. All branches go in one atomic push: a rejected one (the branch moved on) leaves everything as it
+   was: report it and wait.
 4. **Report** in a few lines: the pause branches pushed, the tasks and their state, and how to go on:
    `/ai-dev-team:continue` in a session on this repository (any machine that can fetch it). Then wait.

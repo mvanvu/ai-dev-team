@@ -8,14 +8,16 @@
 # 2. The `mvanvu` marketplace and the `ai-dev-team` plugin (user scope): added and installed, or updated.
 # 3. %USERPROFILE%\.local\bin\ai-dev-team.cmd: runs the launcher in the marketplace copy, so plugin updates update it.
 # 4. %USERPROFILE%\.local\bin on the user PATH when it is not.
-# -Uninstall removes 3, 4 and the plugin; the accounts' logins stay unless -Purge.
+# -Uninstall removes 3, 4 (only when this installer added it: Claude Code's own install lives there too) and the
+# plugin; the accounts' logins stay unless -Purge.
 param([switch]$Uninstall, [switch]$Purge)
 $ErrorActionPreference = 'Stop'
 
 $Market = 'mvanvu'
 $Source = 'mvanvu/ai-dev-team'
 $Plugin = 'ai-dev-team@mvanvu'
-$Home0 = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }
+# Claude Code on Windows keeps its folder under USERPROFILE (a HOME set by Git Bash or MSYS is not its home)
+$Home0 = if ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }
 $BinDir = Join-Path $Home0 '.local\bin'
 $Shim = Join-Path $BinDir 'ai-dev-team.cmd'
 $Config = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $Home0 '.claude' }
@@ -23,21 +25,35 @@ $Launcher = Join-Path $Config "plugins\marketplaces\$Market\scripts\ai-dev-team.
 $Accounts = Join-Path $Home0 '.local\state\ai-dev-team\accounts'
 $Claude = if ($env:TEAM_INSTALL_CLAUDE) { $env:TEAM_INSTALL_CLAUDE } else { 'claude' }
 $ShimMark = 'rem ai-dev-team launcher'
+# written when step 4 adds the folder to the user PATH, so -Uninstall takes away only what this installer put there
+$PathMark = Join-Path $Home0 '.local\state\ai-dev-team\path-added'
 
 function Say([string]$Text) { Write-Host "ai-dev-team: $Text" }
 function Fail([string]$Text) { Write-Host "ai-dev-team: $Text" -ForegroundColor Red; throw "ai-dev-team install stopped: $Text" }
 function Has-Command([string]$Name) { return [bool](Get-Command $Name -ErrorAction SilentlyContinue) }
 
 function Get-UserPath { $p = [Environment]::GetEnvironmentVariable('Path', 'User'); if ($p) { return $p } else { return '' } }
+# a native command run with its stderr dropped: Windows PowerShell 5.1 turns stderr lines into errors, which the Stop
+# preference above makes fatal
+function Invoke-Quiet([string]$Exe, [string[]]$Arguments) {
+  $ErrorActionPreference = 'Continue'
+  try { return (& $Exe @Arguments 2>$null) } catch { return $null }
+}
 
 if ($Uninstall) {
   if ((Test-Path -LiteralPath $Shim) -and ((Get-Content -Raw -LiteralPath $Shim) -match [regex]::Escape($ShimMark))) {
     Remove-Item -Force -LiteralPath $Shim
     Say "removed $Shim"
   }
-  $parts = (Get-UserPath).Split(';') | Where-Object { $_ -and $_ -ne $BinDir }
-  [Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'User')
-  if (Has-Command $Claude) { & $Claude plugin uninstall $Plugin *> $null; if ($LASTEXITCODE -eq 0) { Say "uninstalled $Plugin" } }
+  if (Test-Path -LiteralPath $PathMark) {
+    $parts = (Get-UserPath).Split(';') | Where-Object { $_ -and $_ -ne $BinDir }
+    [Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'User')
+    Remove-Item -Force -LiteralPath $PathMark
+    Say "removed $BinDir from the user PATH"
+  } elseif ((Get-UserPath).Split(';') -contains $BinDir) {
+    Say "left $BinDir on the user PATH: this installer did not add it (Claude Code's own install may need it)"
+  }
+  if (Has-Command $Claude) { Invoke-Quiet $Claude @('plugin', 'uninstall', $Plugin) | Out-Null; if ($LASTEXITCODE -eq 0) { Say "uninstalled $Plugin" } }
   if ($Purge) {
     # links first, without following them, so nothing of the shared Claude folder is deleted
     Get-ChildItem -Force -Recurse -Depth 1 -LiteralPath $Accounts -ErrorAction SilentlyContinue |
@@ -51,7 +67,14 @@ if ($Uninstall) {
 }
 
 if (-not (Has-Command 'git')) { Fail 'git is needed: install Git for Windows first (winget install Git.Git)' }
-$python = @('python3', 'python', 'py') | Where-Object { Has-Command $_ } | Select-Object -First 1
+# python3.exe may be the Windows Store stub (it only opens the Store): each candidate is asked for its major version
+$python = $null
+foreach ($cand in @(@('py', '-3'), @('python3'), @('python'))) {
+  if ((Has-Command $cand[0]) -and [string](Invoke-Quiet $cand[0] (@($cand | Select-Object -Skip 1) + @('-c', 'import sys; print(sys.version_info[0])'))) -eq '3') {
+    $python = $cand[0]
+    break
+  }
+}
 if (-not $python) { Say 'warning: no Python found; the plugin hooks need python3 (winget install Python.Python.3.12)' }
 
 # 1. Claude Code
@@ -64,7 +87,7 @@ if (-not (Has-Command $Claude)) {
 }
 
 # 2. marketplace and plugin
-if ((& $Claude plugin marketplace list 2>$null) -match "\b$Market\b") {
+if ((Invoke-Quiet $Claude @('plugin', 'marketplace', 'list')) -match "\b$Market\b") {
   & $Claude plugin marketplace update $Market | Out-Null
   if ($LASTEXITCODE -ne 0) { Fail "could not update the $Market marketplace" }
   Say "updated the $Market marketplace"
@@ -73,7 +96,7 @@ if ((& $Claude plugin marketplace list 2>$null) -match "\b$Market\b") {
   if ($LASTEXITCODE -ne 0) { Fail "could not add the $Market marketplace ($Source)" }
   Say "added the $Market marketplace"
 }
-if ((& $Claude plugin list 2>$null) -match [regex]::Escape($Plugin)) {
+if ((Invoke-Quiet $Claude @('plugin', 'list')) -match [regex]::Escape($Plugin)) {
   & $Claude plugin update $Plugin | Out-Null
   if ($LASTEXITCODE -ne 0) { Fail "could not update $Plugin" }
   Say "updated $Plugin"
@@ -109,6 +132,8 @@ $userPath = Get-UserPath
 if (-not ($userPath.Split(';') -contains $BinDir)) {
   [Environment]::SetEnvironmentVariable('Path', (@($BinDir) + @($userPath.Split(';') | Where-Object { $_ })) -join ';', 'User')
   $env:Path = "$BinDir;$env:Path"
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $PathMark) | Out-Null
+  [IO.File]::WriteAllText($PathMark, "$BinDir`r`n")
   Say "added $BinDir to the user PATH (open a new terminal)"
 }
 

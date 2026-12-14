@@ -5,7 +5,7 @@
 ## Contents
 1. Status model
 2. Moving to the trash (soft delete)
-3. Trash permissions
+3. Permissions
 4. Restore
 5. Delete permanently (purge)
 6. Status filter

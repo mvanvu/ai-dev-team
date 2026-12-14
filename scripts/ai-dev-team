@@ -25,9 +25,12 @@ OWN=$(cksum <"$src")
 NAME_RE='^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$'
 SESSION_RE='^[A-Za-z0-9][A-Za-z0-9-]{7,63}$'
 # options whose value is the next argument; kept on a restart with their value
-VALUE_OPTS=' --model --permission-mode --plugin-dir --add-dir --settings --setting-sources --mcp-config --agent --agents
-  --effort --fallback-model --append-system-prompt --system-prompt --allowedTools --allowed-tools --disallowedTools
-  --disallowed-tools --tools --name -n --betas --debug-file '
+VALUE_OPTS=' --model --permission-mode --plugin-dir --settings --setting-sources --agent --agents --effort
+  --fallback-model --append-system-prompt --system-prompt --name -n --debug-file --autocompact --permission-prompts
+  --plugin-url --system-prompt-snapshot --remote-control-session-name-prefix '
+# options that take every following argument up to the next option; kept with all of them
+LIST_OPTS=' --add-dir --mcp-config --allowedTools --allowed-tools --disallowedTools --disallowed-tools --tools --betas
+  --file '
 umask 077
 
 usage() {
@@ -121,6 +124,8 @@ prepare() {
   local dir="$STATE/$1" entry base
   mkdir -p "$dir" "$STATE/.switch" "$STATE/.quota" || return 1
   chmod 700 "$STATE" "$dir" || return 1
+  # the shared folders exist before they are linked, and one Claude Code made here while it was missing joins it
+  names merge-shared "$dir" "$SHARED" >/dev/null || :
   for entry in "$SHARED"/* "$SHARED"/.[!.]*; do
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     base=${entry##*/}
@@ -240,8 +245,8 @@ case ${1-} in
   remove)
     id=$(names resolve "${*:2}") || die "no account ${*:2}" 1
     [ "$id" = default ] && die "the shared login is not removed here"
-    [ "$(names default)" = "$id" ] && names set-default default
-    rm -rf -- "${STATE:?}/$id" "$STATE/.quota/$id.json"
+    # the helper drops the folder (links removed, never followed), its quota note, its name and its default mark
+    names remove "$id" || die "cannot remove ${*:2}" 1
     printf 'ai-dev-team: removed %s\n' "${*:2}"
     exit 0 ;;
 esac
@@ -263,7 +268,9 @@ fi
 account=$(names resolve "$account") || { [ $? -eq 2 ] && exit 2; die "no account $account (ai-dev-team list)"; }
 # a fresh start in a terminal on an account nearly spent: offer one with room (a restart names its account, so it never
 # asks, and no one answers a print run)
-for a in ${args[@]+"${args[@]}"}; do case $a in -p | --print) offer= ;; esac; done
+# a print run is never restarted: no switch, limit watcher or crash restart
+print=
+for a in ${args[@]+"${args[@]}"}; do case $a in -p | --print) offer= print=1 ;; esac; done
 if [ -n "$offer" ] && [ -t 0 ]; then
   IFS=$'\x1f' read -r own_quota other other_name other_quota < <(names start-offer "$account" 2>/dev/null) || :
   if [ -n "${other:-}" ]; then
@@ -289,7 +296,13 @@ while [ $i -lt ${#args[@]} ]; do
     -c | --continue | --fork-session | -p | --print | --resume=* | --session-id=*) ;;
     -*)
       keep+=("$a")
-      if [[ $VALUE_OPTS == *" $a "* ]] && [ $((i + 1)) -lt ${#args[@]} ]; then i=$((i + 1)); keep+=("${args[$i]}"); fi ;;
+      if [[ $VALUE_OPTS == *" $a "* ]] && [ $((i + 1)) -lt ${#args[@]} ]; then i=$((i + 1)); keep+=("${args[$i]}")
+      elif [[ $LIST_OPTS == *" $a "* ]]; then
+        while [ $((i + 1)) -lt ${#args[@]} ] && [ "${args[$((i + 1))]#-}" = "${args[$((i + 1))]}" ]; do
+          i=$((i + 1))
+          keep+=("${args[$i]}")
+        done
+      fi ;;
   esac
   i=$((i + 1))
 done
@@ -300,6 +313,12 @@ switch="$STATE/.switch/$$.json"
 # (not an exit, Ctrl+C or a stop request) is restarted on the same conversation after RESTART_DELAY seconds
 resume="$STATE/.switch/$$.resume.json"
 RESTART_DELAY=${AI_DEV_TEAM_RESTART_DELAY:-60}
+# a process that keeps dying is not restarted for ever: each crash restart in a row of runs shorter than CRASH_RUN
+# seconds (run time, waits excluded) waits longer, and after CRASH_MAX of them the launcher stops; a longer run
+# starts the count again
+CRASH_MAX=5
+CRASH_RUN=${AI_DEV_TEAM_CRASH_RUN:-600}
+crashes=0
 
 # every process under $1, deepest first
 tree() {
@@ -313,7 +332,9 @@ tree() {
 # once the session asks for a switch, stop Claude Code and everything it started (agents, background shells, builds):
 # its own exit asks a person about running tasks, and no one answers while they are away
 watch_switch() {
-  local self=$BASHPID pids pid left
+  local self pids pid left
+  # this subshell's own pid ($BASHPID needs bash 4, and macOS ships bash 3.2)
+  self=$(exec sh -c 'echo $PPID')
   while :; do
     if [ -f "$switch" ]; then
       sleep 1 # the session's last writes
@@ -339,7 +360,9 @@ watch_switch() {
 run=(${args[@]+"${args[@]}"})
 # a launcher that replaced its older self goes on with the hand-off that one had started
 from=${AI_DEV_TEAM_RELAUNCH_FROM:-}
-unset AI_DEV_TEAM_RELAUNCH_FROM
+# and with the account it left, whose trust of the folder the restart carries
+left=${AI_DEV_TEAM_RELAUNCH_LEFT:-}
+unset AI_DEV_TEAM_RELAUNCH_FROM AI_DEV_TEAM_RELAUNCH_LEFT
 while :; do
   rm -f -- "$switch" "$resume"
   envs=(AI_DEV_TEAM_LAUNCHER=1 "AI_DEV_TEAM_ACCOUNT=$account" "AI_DEV_TEAM_ROOT=$STATE" "AI_DEV_TEAM_SWITCH=$switch" "AI_DEV_TEAM_GLOBAL=$GLOBAL")
@@ -352,16 +375,23 @@ while :; do
     signed_in "$account" || die "$(names name "$account") is not signed in: ai-dev-team login \"$(names name "$account")\""
     envs+=("CLAUDE_CONFIG_DIR=$dir")
   fi
-  names approve-moves "$account" "$PWD" >/dev/null 2>&1
+  # a restart from another account carries that account's trust of the folder; a first start never grants it
+  names approve-moves "$account" "$PWD" ${left:+"$left"} >/dev/null 2>&1
   # the next start without --account runs this account again (a switch moves it along)
   names set-last "$account" >/dev/null 2>&1
+  if [ -n "$print" ]; then
+    env -u CLAUDE_CONFIG_DIR "${envs[@]}" "$BIN" ${run[@]+"${run[@]}"}
+    exit $?
+  fi
   watch_switch &
   watcher=$!
   # a turn that ends on a usage limit: the helper picks another account and writes the switch request
-  python3 -I "$HELPER" "$STATE" "$GLOBAL" watch-limit "$account" "$switch" "$PWD" "$SHARED" "$(($(date +%s) * 1000 - 2000))" </dev/null >/dev/null 2>&1 &
+  python3 -I "$HELPER" "$STATE" "$GLOBAL" watch-limit "$account" "$switch" "$PWD" "$SHARED" "$(($(date +%s) * 1000 - 2000))" "$$" </dev/null >/dev/null 2>&1 &
   limiter=$!
+  started=$(date +%s)
   env -u CLAUDE_CONFIG_DIR "${envs[@]}" "$BIN" ${run[@]+"${run[@]}"}
   rc=$?
+  ran=$(($(date +%s) - started))
   kill "$watcher" "$limiter" 2>/dev/null
   wait "$watcher" "$limiter" 2>/dev/null
   if [ -f "$switch" ]; then
@@ -378,10 +408,17 @@ while :; do
     die "ignored a broken switch request (account '${target}', session '${session}')" "$rc"
   fi
   from=
+  left=$account
   run=(${keep[@]+"${keep[@]}"} --resume "$session")
   if [ "$request" = "$resume" ]; then
-    printf 'ai-dev-team: Claude Code exited with code %s during a watched run; resuming the conversation in %ss\n' "$rc" "$RESTART_DELAY" >&2
-    sleep "$RESTART_DELAY"
+    [ "$ran" -ge "$CRASH_RUN" ] && crashes=0
+    if [ "$crashes" -ge $CRASH_MAX ]; then
+      die "Claude Code died $((CRASH_MAX + 1)) times in a row, each run shorter than $((CRASH_RUN / 60)) minutes (last exit code $rc); not restarting it again. Resume by hand: ai-dev-team --account \"$(names name "$account")\" --resume $session" "$rc"
+    fi
+    crashes=$((crashes + 1))
+    delay=$((RESTART_DELAY * crashes))
+    printf 'ai-dev-team: Claude Code exited with code %s during a watched run; resuming the conversation in %ss\n' "$rc" "$delay" >&2
+    sleep "$delay"
   elif [ "$mode" = clear ]; then
     # the leader handed its context off: a fresh session on the same account resumes the run from the board
     printf 'ai-dev-team: context handed off, starting a fresh session\n' >&2
@@ -396,6 +433,6 @@ while :; do
   # the switch and resume files stay where the session expects them)
   if [ "$(cksum <"$src" 2>/dev/null)" != "$OWN" ] && bash -n "$src" 2>/dev/null; then
     printf 'ai-dev-team: the launcher was updated, going on in the new one\n' >&2
-    AI_DEV_TEAM_RELAUNCH_FROM=$from exec bash "$src" --account "$account" ${run[@]+"${run[@]}"}
+    AI_DEV_TEAM_RELAUNCH_FROM=$from AI_DEV_TEAM_RELAUNCH_LEFT=$left exec bash "$src" --account "$account" ${run[@]+"${run[@]}"}
   fi
 done

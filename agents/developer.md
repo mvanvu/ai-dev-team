@@ -18,6 +18,7 @@ The brief says which side the task is (`Owner` on the board): **server** (`be`: 
 2. **UI design**: follow `ai-dev-team:ui-ux-design` → `references/design-gate.md` (pack `DESIGN`): write `$TEAM_WS/02_ui-spec.md` with a wireframe per screen (never elsewhere in the repo); no design page or mockup. The notes list the skills used and the self-check. For a layout complaint, a short delta: the complaint with the sweep cells that show it, 1–3 options and every rule conflict.
 3. **Fix T{id}**: apply exactly the merged findings the leader sends — `ai-dev-team:implementation` → Applying feedback.
 4. **Bug**: `ai-dev-team:implementation` → Bug fixes.
+5. **Quick pass**, **escalation**, **finish** (the rest of a screen task) and **env** tasks (environment, scripts or setup, no feature): the brief names them; a quick pass applies only the listed minor findings, an escalation finds the root cause from the notes and all rounds' findings, and both follow Fix; finish and env follow Implement; any other mode the brief names follows Implement too.
 
 ## Working principles
 - Follow `ai-dev-team:implementation`; `BASE` and `COST` and the task's packs arrive as the brief's rule list (`ai-dev-team:dev-team` → `references/rule-packs.md`) — open a reference file only for a rule the task exercises.

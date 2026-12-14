@@ -8,7 +8,7 @@
 # 1. Claude Code: installed with its official installer when `claude` is missing.
 # 2. The `mvanvu` marketplace and the `ai-dev-team` plugin (user scope): added and installed, or updated.
 # 3. `~/.local/bin/ai-dev-team`: a link to the launcher in the marketplace copy, so plugin updates update it too.
-# 4. `~/.local/bin` on PATH: one marked block in ~/.bashrc, ~/.bash_profile and ~/.zshrc (those that exist, else the
+# 4. `~/.local/bin` on PATH: one marked block in ~/.bashrc, ~/.bash_profile and ~/.zshrc (those that exist, and the
 #    login shell's) when it is not.
 # --uninstall removes 3, 4 and the plugin; the accounts' logins stay unless --purge. Windows: install.ps1.
 #
@@ -27,20 +27,26 @@ ACCOUNTS="${XDG_STATE_HOME:-$HOME/.local/state}/ai-dev-team/accounts"
 BEGIN='# >>> ai-dev-team >>>'
 END='# <<< ai-dev-team <<<'
 CLAUDE="${TEAM_INSTALL_CLAUDE:-claude}"
+# the PATH the user's shells start with: step 1 adds ~/.local/bin to this script's own, which says nothing of theirs
+USER_PATH=$PATH
 
 say() { printf 'ai-dev-team: %s\n' "$1"; }
 die() { printf 'ai-dev-team: %s\n' "$1" >&2; exit 1; }
 
-# the shell start files that exist; with none, the one of the login shell (a new Mac has no ~/.zshrc yet)
+# the shell start files that exist, and (with create) the login shell's even when missing: a new Mac has no ~/.zshrc
+# yet, maybe only an old ~/.bashrc its zsh never reads
 rc_files() {
-  local f found=
-  for f in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.zshrc"; do
-    if [ -f "$f" ]; then printf '%s\n' "$f"; found=1; fi
-  done
-  if [ -z "$found" ] && [ "${1-}" = create ]; then
-    case ${SHELL##*/} in zsh) f="$HOME/.zshrc" ;; *) f="$HOME/.bashrc" ;; esac
-    : >>"$f" && printf '%s\n' "$f"
+  local f own=
+  if [ "${1-}" = create ]; then
+    case ${SHELL##*/} in zsh) own="$HOME/.zshrc" ;; *) own="$HOME/.bashrc" ;; esac
   fi
+  for f in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.zshrc"; do
+    if [ -f "$f" ]; then
+      printf '%s\n' "$f"
+    elif [ "$f" = "$own" ]; then
+      : >>"$f" && printf '%s\n' "$f"
+    fi
+  done
   return 0
 }
 
@@ -120,7 +126,7 @@ case $(readlink "$OLD_LINK" 2>/dev/null) in */plugins/marketplaces/*/scripts/tea
 say "ai-dev-team → $LAUNCHER"
 
 # 4. PATH
-case ":$PATH:" in
+case ":$USER_PATH:" in
   *":$BIN_DIR:"*) ;;
   *)
     while IFS= read -r f; do

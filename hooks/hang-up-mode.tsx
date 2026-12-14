@@ -1,4 +1,5 @@
 import type { Register } from 'claude-code'
+import { homeDir } from './accounts'
 
 // Shows the session's hang-up state among the mode labels at the right of the prompt footer.
 // leader-guard.py owns the state file; this module only reads it.
@@ -12,10 +13,11 @@ export const hangUpState = (): string | undefined => state
 
 // run by the plugin's one session.start hook (register.tsx)
 export async function hangUpStart($: any): Promise<void> {
-  const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
-  const session = await $.session.id()
-  const marker = `${home}/.local/state/ai-dev-team/hang-up/ai-dev-team-hang-up-${session}`
+  const home = await homeDir($)
   const poll = async () => {
+    // the id is read on every poll: a /clear or an in-session resume goes on under a new one, with no session.start
+    const session = await $.session.id()
+    const marker = `${home}/.local/state/ai-dev-team/hang-up/ai-dev-team-hang-up-${session}`
     let found: string | undefined
     try {
       found = JSON.parse(await $.fs.read(marker)).state

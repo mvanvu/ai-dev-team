@@ -44,9 +44,15 @@ run_update() {  # $1 marketplace
   claude plugin marketplace update "$1" >/dev/null 2>&1 && claude plugin update "ai-dev-team@$1" -y >/dev/null 2>&1
 }
 
-installed_version() {  # version recorded for ai-dev-team@<marketplace> in installed_plugins.json
-  python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["plugins"][sys.argv[2]][0]["version"])' \
-    "$cfg/plugins/installed_plugins.json" "ai-dev-team@$1" 2>/dev/null
+installed_version() {  # version recorded for ai-dev-team@<marketplace> in installed_plugins.json: the install of this
+  # project (project or local scope) when there is one, else the user-scope one, which `plugin update` updates
+  python3 -I -c 'import json, os, sys
+entries = json.load(open(sys.argv[1]))["plugins"][sys.argv[2]]
+here = os.path.realpath(sys.argv[3])
+pick = [e for e in entries if e.get("projectPath") and os.path.realpath(e["projectPath"]) == here] \
+    or [e for e in entries if e.get("scope") == "user"] or entries
+print(pick[0]["version"])' "$cfg/plugins/installed_plugins.json" "ai-dev-team@$1" \
+    "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" 2>/dev/null
 }
 
 case "${1:-}" in
@@ -66,7 +72,7 @@ version)
   m="$(marketplace)"
   if [ -n "$upstream" ] && [ -n "$m" ] && [ "$upstream" != "$installed" ] \
      && [ "$(printf '%s\n%s\n' "$installed" "$upstream" | sort -V | tail -1)" = "$upstream" ]; then
-    line="$line · update available: claude plugin marketplace update $m && claude plugin update ai-dev-team@$m, then restart the session"
+    line="$line · update available: claude plugin marketplace update $m && claude plugin update ai-dev-team@$m, then /reload-plugins (or a new session)"
   elif [ -z "$m" ]; then
     line="$line · running from a checkout (--plugin-dir)"
   else
@@ -83,5 +89,5 @@ update)
   if [ -n "$new" ] && [ "$new" != "$old" ]; then echo "plugin update: downloaded $old → $new · /reload-plugins (or a new session) loads it"
   else echo "plugin update: $old is the newest"; fi
   ;;
-*) sed -n 2,30p "$0"; exit 2 ;;
+*) sed -n '2,/^# Exit:/p' "$0"; exit 2 ;;
 esac

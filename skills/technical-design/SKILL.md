@@ -77,12 +77,12 @@ New projects — and new apps or packages added to an existing repo — start on
 ## Template: `$TEAM_WS/02_tasks.md` (task board)
 
 ```markdown
-| ID | Task | Owner | Depends on | Tags | Rules | Files | Verify with | Status | Rounds |
-|----|------|-------|-----------|------|-------|-------|-------------|--------|--------|
-| T1 | Add order table migration | be | - | - | LIFE | migrations/... | `<test cmd>` | todo | 0 |
-| T2 | GET/POST /orders endpoints | be | T1 | security | LIFE, ABUSE, QUERY, AC-1, AC-2, SEC-1 | src/... | `<test cmd>` | todo | 0 |
-| T3 | Order list + form screens | fe | T2 | ui | ARCH, COMPACT, LIST, LIFE, SWEEP, AC-3 | web/... | `<test cmd>` | todo | 0 |
+| ID | Task | Owner | Depends on | Tags | Rules | Files | Verify with | Status | Rounds | QP |
+|----|------|-------|-----------|------|-------|-------|-------------|--------|--------|----|
+| T1 | Add order table migration | be | - | - | LIFE | migrations/... | `<test cmd>` | todo | 0 | 0 |
+| T2 | GET/POST /orders endpoints | be | T1 | security | LIFE, ABUSE, QUERY, AC-1, AC-2, SEC-1 | src/... | `<test cmd>` | todo | 0 | 0 |
+| T3 | Order list + form screens | fe | T2 | ui | ARCH, COMPACT, LIST, LIFE, SWEEP, AC-3 | web/... | `<test cmd>` | todo | 0 | 0 |
 ```
 Every task is built by a `developer` agent. Owner is the task's side: `be` server (schema, APIs, jobs, integrations, infra) or `fe` client (web, PWA, Capacitor, Flutter, native); one side per task. Tags: `ui`, `pwa`, `mobile`, `security`.
 Rules: rule pack IDs from `ai-dev-team:dev-team` → `references/rule-packs.md` plus the task's `AC-n` and `SEC-n` (`BASE` and `COST` apply to every task and are not written). The developer reports them as §6 of that file sets it; each rule has one verifier (§2).
-Status values: `todo | in-progress | review | fix | done | blocked | needs-rework`. Rounds counts fix rounds so a resumed run keeps the count: a Sonnet task moves to a fresh Opus developer after one failed round, any task with two failed rounds takes round 3 as the escalation, and it is `blocked` after round 3 (`ai-dev-team:dev-team` → Model per role). The leader owns both columns.
+Status values: `todo | in progress | review | fix | done | blocked`. QP counts quick passes (at most 2 per task). Rounds counts fix rounds so a resumed run keeps the count: a Sonnet task moves to a fresh Opus developer after one failed round, any task with two failed rounds takes round 3 as the escalation, and it is `blocked` after round 3 (`ai-dev-team:dev-team` → Model per role). The leader owns both columns.

@@ -138,23 +138,32 @@ slot_free() {
   command -v flock >/dev/null 2>&1 || { [ ! -d "$lock.d" ]; return; }
   flock -n "$(slot_lock "$1")" true 2>/dev/null
 }
+# Every slot number in use on this machine: 1..slots, plus the slots of a project sized for more (its <lock>.N files),
+# so a project with fewer slots still sees what the others hold.
+slot_ids() {
+  local i=1 f n
+  while [ "$i" -le "$slots" ]; do echo "$i"; i=$(( i + 1 )); done
+  for f in "$lock".[0-9]*; do
+    n=${f#"$lock".}
+    case $n in *[!0-9]*|'') continue ;; esac
+    [ "$n" -gt "$slots" ] && echo "$n"
+  done | sort -n
+}
 status() {
-  local i=1
-  while [ "$i" -le "$slots" ]; do
-    if slot_free "$i"; then echo "slot $i/$slots: free"
+  local i
+  for i in $(slot_ids); do
+    if slot_free "$i"; then [ "$i" -le "$slots" ] && echo "slot $i/$slots: free"
     else echo "slot $i/$slots: $(cat "$(slot_lock "$i").owner" 2>/dev/null || echo unknown)"; fi
-    i=$(( i + 1 ))
   done
   mem_line
   [ -n "$(io_full)" ] && echo "io: pressure full avg10 $(io_full)% (start gate ${io_max}%)"
   return 0
 }
-# Number of slots other than $1 that are held right now.
+# Number of slots other than $1 that are held right now, by any project on the machine.
 others_busy() {
-  local i=1 n=0
-  while [ "$i" -le "$slots" ]; do
+  local i n=0
+  for i in $(slot_ids); do
     if [ "$i" -ne "$1" ] && ! slot_free "$i"; then n=$(( n + 1 )); fi
-    i=$(( i + 1 ))
   done
   echo "$n"
 }
@@ -286,6 +295,11 @@ if command -v flock >/dev/null 2>&1; then
       exec 9>&-
       i=$(( i + 1 ))
     done
+    # The cap is machine-wide: slots held beyond this caller's own (a project sized for more) count too.
+    if [ "$got" -ne 0 ] && [ "$(others_busy "$got")" -ge "$slots" ]; then
+      exec 9>&-
+      got=0
+    fi
     # A second or later concurrent heavy command also needs free RAM; the first always runs.
     if [ "$got" -ne 0 ] && ! mem_ok && [ "$(others_busy "$got")" -gt 0 ]; then
       exec 9>&-

@@ -58,7 +58,7 @@ export const platform = Capacitor.getPlatform() // 'ios' | 'android' | 'web'
 ```
 - Wrap each plugin in a small service in `src/native/` that checks `isPluginAvailable` and provides a web fallback (e.g. `navigator.share` → `@capacitor/share`).
 - Plugin JS packages are part of the web bundle; the same plugins must be installed in the native project (`npm i` + `npx cap sync`) before release.
-- Hide the PWA install prompt and the SW update prompt behavior that does not apply when `isNative` (the app updates by reloading the URL).
+- Hide the PWA install prompt and the SW update prompt when `isNative`; the update itself still has to apply, because with `registerType: 'prompt'` a reload serves the old shell until the waiting worker activates: when `isNative`, call `updateServiceWorker(true)` silently from `onNeedRefresh` (or use `registerType: 'autoUpdate'`).
 - Status bar and safe areas: `capacitor-native-feel.md` §6.
 - Deep links: Universal Links (iOS `apple-app-site-association`) and Android App Links (`assetlinks.json`) hosted on the PWA domain; route them with `@capacitor/app` `appUrlOpen`.
 

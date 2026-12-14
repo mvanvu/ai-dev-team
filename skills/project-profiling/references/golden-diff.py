@@ -17,6 +17,7 @@ Flags in the summary:
   SIZE        the image size changed (layout moved, not only colour or shape)
   OUTLIER     its changed share is far above the median of its group (one state differs from its siblings)
   NEW / GONE  the image did not exist at <rev> / no longer exists
+  SKIP        the image could not be read (an unsupported PNG without Pillow, a broken file); counts as flagged
 
 Uses Pillow when the machine has it (fast); otherwise the standard library only (zlib PNG reader and writer,
 8-bit and 16-bit non-interlaced PNGs, about a second per phone-sized image).
@@ -202,8 +203,21 @@ def pil_compare(old, new):
     w, h = max(old.width, new.width), max(old.height, new.height)
     a = Image.new('RGBA', (w, h), (0, 0, 0, 0)); a.paste(old, (0, 0))
     b = Image.new('RGBA', (w, h), (0, 0, 0, 0)); b.paste(new, (0, 0))
-    diff = ImageChops.difference(a, b).convert('L').point(lambda v: 255 if v else 0)
-    return diff.histogram()[255] / float(w * h), diff.getbbox(), diff
+    # A pixel changed when any of R, G, B or A differs (as in the standard-library path): the per-pixel maximum
+    # of the four difference bands, not a luminance conversion that drops alpha and rounds small changes away.
+    r, g, bl, al = ImageChops.difference(a, b).split()
+    diff = ImageChops.lighter(ImageChops.lighter(r, g), ImageChops.lighter(bl, al))
+    if old.size != new.size:
+        # Area only one of the two images covers is changed, whatever its pixels are.
+        covers = []
+        for img in (old, new):
+            cover = Image.new('L', (w, h), 0)
+            cover.paste(255, (0, 0, img.width, img.height))
+            covers.append(cover)
+        diff = ImageChops.lighter(diff, ImageChops.difference(*covers))
+    diff = diff.point(lambda v: 255 if v else 0)
+    box = diff.getbbox()  # exclusive right / bottom; the standard-library box is inclusive
+    return diff.histogram()[255] / float(w * h), box and (box[0], box[1], box[2] - 1, box[3] - 1), diff
 
 
 def pil_tile(img, mask=False):
@@ -378,19 +392,26 @@ def main():
     if git('rev-parse', '--verify', '--quiet', args.base).returncode:
         print(f'golden-diff: unknown base {args.base}', file=sys.stderr)
         return 64
-    listed = git('diff', '--name-only', args.base, '--', *(args.paths or ['.'])).stdout.decode().split()
-    untracked = git('ls-files', '--others', '--exclude-standard', '--', *(args.paths or ['.'])).stdout.decode().split()
-    files = sorted({f for f in listed + untracked if f.lower().endswith('.png') and not f.startswith('.ai-dev-team/')})
+    # -z: names unquoted (non-ASCII, spaces) and NUL-separated; --relative: paths from the current folder, as
+    # open() reads them, also when run from a subfolder.
+    def names(*cmd):
+        return [n for n in git(*cmd, '-z', '--', *(args.paths or ['.'])).stdout.decode('utf-8', 'surrogateescape').split('\0') if n]
+    listed = names('diff', '--name-only', '--relative', args.base)
+    untracked = names('ls-files', '--others', '--exclude-standard')
+    files = sorted({f for f in listed + untracked
+                    if f.lower().endswith('.png') and '/.ai-dev-team/' not in '/' + f.replace(os.sep, '/')})
     os.makedirs(args.out, exist_ok=True)
     results, flagged = {}, 0
     for f in files:
-        blob = git('show', f'{args.base}:{f}')
+        blob = git('show', f'{args.base}:./{f}')
         load = pil_load if Image else read_png
         try:
             old = load(blob.stdout) if blob.returncode == 0 else None
             new = load(open(f, 'rb').read()) if os.path.exists(f) else None
         except (ValueError, KeyError, OSError, zlib.error) as exc:
-            print(f'SKIP {f}: {exc}')
+            # An image that cannot be compared is never a pass: it is flagged for a look by hand.
+            print(f'SKIP {f}: cannot read ({exc}); flagged: compare this image by hand')
+            flagged += 1
             continue
         share, box, mask = (pil_compare if Image else compare)(old, new)
         dims = (lambda i: i.size) if Image else (lambda i: i[:2])
@@ -431,7 +452,8 @@ def main():
         else:
             write_png(sheet, 3 * (THUMB + 6), len(rows), rows)
         print(f'sheet {sheet} ({len(items)} images, median {median * 100:.2f}%)')
-    print(f'summary: {sum(len(v) for v in results.values())} images, {len(results)} sheets, {flagged} flagged')
+    print(f'summary: {sum(len(v) for v in results.values())} images, {len(results)} sheets, {flagged} flagged'
+          f' ({"Pillow" if Image else "standard library"})')
     return 1 if flagged else 0
 
 

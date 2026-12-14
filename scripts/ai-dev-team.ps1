@@ -5,7 +5,8 @@
 # files by symbolic link, or a hard link where Windows allows no symbolic link), so a switch touches no other session.
 $ErrorActionPreference = 'Stop'
 
-$Home0 = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }
+# Claude Code on Windows keeps its folder under USERPROFILE (a HOME set by Git Bash or MSYS is not its home)
+$Home0 = if ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }
 $State = if ($env:AI_DEV_TEAM_STATE) { $env:AI_DEV_TEAM_STATE } else { Join-Path $Home0 '.local\state\ai-dev-team\accounts' }
 $Shared = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $Home0 '.claude' }
 $Global = if ($env:CLAUDE_CONFIG_DIR) { Join-Path $env:CLAUDE_CONFIG_DIR '.claude.json' } else { Join-Path $Home0 '.claude.json' }
@@ -21,13 +22,38 @@ $NameRe = '^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$'
 $SessionRe = '^[A-Za-z0-9][A-Za-z0-9-]{7,63}$'
 $Mark = '.team-signed-in'
 $Helper = Join-Path $PSScriptRoot 'team-accounts.py'
-$Py = @('python3', 'python', 'py') | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
+# a native command run with its stderr dropped: Windows PowerShell 5.1 turns stderr lines into errors, which the Stop
+# preference above makes fatal
+function Invoke-Quiet([string]$Exe, [string[]]$Arguments) {
+  $ErrorActionPreference = 'Continue'
+  try { return (& $Exe @Arguments 2>$null) } catch { return $null }
+}
+# Python 3: `py -3` first, then python3 and python; each is asked for its major version, since python3.exe may be the
+# Windows Store stub that only opens the Store (exit 9009)
+$Py = $null
+$PyPre = @()
+foreach ($cand in @(@('py', '-3'), @('python3'), @('python'))) {
+  if (-not (Get-Command $cand[0] -ErrorAction SilentlyContinue)) { continue }
+  $pre = @($cand | Select-Object -Skip 1)
+  if ([string](Invoke-Quiet $cand[0] ($pre + @('-c', 'import sys; print(sys.version_info[0])'))) -eq '3') {
+    $Py = $cand[0]
+    $PyPre = $pre
+    break
+  }
+}
 if (-not $Py) { [Console]::Error.WriteLine('ai-dev-team: Python 3 is needed (winget install Python.Python.3.12)'); exit 1 }
 # options whose value is the next argument; kept on a restart with their value
-$ValueOpts = @('--model', '--permission-mode', '--plugin-dir', '--add-dir', '--settings', '--setting-sources',
-  '--mcp-config', '--agent', '--agents', '--effort', '--fallback-model', '--append-system-prompt', '--system-prompt',
-  '--allowedTools', '--allowed-tools', '--disallowedTools', '--disallowed-tools', '--tools', '--name', '-n', '--betas',
-  '--debug-file')
+$ValueOpts = @('--model', '--permission-mode', '--plugin-dir', '--settings', '--setting-sources', '--agent', '--agents',
+  '--effort', '--fallback-model', '--append-system-prompt', '--system-prompt', '--name', '-n', '--debug-file',
+  '--autocompact', '--permission-prompts', '--plugin-url', '--system-prompt-snapshot', '--remote-control-session-name-prefix')
+# options that take every following argument up to the next option; kept with all of them
+$ListOpts = @('--add-dir', '--mcp-config', '--allowedTools', '--allowed-tools', '--disallowedTools', '--disallowed-tools',
+  '--tools', '--betas', '--file')
+# an argument for a Start-Process command line, quoted as Windows splits it (a trailing backslash, as in C:\, would
+# otherwise escape the closing quote)
+function ConvertTo-Arg([string]$Text) {
+  return '"' + (($Text -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
+}
 
 function Fail([string]$Message, [int]$Code = 64) {
   [Console]::Error.WriteLine("ai-dev-team: $Message")
@@ -90,7 +116,7 @@ function Update-Plugin([int]$Seconds) {
 
 # account names, ids and e-mails: scripts/team-accounts.py, shared with the bash launcher
 function Invoke-Names {
-  $out = & $Py -I $Helper $State $Global @args
+  $out = & $Py @PyPre -I $Helper $State $Global @args
   $script:NamesCode = $LASTEXITCODE
   return $out
 }
@@ -104,10 +130,17 @@ function Set-Config([string]$ConfigDir) {
 function Initialize-Account([string]$Name) {
   $dir = Join-Path $State $Name
   New-Item -ItemType Directory -Force -Path $dir, (Join-Path $State '.switch'), (Join-Path $State '.quota') | Out-Null
+  # the shared folders exist before they are linked, and one Claude Code made here while it was missing joins it
+  Invoke-Names merge-shared $dir $Shared | Out-Null
   foreach ($entry in Get-ChildItem -Force -LiteralPath $Shared -ErrorAction SilentlyContinue) {
     if ($entry.Name -in @('.credentials.json', '.claude.json') -or $entry.Name -like '.claude.json.*') { continue }
     $target = Join-Path $dir $entry.Name
-    if (Test-Path -LiteralPath $target) { continue }
+    # Test-Path follows a link: a dead one (its shared entry was removed) would read as missing and stop New-Item
+    $there = Get-Item -Force -LiteralPath $target -ErrorAction SilentlyContinue
+    if ($there) {
+      if (-not $there.LinkType -or (Test-Path -LiteralPath $target)) { continue }
+      $there.Delete()
+    }
     if ($entry.PSIsContainer) {
       New-Item -ItemType Junction -Path $target -Target $entry.FullName | Out-Null
     } else {
@@ -128,7 +161,7 @@ function Test-SignedIn([string]$Name) {
   $dir = Join-Path $State $Name
   if (Test-Path -LiteralPath (Join-Path $dir $Mark)) { return $true }
   Set-Config $dir
-  $status = (& $Bin auth status --json 2>$null) -join "`n"
+  $status = (Invoke-Quiet $Bin @('auth', 'status', '--json')) -join "`n"
   Set-Config $OrigConfig
   if ($status -match '"loggedIn":\s*true') {
     New-Item -ItemType File -Force -Path (Join-Path $dir $Mark) | Out-Null
@@ -293,13 +326,10 @@ rename <name>, auto on|off).
     $second = [string](Invoke-Names resolve $tail)
     if (-not $second) { Fail "no account $tail" 1 }
     if ($second -eq 'default') { Fail 'the shared login is not removed here' }
-    if ([string](Invoke-Names default) -eq $second) { Invoke-Names set-default default | Out-Null }
-    $dir = Join-Path $State $second
-    # links first, without following them, so nothing of the shared folder is deleted
-    Get-ChildItem -Force -LiteralPath $dir | Where-Object { $_.LinkType } | ForEach-Object { $_.Delete() }
-    Remove-Item -Recurse -Force -LiteralPath $dir
-    Remove-Item -Force -LiteralPath (Join-Path $State ".quota\$second.json") -ErrorAction SilentlyContinue
-    "ai-dev-team: removed $second"
+    # the helper drops the folder (links removed, never followed), its quota note, its name and its default mark
+    Invoke-Names remove $second | Out-Null
+    if ($script:NamesCode -ne 0) { Fail "cannot remove $tail" 1 }
+    "ai-dev-team: removed $tail"
     exit 0
   }
 }
@@ -320,7 +350,9 @@ if (-not $found) { Fail "no account $account (ai-dev-team list)" }
 $account = $found
 # a fresh start in a terminal on an account nearly spent: offer one with room (a restart names its account, so it never
 # asks, and no one answers a print run)
-if ($rest -contains '-p' -or $rest -contains '--print') { $offer = $false }
+# a print run is never restarted: no switch, limit watcher or crash restart
+$print = $rest -contains '-p' -or $rest -contains '--print'
+if ($print) { $offer = $false }
 if ($offer -and -not [Console]::IsInputRedirected) {
   $line = [string](Invoke-Names start-offer $account)
   if ($line) {
@@ -343,6 +375,9 @@ for ($i = 0; $i -lt $rest.Count; $i++) {
   elseif ($a.StartsWith('-')) {
     $keep.Add($a)
     if ($ValueOpts -contains $a -and $i + 1 -lt $rest.Count) { $i++; $keep.Add($rest[$i]) }
+    elseif ($ListOpts -contains $a) {
+      while ($i + 1 -lt $rest.Count -and -not $rest[$i + 1].StartsWith('-')) { $i++; $keep.Add($rest[$i]) }
+    }
   }
 }
 
@@ -352,10 +387,18 @@ $switchFile = Join-Path $State ".switch\$PID.json"
 # (not an exit, Ctrl+C or a stop request) is restarted on the same conversation after $RestartDelay seconds
 $resumeFile = Join-Path $State ".switch\$PID.resume.json"
 $RestartDelay = if ($env:AI_DEV_TEAM_RESTART_DELAY) { [int]$env:AI_DEV_TEAM_RESTART_DELAY } else { 60 }
+# a process that keeps dying is not restarted for ever: each crash restart in a row of runs shorter than $CrashRun
+# seconds (run time, waits excluded) waits longer, and after $CrashMax of them the launcher stops; a longer run starts
+# the count again
+$CrashMax = 5
+$CrashRun = if ($env:AI_DEV_TEAM_CRASH_RUN) { [int]$env:AI_DEV_TEAM_CRASH_RUN } else { 600 }
+$crashes = 0
 $run = @($rest)
 # a launcher that replaced its older self goes on with the hand-off that one had started
 $from = [string]$env:AI_DEV_TEAM_RELAUNCH_FROM
-Remove-Item Env:AI_DEV_TEAM_RELAUNCH_FROM -ErrorAction SilentlyContinue
+# and with the account it left, whose trust of the folder the restart carries
+$left = [string]$env:AI_DEV_TEAM_RELAUNCH_LEFT
+Remove-Item Env:AI_DEV_TEAM_RELAUNCH_FROM, Env:AI_DEV_TEAM_RELAUNCH_LEFT -ErrorAction SilentlyContinue
 # PowerShell keeps this script as it read it: an update of the file reaches a running launcher at its next restart
 $Own = (Get-FileHash -LiteralPath $PSCommandPath).Hash
 while ($true) {
@@ -375,10 +418,16 @@ while ($true) {
       Fail "$name is not signed in: ai-dev-team login `"$name`""
     }
   }
-  Invoke-Names approve-moves $account (Get-Location).Path | Out-Null
+  # a restart from another account carries that account's trust of the folder; a first start never grants it
+  if ($left) { Invoke-Names approve-moves $account (Get-Location).Path $left | Out-Null }
+  else { Invoke-Names approve-moves $account (Get-Location).Path | Out-Null }
   # the next start without --account runs this account again (a switch moves it along)
   Invoke-Names set-last $account | Out-Null
   Set-Config $configDir
+  if ($print) {
+    & $Bin @run
+    exit $LASTEXITCODE
+  }
   # once the session asks for a switch, a hidden watcher stops Claude Code and every process under it (agents,
   # background shells, builds): its own exit asks a person about running tasks, and no one answers while they are away
   $watch = @"
@@ -398,12 +447,16 @@ while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
     [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($watch)))
   # a turn that ends on a usage limit: the helper picks another account and writes the switch request
   $since = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 2000
-  $limiter = Start-Process -FilePath $Py -WindowStyle Hidden -PassThru -ArgumentList @('-I', "`"$Helper`"", "`"$State`"",
-    "`"$Global`"", 'watch-limit', $account, "`"$switchFile`"", "`"$((Get-Location).Path)`"", "`"$Shared`"", "$since")
+  $limiter = Start-Process -FilePath $Py -WindowStyle Hidden -PassThru -ArgumentList (@($PyPre) + @('-I',
+    (ConvertTo-Arg $Helper), (ConvertTo-Arg $State), (ConvertTo-Arg $Global), 'watch-limit', $account,
+    (ConvertTo-Arg $switchFile), (ConvertTo-Arg (Get-Location).Path), (ConvertTo-Arg $Shared), "$since", "$PID"))
+  $started = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
   & $Bin @run
   $code = $LASTEXITCODE
+  $ran = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $started
   if ($watcher -and -not $watcher.HasExited) { Stop-Process -Id $watcher.Id -Force -ErrorAction SilentlyContinue }
-  if ($limiter -and -not $limiter.HasExited) { Stop-Process -Id $limiter.Id -Force -ErrorAction SilentlyContinue }
+  # the watcher's whole tree: after a plugin update it runs the new code as its child
+  if ($limiter -and -not $limiter.HasExited) { Invoke-Quiet 'taskkill.exe' @('/PID', "$($limiter.Id)", '/T', '/F') | Out-Null }
   Set-Config $OrigConfig
   $requestFile = $switchFile
   if (-not (Test-Path -LiteralPath $switchFile)) {
@@ -422,10 +475,17 @@ while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
   }
   $mode = if ($request -and $request.mode) { [string]$request.mode } else { '' }
   $from = ''
+  $left = $account
   $run = @($keep) + @('--resume', $session)
   if ($requestFile -eq $resumeFile) {
-    [Console]::Error.WriteLine("ai-dev-team: Claude Code exited with code $code during a watched run; resuming the conversation in ${RestartDelay}s")
-    Start-Sleep -Seconds $RestartDelay
+    if ($ran -ge $CrashRun) { $crashes = 0 }
+    if ($crashes -ge $CrashMax) {
+      Fail "Claude Code died $($CrashMax + 1) times in a row, each run shorter than $([int]($CrashRun / 60)) minutes (last exit code $code); not restarting it again. Resume by hand: ai-dev-team --account `"$([string](Invoke-Names name $account))`" --resume $session" $code
+    }
+    $crashes++
+    $delay = $RestartDelay * $crashes
+    [Console]::Error.WriteLine("ai-dev-team: Claude Code exited with code $code during a watched run; resuming the conversation in ${delay}s")
+    Start-Sleep -Seconds $delay
   }
   elseif ($mode -eq 'clear') {
     # the leader handed its context off: a fresh session on the same account resumes the run from the board
@@ -442,6 +502,7 @@ while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
   if ($now -and $now -ne $Own) {
     [Console]::Error.WriteLine('ai-dev-team: the launcher was updated, going on in the new one')
     $env:AI_DEV_TEAM_RELAUNCH_FROM = $from
+    $env:AI_DEV_TEAM_RELAUNCH_LEFT = $left
     & $PSCommandPath --account $account @run
     exit $LASTEXITCODE
   }

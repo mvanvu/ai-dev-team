@@ -2,8 +2,9 @@ import type { Register } from 'claude-code'
 
 // The account line under the prompt and the /ai-dev-team:account command.
 // scripts/ai-dev-team (the launcher) owns the account folders and restarts Claude Code on another account; this
-// module reads what the launcher put in the environment, writes only switch requests and quota notes into the
-// accounts folder, and never reads a login. Who an account is comes from its credential, never from the
+// module reads what the launcher put in the environment, writes only switch requests, quota notes, the names a
+// rename sets (.names.json) and the auto switch's `enabled` flag (.auto.json) into the accounts folder, and never reads
+// a login. Who an account is comes from its credential, never from the
 // `oauthAccount` its .claude.json records (written only at a sign-in, so it goes stale when the credential is
 // replaced): the session asks the profile API through its own credential handle and keeps the answer (e-mail and
 // account id) in its account's quota note, which names the account for every other session and for the launcher.
@@ -38,6 +39,7 @@ let usageNext = 0
 let liveEmail = '' // the e-mail of the credential the session uses, from the profile API
 let liveUuid = '' // its account id
 const live = { model: '', effort: '' }
+let exitTimer: { cancel: () => void } | undefined // the /exit left for an older launcher after a switch request
 let pluginVersion = '' // this plugin's version as loaded, shown under the quota line
 
 // when a window resets, on the local clock: "3:40 PM", "tomorrow 9:00 AM", "Mon 9:00 AM", "Dec 17 9:00 AM"
@@ -283,14 +285,38 @@ export function accountsStep($: any, e: { agentId?: string; model: string; effor
   }
 }
 
-// when the spent quota windows (session's or usage API's) have all reset, in ms; undefined when none is spent
+// the quota windows that limit the session's model: 5h and 7d always, the Fable window only for a Fable model
+function applying(): Window[] {
+  const fable = /fable/i.test(live.model)
+  return [...windows, ...apiWindows].filter(w => w.kind !== 'fable' || fable)
+}
+
+// when the spent quota windows of the session's model have all reset, in ms; undefined when none is spent
 export function quotaResetAt(): number | undefined {
   let at: number | undefined
-  for (const w of [...windows, ...apiWindows]) {
+  for (const w of applying()) {
     const resets = w.resetsAt ? Date.parse(w.resetsAt) : NaN
     if (w.pct >= SPENT && resets > Date.now()) at = Math.max(at ?? 0, resets)
   }
   return at
+}
+
+// the fullest quota window of the session's model that has not reset, in percent (0 when none is known)
+export function quotaLoad(): number {
+  let load = 0
+  for (const w of applying()) {
+    const resets = w.resetsAt ? Date.parse(w.resetsAt) : NaN
+    if (!(resets <= Date.now())) load = Math.max(load, w.pct)
+  }
+  return load
+}
+
+// the user's home as the guard (Python's expanduser) reads it: USERPROFILE first on Windows, HOME elsewhere
+export async function homeDir($: any): Promise<string> {
+  const info = await $.session.info().catch(() => undefined)
+  const home = (await $.env.get('HOME').catch(() => '')) || ''
+  const profile = (await $.env.get('USERPROFILE').catch(() => '')) || ''
+  return info?.platform === 'windows' ? profile || home : home || profile
 }
 
 async function measure($: any, rateLimits: readonly { kind: string; percentUsed: number; resetsAt?: string }[]): Promise<void> {
@@ -309,7 +335,9 @@ async function requestSwitch($: any, target: string, prompt = '', shown = target
   await $.fs.write(switchFile, JSON.stringify({ account: target, session, prompt }))
   $.ui.toast(`⇄ switching to ${shown}…`)
   // the launcher stops the process itself; /exit is left for an older launcher, whose exit may still ask about tasks
-  $.clock.after(8_000, () => {
+  exitTimer?.cancel()
+  exitTimer = $.clock.after(8_000, () => {
+    exitTimer = undefined
     void $.command.run({ command: 'exit' }).catch(() => $.ui.toast(`Type /exit: ai-dev-team then resumes on ${shown}.`))
   })
   return `Switching to ${shown}: running agents and tasks are stopped, then Claude Code restarts on it and resumes this conversation.`
@@ -319,7 +347,7 @@ async function requestSwitch($: any, target: string, prompt = '', shown = target
 export async function accountsStart($: any): Promise<void> {
   account = (await $.env.get('AI_DEV_TEAM_ACCOUNT')) || 'default'
   switchFile = (await $.env.get('AI_DEV_TEAM_SWITCH')) || ''
-  const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
+  const home = await homeDir($)
   root = (await $.env.get('AI_DEV_TEAM_ROOT')) || `${home}/.local/state/ai-dev-team/accounts`
   const configDir = await $.env.get('CLAUDE_CONFIG_DIR')
   sharedGlobal = (await $.env.get('AI_DEV_TEAM_GLOBAL')) || (configDir && account === 'default' ? `${configDir}/.claude.json` : `${home}/.claude.json`)
@@ -423,15 +451,19 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
       }
     }
     if (verb === 'cancel') {
+      // the launcher stops the process within seconds of seeing the request, so this only wins when typed at once
+      const pending = !!exitTimer
+      exitTimer?.cancel()
+      exitTimer = undefined
       if (switchFile) await $.fs.remove(switchFile).catch(() => undefined)
-      return { text: 'No switch pending.' }
+      return { text: pending ? 'Switch cancelled.' : 'No switch pending.' }
     }
     if (verb === 'auto') {
       if (arg !== 'on' && arg !== 'off') return { text: 'Usage: /ai-dev-team:account auto on|off' }
+      // only the flag changes: what team-accounts.py pick() keeps there (tried, switches) is read just before the write
       const path = `${root}/.auto.json`
-      const auto = await readJson<Auto>($, path, { enabled: true, tried: {}, switches: [] })
-      auto.enabled = arg === 'on'
-      await $.fs.write(path, JSON.stringify(auto))
+      const auto = await readJson<Record<string, unknown>>($, path, {})
+      await $.fs.write(path, JSON.stringify({ ...auto, enabled: arg === 'on' }))
       return { text: `Automatic switch on a usage limit: ${arg}.` }
     }
     if (verb === 'rename') {

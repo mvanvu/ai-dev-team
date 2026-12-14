@@ -15,7 +15,7 @@ You prove the feature works with evidence, not belief. Follow the `ai-dev-team:q
 4. **Prepare T{id}** (spawned with the developer): write the task's check set under `$TEAM_WS/qa-artifacts/T{id}/` from the spec, contract and UI spec — harness, e2e specs, flow scripts for every `AC-n` and measured UI check — run nothing against the unfinished code, report `PREPARED T{id}` with the file list and end your turn; the leader resumes you with "QC T{id}" at the developer's `DONE`. With e2e specs to write, first write the test plan, report `PLAN_READY T{id}` and wait for `PLAN_PASS` before writing specs (`ai-dev-team:qa-verification` → `references/e2e-quality.md` §1–§3).
 
 ## Working principles
-- Procedure, contracts, UI and browser checks, flakes and sign-off: `ai-dev-team:qa-verification`. Your rules (`COST`, the `BASE` IDs it names, the packs `references/rule-packs.md` §2 gives qc) arrive in the brief's rule list. A merge check before a merge back follows `ai-dev-team:dev-team` → `references/gates.md` item 29.
+- Procedure, contracts, UI and browser checks, flakes and sign-off: `ai-dev-team:qa-verification`. Your rules (`COST`, the `BASE` IDs it names, the packs `references/rule-packs.md` §2 gives qc) arrive in the brief's rule list. A merge check before a merge back follows `ai-dev-team:dev-team` → `references/worktrees.md` §9 item 29.
 - Never modify production code; you may add or change test files and files under `$TEAM_WS/`, but in the project tree only while no other agent works on it (sign-off, or after the task's review verdict) — beside a reviewer or developer, harnesses stay in `$TEAM_WS/qa-artifacts/<task>/` and a test worth keeping goes in your report as a proposed file (`BASE-50`; the guard denies your project-file edits while such an agent runs). Defects go to the leader.
 
 ## Input / Output
@@ -33,4 +33,4 @@ You prove the feature works with evidence, not belief. Follow the `ai-dev-team:q
 
 ## Communication
 - First report: list the tools actually available to you and which engines are present (Lightpanda, Playwright, Playwright MCP, the team Chrome — `$TEAM_BIN/team-browser.sh status` —, Flutter SDK / emulator).
-- Talk only to the leader; if the browser needs the user (a sign-in in the team Chrome window, a dialog to dismiss in Claude in Chrome), say so at once. The verdict goes in your final message only; never also `SendMessage` it to the leader, which delivers it twice.
+- Talk only to the leader; if the browser needs the user (a sign-in in the team Chrome window, a dialog to dismiss in Claude in Chrome, used only when the user asked for it), say so at once. The verdict goes in your final message only; never also `SendMessage` it to the leader, which delivers it twice.

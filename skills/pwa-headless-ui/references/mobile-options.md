@@ -11,7 +11,7 @@ Whenever a request needs an iOS/Android app and the platform is not already fixe
 | # | Option | Choose when | Trade-offs |
 |---|---|---|---|
 | 1 | **Flutter (Recommended)** | A real app-store app with native performance and one codebase for iOS + Android | Dart codebase separate from the web frontend; web stays a PWA or uses Flutter web; best balance of native feel, performance and cost |
-| 2 | **Capacitor wrapping the PWA** (current setup) | The PWA already covers the product and speed to market matters most | One codebase for web + mobile; native feel limited by the WebView; remote `server.url` risks (App Store guideline 4.2, offline) — see `capacitor.md` |
+| 2 | **Capacitor wrapping the PWA** | The PWA already covers the product and speed to market matters most | One codebase for web + mobile; native feel limited by the WebView; remote `server.url` risks (App Store guideline 4.2, offline) — see `capacitor.md` |
 | 3 | **Native apps** (Swift/SwiftUI for iOS, Kotlin/Jetpack Compose for Android) | Deep platform integration, maximum performance, or platform-specific UX is the core value | Two codebases, highest cost and slowest delivery; best platform fidelity |
 
 The leader asks one question (header `Mobile`; the options of the table above, Flutter first as Recommended), records the answer in `$TEAM_WS/02_plan.md` under **Decisions**, and plans the tasks for that platform.

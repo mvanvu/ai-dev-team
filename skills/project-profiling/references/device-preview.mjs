@@ -15,19 +15,22 @@
 //   android-code <pair ip:port> <6-digit code> [<connect ip:port>]
 //                      fallback: the user taps "Pair device with pairing code" and reads out the IP:port and
 //                      code of that dialog, and the IP:port on the Wireless debugging screen itself (connect)
-// Options: --host <ip>      LAN address to use (default: a Wi-Fi interface first, since phones join over Wi-Fi;
-//                           every other LAN address is listed so the user can say which network the phone is on)
+// Options: --host <ip>      LAN address to use (default: a private RFC 1918 address, a Wi-Fi interface first, since
+//                           phones join over Wi-Fi; every other LAN address is listed so the user can say which
+//                           network the phone is on). Without --host a public, link-local or CGNAT address is never used
 //          --port <n>       port for web/apk (default: a free random port)
 //          --minutes <n>    web/apk server stops by itself after n minutes (default 30)
 //          --svg <file>     also write the QR code as SVG (open it when the terminal cannot show the code)
 //          --light-bg       plain-text QR for a light background (default: dark background)
 // When stdout is not a terminal (a tool call, a log) the QR is printed as plain block characters between
 // `QR-BEGIN` and `QR-END` lines: paste that block, in a code block, into the reply to the user.
+// web/apk serve only requests that carry the random key of the QR URL (?k=..., then a cookie the first page sets).
+// web refuses a project root (a folder with package.json or .git) and never serves dot-files (.env, .git).
 // Exit: 0 done (server stopped, or device connected), 1 failure, 64 usage error.
 // Only the local network is used. Exposing the app to the internet (a tunnel) is never done by this script.
 
 import { createServer } from 'node:http';
-import { createReadStream, existsSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, networkInterfaces } from 'node:os';
 import { extname, join, normalize, resolve, sep, basename } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -43,7 +46,8 @@ const opt = (name, fallback) => {
   args.splice(i, 2);
   return v;
 };
-const host = opt('host', '') || lanAddress();
+const explicitHost = opt('host', '');
+const host = explicitHost || lanAddress();
 const port = Number(opt('port', '0'));
 const minutes = Number(opt('minutes', '30'));
 const svgFile = opt('svg', '');
@@ -57,16 +61,20 @@ function usage(msg) {
   process.exit(64);
 }
 
+// RFC 1918 only: a public address would put the app on the internet, and link-local (169.254) or CGNAT
+// (100.64/10, also VPN overlays) addresses are not the Wi-Fi the phone shares.
+const PRIVATE = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/;
+
 function lanAddresses() {
   const skip = /^(docker|br-|veth|virbr|lo|cni|flannel|tun|tap|wg|tailscale|zt)/;
-  const priv = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/;
   const found = [];
   for (const [name, list] of Object.entries(networkInterfaces())) {
     if (skip.test(name)) continue;
     for (const a of list || []) {
       if (a.family !== 'IPv4' || a.internal) continue;
       // Phones join over Wi-Fi, so wireless interfaces (wl*, wlan*, en0 on macOS laptops) come first.
-      const rank = (/^(wl|wlan|wifi)/.test(name) ? 0 : 1) + (priv.test(a.address) ? 0 : 2);
+      if (!PRIVATE.test(a.address)) continue;
+      const rank = /^(wl|wlan|wifi)/.test(name) ? 0 : 1;
       found.push({ name, address: a.address, rank });
     }
   }
@@ -99,11 +107,37 @@ const TYPES = {
   '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.mp4': 'video/mp4', '.apk': 'application/vnd.android.package-archive',
 };
 
+// Every request must carry the QR's random key: the URL's ?k=<key> once (the answer sets a cookie for the
+// page's own requests), then the cookie. Anyone else on the network gets 403.
+const KEY = randomBytes(16).toString('hex');
+
+function keyOk(req) {
+  const query = new URL(req.url || '/', 'http://x').searchParams.get('k');
+  const cookie = (req.headers.cookie || '').split(/;\s*/).some((c) => c === `dp_key=${KEY}`);
+  return { ok: query === KEY || cookie, fromQuery: query === KEY };
+}
+
 function serve(handler, label) {
-  if (!host) { console.error('device-preview: no LAN address found; pass --host <ip>'); process.exit(1); }
-  const server = createServer(handler);
+  if (!host) {
+    console.error('device-preview: no private LAN address (192.168.x, 10.x, 172.16-31.x) found; pass --host <ip> once the user confirms that address is the network the phone is on');
+    process.exit(1);
+  }
+  if (explicitHost && !PRIVATE.test(host)) console.log(`Warning: ${host} is not a private LAN address; anyone who can reach it and has the QR's key can open the app.`);
+  const server = createServer((req, res) => {
+    const key = keyOk(req);
+    // <link rel="manifest"> is fetched without cookies: the manifest is served without the key.
+    const manifest = /(\.webmanifest|\/manifest\.json)$/i.test((req.url || '/').split('?')[0]);
+    if (!key.ok && !manifest) { res.writeHead(403, { 'Content-Type': 'text/plain' }); res.end('Scan the QR code again.\n'); return; }
+    if (key.fromQuery) res.setHeader('Set-Cookie', `dp_key=${KEY}; Path=/; HttpOnly; SameSite=Lax`);
+    try {
+      handler(req, res);
+    } catch (error) {
+      if (!res.headersSent) res.writeHead(error instanceof URIError ? 400 : 500);
+      res.end();
+    }
+  });
   server.listen(port, host, () => {
-    const url = `http://${host}:${server.address().port}/`;
+    const url = `http://${host}:${server.address().port}/?k=${KEY}`;
     showQr(url, `${label} — scan with the phone's camera (same Wi-Fi as this machine):`);
     console.log(`Serving on the local network only. Stops by itself in ${minutes} min; Ctrl-C stops it now.`);
   });
@@ -119,18 +153,29 @@ function sendFile(res, file) {
     'Content-Length': statSync(file).size,
     'Cache-Control': 'no-store',
   });
-  createReadStream(file).pipe(res);
+  createReadStream(file).on('error', () => res.destroy()).pipe(res);
 }
 
 function webMode(dir) {
   const root = resolve(dir || '');
   if (!dir || !existsSync(join(root, 'index.html'))) usage(`device-preview web: ${root} has no index.html (build the web app first)`);
+  // A project root (Vite keeps index.html there) would put .env, .git and the sources on the network.
+  if (['package.json', '.git'].some((name) => existsSync(join(root, name)))) {
+    usage(`device-preview web: ${root} is a project root (package.json or .git); give the build output folder (dist/, build/web/)`);
+  }
+  const realRoot = realpathSync(root);
   serve((req, res) => {
     const path = decodeURIComponent((req.url || '/').split('?')[0]);
+    // No dot-files or dot-folders (.env, .git), except .well-known (asset links, PWA metadata).
+    if (path.split(/[\\/]/).some((part) => part.startsWith('.') && part !== '.well-known')) { res.writeHead(404); res.end(); return; }
     const file = normalize(join(root, path));
     if (!file.startsWith(root + sep) && file !== root) { res.writeHead(403); res.end(); return; }
-    if (existsSync(file) && statSync(file).isFile()) sendFile(res, file);
-    else sendFile(res, join(root, 'index.html'));
+    if (existsSync(file) && statSync(file).isFile()) {
+      // A symlink inside the build folder must not lead outside it.
+      const real = realpathSync(file);
+      if (!real.startsWith(realRoot + sep)) { res.writeHead(403); res.end(); return; }
+      sendFile(res, real);
+    } else sendFile(res, join(root, 'index.html'));
   }, 'Web app');
 }
 
@@ -138,10 +183,11 @@ function apkMode(file) {
   if (!file || !existsSync(file) || extname(file) !== '.apk') usage('device-preview apk: give the path of a built .apk');
   const name = basename(file);
   serve((req, res) => {
-    if ((req.url || '/') === '/') {
+    const path = (req.url || '/').split('?')[0];
+    if (path === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(`<!doctype html><meta name="viewport" content="width=device-width"><p style="font:18px sans-serif;padding:24px"><a href="/${encodeURIComponent(name)}">Download ${name}</a></p>`);
-    } else if (decodeURIComponent(req.url.slice(1)) === name) {
+      res.end(`<!doctype html><meta name="viewport" content="width=device-width"><p style="font:18px sans-serif;padding:24px"><a href="/${encodeURIComponent(name)}?k=${KEY}">Download ${name}</a></p>`);
+    } else if (decodeURIComponent(path.slice(1)) === name) {
       res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
       sendFile(res, file);
     } else { res.writeHead(404); res.end(); }
@@ -171,6 +217,19 @@ function needAdb() {
   try { adb('version'); } catch { console.error('device-preview: adb not found on PATH, $ANDROID_HOME, $ANDROID_SDK_ROOT or ~/Android/Sdk (install Android platform-tools)'); process.exit(1); }
 }
 
+// adb connect exits 0 even when it fails; only "connected to" (or "already connected") means a device is there.
+function connect(addr) {
+  let out = '';
+  try { out = adb('connect', addr).trim(); } catch (error) { out = String(error.stdout || error.message).trim(); }
+  console.log(out);
+  return /\b(already )?connected to\b/.test(out) && !/failed|cannot|unable/i.test(out);
+}
+
+const CONNECT_HELP = (pairAddr) => `Paired${pairAddr ? ` (${pairAddr})` : ''}, but no device is connected yet, so there is no serial to run on.
+Ask the user for the IP:port shown on the phone's Wireless debugging screen itself (not the pairing dialog), then run:
+  adb connect <ip:port>
+and use that ip:port as the serial: flutter run -d <ip:port>   |   npx cap run android --target <ip:port>`;
+
 function printRun(serial) {
   console.log(`\nadb: ${ADB}`);
   console.log(`Device serial: ${serial}\nRun the app on it: flutter run -d ${serial}   |   npx cap run android --target ${serial}`);
@@ -191,8 +250,8 @@ function androidCode(pairAddr, code, connectAddr) {
   if (!pairAddr || !code) usage('device-preview android-code: give <pair ip:port> <6-digit code> [<connect ip:port>]');
   needAdb();
   console.log(adb('pair', pairAddr, code).trim());
-  if (connectAddr) console.log(adb('connect', connectAddr).trim());
-  printRun(connectAddr || pairAddr.split(':')[0]);
+  if (!connectAddr || !connect(connectAddr)) { console.error(CONNECT_HELP(pairAddr)); process.exit(1); }
+  printRun(connectAddr);
 }
 
 async function androidPair() {
@@ -221,8 +280,8 @@ async function androidPair() {
     connectAddr = find('_adb-tls-connect._tcp', (l) => l.includes(ip));
     if (!connectAddr) await new Promise((r) => setTimeout(r, 1500));
   }
-  if (connectAddr) console.log(adb('connect', connectAddr).trim());
-  printRun(connectAddr || ip);
+  if (!connectAddr || !connect(connectAddr)) { console.error(CONNECT_HELP(pairAddr)); process.exit(1); }
+  printRun(connectAddr);
 }
 
 if (mode === 'web') webMode(target);

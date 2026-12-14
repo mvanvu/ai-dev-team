@@ -142,7 +142,7 @@ const cls = computed(() => template.value.recipes.button({ variant: props.varian
 
 ## 4a. Pagination (`UiPagination`)
 
-Page numbers are never all rendered when the list is long. The control shows the first and last pages, the current page with its neighbors, and an ellipsis for each gap — e.g. `1 2 3 … 10 11 12`, `1 2 3 … 5 6 7 … 18 19 20`.
+Page numbers are never all rendered when the list is long. The control shows the first and last pages, the current page with its neighbors, and an ellipsis for each gap — e.g. `1 2 3 4 5 6 7 … 18 19 20` (page 1 of 20), `1 2 3 … 9 10 11 … 18 19 20` (page 10 of 20), `1 2 3 … 6 7 8 9 10 11 12` (page 12 of 12).
 
 ```ts
 // src/ui/core/pagination.ts
@@ -180,7 +180,7 @@ export function paginationRange(
 
 | Breakpoint | `boundaryCount` | `siblingCount` | Max items | Example (page 6 of 20) |
 |---|---|---|---|---|
-| Desktop (`md+`) | 3 | 1 | 11 | `1 2 3 … 5 6 7 … 18 19 20` |
+| Desktop (`md+`) | 3 | 1 | 11 | `1 2 3 4 5 6 7 … 18 19 20` |
 | Mobile | 1 | 0 | 5 | `1 … 6 … 20` |
 
 - Defaults come from the template (`pagination: { boundaryCount, siblingCount, mobileBoundaryCount, mobileSiblingCount }` in `UiTemplate`) so a template can be denser or sparser; features pass only `page`, `pageCount` and `onPageChange`.

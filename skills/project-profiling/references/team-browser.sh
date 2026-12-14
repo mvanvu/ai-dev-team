@@ -19,8 +19,9 @@
 #        AI_DEV_TEAM_BROWSER_KEY  the project key (default: from $TEAM_STATE's repository, else the git top
 #                               level of the working directory, else the working directory)
 #        TEAM_TOOLS             shared QA tools folder (default ~/.local/state/ai-dev-team/qa-tools)
-# Exit:  0 ok, 1 not running, 2 no browser binary or no curl, 3 it did not answer in time (the started process is
-#        stopped), 4 headless browser for `open`, 75 another start of the same project holds the lock.
+# Exit:  0 ok, 1 not running, 2 no browser binary or no curl, 3 it did not answer in time (a process this call
+#        started is stopped; a running one is left as it is), 4 headless browser for `open`, 75 another start of the
+#        same project holds the lock.
 # The port listens on 127.0.0.1 only, without authentication: any process of any user on this machine can drive
 # the signed-in profile through it. Sign it in only to test accounts and systems the user approved for the run.
 set -u
@@ -50,9 +51,9 @@ port() {
   head -n 1 "$profile/DevToolsActivePort" 2>/dev/null
 }
 
-answers() {  # this project's browser answers on its port (on a fixed port, only when it runs this profile)
+answers() {  # this project's browser answers on its port (on a fixed port, only when it runs this profile); $1: seconds
   local p; p=$(port)
-  [ -n "$p" ] && curl -fsS --max-time 2 "http://127.0.0.1:$p/json/version" >/dev/null 2>&1 || return 1
+  [ -n "$p" ] && curl -fsS --max-time "${1:-2}" "http://127.0.0.1:$p/json/version" >/dev/null 2>&1 || return 1
   [ -z "${AI_DEV_TEAM_CDP_PORT:-}" ] || [ -n "$(browser_pid)" ] || {
     echo "team-browser: port $p is held by another browser, not this project's; set another AI_DEV_TEAM_CDP_PORT" >&2
     return 1; }
@@ -115,12 +116,28 @@ case "${1:-}" in
     shift
     mkdir -p "$tools/chrome-profiles"
     got=0
-    if mkdir "$lock" 2>/dev/null; then got=1
-    elif [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then  # left by a start that was killed
-      rmdir "$lock" 2>/dev/null; mkdir "$lock" 2>/dev/null && got=1
+    # the lock holds its owner's pid: it is ours only while the pid in it is
+    take_lock() { mkdir "$lock" 2>/dev/null && echo $$ >"$lock/pid" && got=1; }
+    if ! take_lock; then
+      owner=$(cat "$lock/pid" 2>/dev/null || true)
+      if { [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; } ||
+         { [ -z "$owner" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }; then  # a killed start's
+        # Break it by an atomic rename: of several waiters only one gets the old directory. One that got a lock other
+        # than the one it judged (another waiter broke that and took the path in between) hands it back while the
+        # path is free, and waits.
+        if mv "$lock" "$lock.stale.$$" 2>/dev/null; then
+          if [ "$(cat "$lock.stale.$$/pid" 2>/dev/null || true)" = "$owner" ]; then
+            rm -rf "$lock.stale.$$"; take_lock
+          elif mkdir "$lock" 2>/dev/null; then
+            mv "$lock.stale.$$/pid" "$lock/pid" 2>/dev/null; rm -rf "$lock.stale.$$"
+          else
+            rm -rf "$lock.stale.$$"  # the path was taken again: leave no folder behind
+          fi
+        fi
+      fi
     fi
     if [ "$got" = 1 ]; then
-      trap 'rmdir "$lock" 2>/dev/null' EXIT
+      trap '[ "$(cat "$lock/pid" 2>/dev/null)" = "$$" ] && rm -rf "$lock"' EXIT
     else  # another agent is starting it: wait for that start instead of launching a second Chrome
       for _ in $(seq 1 30); do answers && break; sleep 0.5; done
       answers || { echo "team-browser: another start of this project's browser did not finish; run status" >&2; exit 75; }
@@ -129,6 +146,21 @@ case "${1:-}" in
       open_tabs "$@"
       echo "endpoint: http://127.0.0.1:$(port) (already running, $(mode))"
       exit 0
+    fi
+    pid=$(browser_pid)
+    if [ -n "$pid" ]; then
+      # This profile's browser runs but did not answer in 2 s (a loaded machine): never launch a second one over it
+      # or remove its port file; give it longer, and leave it running when it still does not answer.
+      for _ in 1 2 3; do
+        if answers 10; then
+          open_tabs "$@"
+          echo "endpoint: http://127.0.0.1:$(port) (already running, slow to answer, $(mode))"
+          exit 0
+        fi
+      done
+      echo "team-browser: this project's browser runs (pid $pid) but does not answer on its DevTools port; left running." \
+           "Retry later, or run stop and then start; log: $log" >&2
+      exit 3
     fi
     bin=$(find_binary) || {
       echo "team-browser: no Chrome or Chromium found; install one or set AI_DEV_TEAM_CHROME" >&2; exit 2; }
@@ -147,11 +179,15 @@ case "${1:-}" in
     else
       nohup "$bin" "${flags[@]}" "$@" </dev/null >"$log" 2>&1 &
     fi
-    echo $! >"$pidfile"
+    started=$!
+    echo "$started" >"$pidfile"
     for _ in $(seq 1 30); do
       if answers; then echo "endpoint: http://127.0.0.1:$(port)"; echo "mode: $(mode)"; exit 0; fi
       sleep 0.5
     done
+    # the process this call started (setsid and nohup exec the browser in place), and a browser of this profile that
+    # a forking launcher left behind: none ran when this call checked, under the lock
+    stop_pid "$started"
     pid=$(browser_pid); [ -n "$pid" ] && stop_pid "$pid"
     echo "team-browser: started but it did not answer in 15 s; stopped it; log: $log" >&2
     exit 3 ;;

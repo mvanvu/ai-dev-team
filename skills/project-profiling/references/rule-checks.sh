@@ -84,9 +84,10 @@
 #                           BASE (verdict gate 28): files under .ai-dev-team/ that the worktree's branch changed since
 #                           its merge-base with the base (default: the main tree's HEAD), plus uncommitted or untracked
 #                           (not ignored) ones in the worktree; empty means no team file rides on the branch; read only
-#   review-coverage <id> <review file>
-#                           BASE (verdict gate): changed files of task <id> that the review's "## Files read" table
-#                           does not mark read (rows marked part or grep only do not count)
+#   review-coverage <id> <review file> [-- <task files>]
+#                           BASE (verdict gate): changed files of task <id> (only the given files when tasks share
+#                           a checkout) that the review's "## Files read" table does not mark read (rows marked part
+#                           or grep only do not count)
 #   comments <id> | -- <files...>
 #                           BASE-6: added comment lines in code files of task <id> (or of the files given after --; with
 #                           no task base, the uncommitted changes against HEAD) that tell history — previously, no
@@ -338,13 +339,22 @@ check_staged_media() {
 
 check_tracked_media() {
   git rev-parse --git-dir >/dev/null 2>&1 || { echo "BASE-7 ok (not a git repository)"; return 0; }
-  local hits
-  hits=$(git ls-files -- .ai-dev-team | grep -iE '\.(png|jpe?g|webp|gif|mp4|webm)$' || true)
-  if [ -n "$hits" ] && [ "${1:-}" = "--fix" ]; then
-    printf '%s\n' "$hits" | tr '\n' '\0' | xargs -0 git rm --cached -q --
-    echo "BASE-7 fixed: $(printf '%s\n' "$hits" | wc -l | tr -d ' ') image/video file(s) removed from the index (kept on disk); commit the removal"
+  # -z: a name git would quote (non-ASCII, spaces) reaches git rm as it is
+  local hits="" f n=0 list
+  list=$(mktemp "${TMPDIR:-/tmp}/ai-dev-team-media.XXXXXX") || return 2
+  while IFS= read -r -d '' f; do
+    case $(printf '%s' "$f" | tr '[:upper:]' '[:lower:]') in *.png|*.jpg|*.jpeg|*.webp|*.gif|*.mp4|*.webm) ;; *) continue ;; esac
+    printf '%s\0' "$f" >> "$list"; hits="$hits$f"$'\n'; n=$((n + 1))
+  done < <(git ls-files -z -- .ai-dev-team)
+  if [ "$n" -gt 0 ] && [ "${1:-}" = "--fix" ]; then
+    if ! xargs -0 git rm --cached -q -- < "$list"; then
+      rm -f "$list"; echo "BASE-7 tracked-media --fix: git rm --cached failed (see above); the files are still tracked" >&2; return 1
+    fi
+    rm -f "$list"
+    echo "BASE-7 fixed: $n image/video file(s) removed from the index (kept on disk); commit the removal"
     return 0
   fi
+  rm -f "$list"
   report BASE-7 "$(printf '%s' "$hits" | sed '/^$/d; s|$|: tracked image or video (tracked-media --fix)|')"
 }
 
@@ -389,8 +399,12 @@ task_tree() {
   idx=$(git rev-parse --git-path index)
   tmp=$(mktemp "${TMPDIR:-/tmp}/ai-dev-team-index.XXXXXX") || return 2
   if [ -f "$idx" ]; then cp "$idx" "$tmp"; else rm -f "$tmp"; fi
-  GIT_INDEX_FILE="$tmp" git add -A -- . ':(exclude).ai-dev-team' >/dev/null 2>&1
-  tree=$(GIT_INDEX_FILE="$tmp" git write-tree)
+  # tracked team files leave the copy too: their staged or committed state would otherwise differ between the base
+  # and now when the user commits team files during the task
+  GIT_INDEX_FILE="$tmp" git rm -r -q --cached --ignore-unmatch -- .ai-dev-team >/dev/null &&
+    GIT_INDEX_FILE="$tmp" git add -A -- . ':(exclude).ai-dev-team' >/dev/null &&
+    tree=$(GIT_INDEX_FILE="$tmp" git write-tree) && [ -n "$tree" ] ||
+    { rm -f "$tmp"; echo "task-tree: git could not record the working tree (see the git error above)" >&2; return 2; }
   rm -f "$tmp"
   echo "$tree"
 }
@@ -408,14 +422,17 @@ task_base() {
 agent_context() {
   local dir="${1:-$PWD}" minutes="${2:-30}"
   python3 - "$dir" "$minutes" <<'PY'
-import json, os, sys, time, glob
+import json, os, re, sys, time, glob
 d, minutes = os.path.abspath(sys.argv[1]), float(sys.argv[2])
 base = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude"))
-proj = os.path.join(base, "projects", d.replace("/", "-").replace(".", "-"))
+# Claude Code names a project's folder after its path with every character but a letter or digit turned into "-".
+proj = os.path.join(base, "projects", re.sub(r"[^A-Za-z0-9]", "-", d))
 sessions = sorted(glob.glob(proj + "/*.jsonl"), key=os.path.getmtime)
 if not sessions:
     print(f"agent-context: no sessions under {proj}"); sys.exit(64)
-sub = os.path.join(sessions[-1][:-6], "subagents")
+# the newest leader session: the newest one that spawned agents (a later session without agents is not the run)
+leaders = [s for s in sessions if os.path.isdir(s[:-6] + "/subagents")] or sessions
+sub = os.path.join(leaders[-1][:-6], "subagents")
 now, rows = time.time(), 0
 for f in sorted(glob.glob(sub + "/agent-*.jsonl"), key=os.path.getmtime):
     if now - os.path.getmtime(f) > minutes * 60:
@@ -446,7 +463,7 @@ import json, os, sys, glob, re
 from datetime import datetime, timezone
 d, since = os.path.abspath(sys.argv[1]), sys.argv[2]
 base = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude"))
-proj = os.path.join(base, "projects", d.replace("/", "-").replace(".", "-"))
+proj = os.path.join(base, "projects", re.sub(r"[^A-Za-z0-9]", "-", d))
 sessions = sorted(glob.glob(proj + "/*.jsonl"), key=os.path.getmtime)
 if not sessions:
     print(f"run-cost: no sessions under {proj}"); sys.exit(64)
@@ -459,7 +476,7 @@ if since:
         print(f"run-cost: since must be an ISO date-time, got {since!r}"); sys.exit(64)
     sessions = [s for s in sessions if datetime.fromtimestamp(os.path.getmtime(s), timezone.utc) >= t0]
 else:
-    sessions = sessions[-1:]
+    sessions = ([s for s in sessions if os.path.isdir(s[:-6] + "/subagents")] or sessions)[-1:]
 FIELDS = ("in", "cw", "cr", "out", "turns")
 def empty(): return {"in": 0, "cw": 0, "cr": 0, "out": 0, "turns": 0, "models": set(), "first": None, "last": None}
 def stamp(o):
@@ -523,11 +540,12 @@ PY
 }
 
 task_diff() {
-  local id="${1:-}" dir=.ai-dev-team/workspace/.task-base base
+  local id="${1:-}" dir=.ai-dev-team/workspace/.task-base base now
   [ -n "$id" ] || { echo "usage: $0 task-diff <task id> [git diff options] [-- paths]" >&2; return 64; }
   shift
   base=$(cat "$dir/$id" 2>/dev/null) || { echo "task-diff: no base for $id; the leader records it with task-base when the task starts" >&2; return 64; }
-  git diff "$base" "$(task_tree)" ${@+"$@"}
+  now=$(task_tree) || return 64
+  git diff "$base" "$now" ${@+"$@"}
 }
 
 # The added lines of a task (<id>, from its task base) or of the given files (-- <files>), as a -U0 diff.
@@ -584,7 +602,9 @@ for raw in sys.stdin.read().splitlines():
 related_tests() {
   local files f stem tests
   if [ "${1:-}" = "--" ]; then shift; files=$(printf '%s\n' "$@")
-  elif [ -n "${1:-}" ] && [ -f ".ai-dev-team/workspace/.task-base/$1" ]; then files=$(task_diff "$1" --name-only) || return 64
+  elif [ -n "${1:-}" ] && [ -f ".ai-dev-team/workspace/.task-base/$1" ]; then
+    files=$(task_diff "$1" --name-only) || return 64
+    files=$(printf '%s\n' "$files" | grep -v '^\.ai-dev-team/')
   elif [ -n "${1:-}" ]; then
     git rev-parse --git-dir >/dev/null 2>&1 || { echo "related-tests: not a git repository and no task base for $1" >&2; return 64; }
     # On stderr: written before the sorted list, and the list on stdout stays file paths only.
@@ -884,9 +904,13 @@ review_coverage() {
   # A changed file is covered when the review's "## Files read" table has a row whose first cell is its path
   # (or a path suffix of it) and whose second cell starts with "read", or "skipped" for generated, lock or
   # binary files. "part" and "grep" rows do not count.
+  # With `-- <task files>` only those count: in a shared checkout the tree also holds parallel tasks' work.
   local id="${1:-}" review="${2:-}" files status=0 f
-  [ -n "$id" ] && [ -f "$review" ] || { echo "usage: $0 review-coverage <task id> <review file>" >&2; return 64; }
-  files=$(task_diff "$id" --name-only) || return 64
+  [ -n "$id" ] && [ -f "$review" ] && { [ "$#" -le 2 ] || [ "$3" = "--" ]; } ||
+    { echo "usage: $0 review-coverage <task id> <review file> [-- <task files>]" >&2; return 64; }
+  shift 2
+  files=$(task_diff "$id" --name-only ${@+"$@"}) || return 64
+  files=$(printf '%s\n' "$files" | grep -v '^\.ai-dev-team/')
   local rows
   rows=$(awk '/^## Files read/{f=1; next} /^## /{f=0} f && /^\|/' "$review" |
     awk -F'|' '{p=$2; s=$3; gsub(/^[ `]+|[ `]+$/, "", p); gsub(/^ +| +$/, "", s); s=tolower(s);
@@ -927,7 +951,7 @@ notes_table() {
   awk -v want="$want" -v file="$notes" '
     function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
     function bad(msg) { print "BASE notes-table " file ":" NR ": " msg; status = 1 }
-    function count(id) { if (id in seen) bad(id " appears more than once (first at line " seen[id] ")"); else seen[id] = NR }
+    function count(id) { entries++; if (id in seen) bad(id " appears more than once (first at line " seen[id] ")"); else seen[id] = NR }
     /^## Rule compliance/ { sec = 1; found = 1; next }
     sec && /^## / { sec = 0 }
     !sec { next }
@@ -952,6 +976,7 @@ notes_table() {
     }
     END {
       if (!found) { print "BASE notes-table " file ": no ## Rule compliance section"; exit 1 }
+      if (!entries) { print "BASE notes-table " file ": the ## Rule compliance section has no rule row and no n-a: line"; status = 1 }
       k = split(want, w, " ")
       for (j = 1; j <= k; j++) if (!(w[j] in seen)) { print "BASE notes-table " file ": " w[j] " missing (no row and not on an n-a: line)"; status = 1 }
       if (!status) print "BASE notes-table ok: " file
@@ -974,10 +999,14 @@ verdict_gate() {
     /^## Failure cases/ { failcases = 1 }
     /^## Files read/ { files = 1; infiles = 1; next }
     infiles && /^## / { infiles = 0 }
-    infiles && /^[[:space:]]*(\||- )/ && $0 !~ /^[[:space:]]*\|[[:space:]]*:?-+/ && low !~ /\|[[:space:]]*file[[:space:]]*\|/ { filerows++ }
+    # a table counts only the rows after its |---| separator (the row above it is the header); a list counts every item
+    infiles && /^[[:space:]]*\|[[:space:]]*:?-+/ { filesep = 1; next }
+    infiles && /^[[:space:]]*\|/ { if (filesep) filerows++; next }
+    infiles && /^[[:space:]]*- / { filerows++ }
     /(^|[^A-Z_])(APPROVED|CHANGES_REQUESTED)([^A-Z_]|$)/ { verdict = verdict " " ($0 ~ /CHANGES_REQUESTED/ ? "changes" : "approved") }
     /QC_(PASS|FAIL|BLOCKED)/ { qcv = 1; if ($0 ~ /QC_PASS/) qcpass = 1 }
-    /\|[[:space:]]*(blocker|major|critical|high)[[:space:]]*\|/ || /^[[:space:]]*[-*0-9.]+[[:space:]]*\**\[?(blocker|major|critical|high)\]?/ { serious++ }
+    /\|[[:space:]]*(blocker|major|critical|high)[[:space:]]*\|/ || /^[[:space:]]*[-*0-9.]+[[:space:]]*\**\[?(blocker|major|critical|high)\]?/ ||
+      /^[[:space:]]*\**\[(blocker|major|critical|high)\]/ { serious++ }
     low ~ /(^|[^a-z])(not run|not driven|unverified)([^a-z]|$)/ { notrun++ }
     role == "developer" && /^[[:space:]]*(\$ |`|- `|[[:space:]]*(run|ran|cmd|command):)/ {
       cmd = $0

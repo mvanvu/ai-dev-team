@@ -1,8 +1,8 @@
 # Unattended runs (hang-up mode)
 
-Loaded from the dev-team skill when the user types `/hangs-up`, and on every resume or context summary whose board notes say `presence: away`. Step 6, the watchdog, stays in the skill: it applies to every run.
+Loaded from the dev-team skill when the user types `/hangs-up`, and on every resume or context summary whose board notes say `presence: away`. The Watchdog step stays in the skill: it applies to every run.
 
-**Hang-up mode is command-only**: the hand-off and the rules while hung up are in `ai-dev-team:hangs-up`, the return in `ai-dev-team:iam-back`; the guard hook keeps the mode per session. Words such as "I'm going away" or "treo máy" get one line saying to type `/hangs-up`. The board notes keep one `presence:` line and one `hand-off:` line, edited in place. A resume keeps the mode of its session;
+**Hang-up mode is command-only**: the hand-off and the rules while hung up are in `ai-dev-team:hangs-up`, the return in `ai-dev-team:iam-back`; the guard hook keeps the mode per session. Words such as "I'm going away" or "treo máy" get one line saying to type `/hangs-up`. The board notes keep one `presence:` line and one `hand-off:` line, edited in place. A resume keeps the mode of its session.
 
 The run-specific parts of the hand-off and of the time away:
 1. **Tools the plan needs**: the hand-off runs `command -v` for every program the profile commands, the plan's verify columns and the briefed checks name (a linter such as `shellcheck` for shell tasks, a formatter, an SDK, a test runner); a missing one is installed while the user is there (`BASE-17`, pinned into `$TEAM_TOOLS`) or named as a user step (`sudo apt install …`) checked by the same command before `✅`. Local test-environment steps (seeding a test database, a local MCP server or stack) are done by the team while away, never waited on (`references/test-environment.md`).

@@ -55,7 +55,7 @@ const results = await pipeline(
           `Adversarially verify this finding. Try to refute it by reading the code, callers, guards and tests. confirmed = reachable failure; refuted = prevented; uncertain = cannot decide.\n${JSON.stringify(f)}\n${ctx}`,
           { agentType: REVIEWER, model: verifierModel(f), label: `verify:${f.file}`, phase: 'Verify', schema: VERDICT, effort: 'high' }))
           .then(v => ({ ...f, verdict: v ?? { status: 'uncertain', reason: 'verifier failed' } }))
-      : Promise.resolve({ ...f, verdict: { status: 'unverified', reason: 'minor severity' } })))
+      : Promise.resolve({ ...f, verdict: { status: 'unverified', reason: `${f.severity} severity: below the verification bar, not verified` } })))
 )
 
 const missing = results.filter(r => r === null).length
@@ -63,6 +63,8 @@ if (missing) log(`${missing} review dimension(s) failed and are missing from the
 const all = results.filter(Boolean).flat().filter(Boolean)
 const confirmed = all.filter(f => f.verdict.status === 'confirmed')
 const uncertain = all.filter(f => f.verdict.status === 'uncertain')
+// `minor` holds every finding below the verification bar (medium, minor, low); each keeps its own severity.
 const minor = all.filter(f => f.verdict.status === 'unverified')
-log(`${all.length} findings: ${confirmed.length} confirmed, ${uncertain.length} uncertain, ${minor.length} minor`)
+const bySeverity = minor.reduce((n, f) => ({ ...n, [f.severity]: (n[f.severity] ?? 0) + 1 }), {})
+log(`${all.length} findings: ${confirmed.length} confirmed, ${uncertain.length} uncertain, ${minor.length} unverified (${Object.entries(bySeverity).map(([s, n]) => `${n} ${s}`).join(', ') || 'none'})`)
 return { confirmed, uncertain, minor, missingDimensions: missing }

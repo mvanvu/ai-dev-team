@@ -44,7 +44,7 @@ Before adding a library, check it is maintained (recent releases, open issue act
 
 - Use the **View Transitions API** for route changes (supported in Chromium and Safari 18+), direction-aware per `FEEL-5`: set a `data-nav-direction` attribute on `<html>` before starting the transition and style `::view-transition-old/new(root)` from the template.
 - Shared-element transitions (list thumbnail → detail header) via `view-transition-name` on both elements.
-- Going back keeps page state alive (§12) and restores scroll (`FEEL-6`).
+- Going back keeps page state alive (§12) and restores scroll (`FEEL-6`) with `behavior: 'instant'`, since `scroll-behavior: smooth` in §8 would animate it.
 - iOS-style edge swipe-back inside the app (not in Safari, which has its own): `UiPage` listens for a pointer swipe starting within 20px of the left edge and calls `router.back()` past a threshold; drives the page translate with the finger via motion values.
 
 Vue Router example:
@@ -81,7 +81,7 @@ router.afterEach(async () => {
 | Edge swipe back | `UiPage` | See section 3 |
 | Long press | `UiPressable` | 450–500ms, haptic on trigger, cancels on move > 10px |
 
-Every gesture uses pointer events and meets `FEEL-7`, `FEEL-8` and `FEEL-9`.
+Every gesture uses pointer events (the one exception is `UiPullToRefresh`, `pull-to-refresh.md` §5) and meets `FEEL-7`, `FEEL-8` and `FEEL-9`.
 
 ## 5. Sheets, toasts, overlays
 
@@ -93,7 +93,7 @@ Every gesture uses pointer events and meets `FEEL-7`, `FEEL-8` and `FEEL-9`.
 ## 6. Lists & scrolling
 
 - Virtualize any list that can exceed ~100 rows (`UiVirtualList`).
-- Native momentum scrolling only; never `preventDefault` on touchmove for scroll containers.
+- Native momentum scrolling only; never `preventDefault` on touchmove for scroll containers (the one exception: `UiPullToRefresh` while its direction lock is vertical at `scrollTop` 0, `pull-to-refresh.md` §5).
 - `scroll-snap` for carousels/tabs; `content-visibility: auto` for long non-virtualized sections.
 - Sticky headers with `position: sticky`, not scroll listeners.
 - Infinite scroll via `IntersectionObserver` + TanStack Query `useInfiniteQuery`.
@@ -118,7 +118,7 @@ button, [role='button'], [role='tab'], nav a { user-select: none; -webkit-user-s
 :where(button, [role='button']):active { transform: scale(0.97); transition: transform var(--motion-press, 80ms) ease-out; }
 input, textarea, select { font-size: max(16px, 1rem); }  /* prevents iOS zoom on focus */
 html { scrollbar-gutter: stable; scroll-behavior: smooth; }
-* { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }  /* themed scrollbars, REAL-10 */
+@supports not selector(::-webkit-scrollbar) { * { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; } }  /* themed scrollbars, REAL-10; Chromium 121+ ignores the ::-webkit-scrollbar rules once these standard properties are set, so only Firefox gets them and Chromium and Safari keep the hover thumb */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 8px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover); }
@@ -180,7 +180,7 @@ These rules apply to every build and matter most inside a WebView (`capacitor-na
 **Both frameworks**
 - Gesture and animation values never go through framework state: drive `transform` from Motion values (`useMotionValue` / `useTransform` in `motion` and `motion-v`) so `pointermove` causes zero component re-renders. Commit to state only on release.
 - No task over 50ms on the main thread during interaction: move parsing, sorting, diffing, crypto and image processing to a Web Worker (`comlink`); split remaining long work with `scheduler.yield()` (feature-detected, fallback `setTimeout(0)`).
-- Listeners for `touchstart`/`touchmove`/`wheel`/`scroll` are `{ passive: true }`; no scroll listeners for layout effects (use `position: sticky`, `IntersectionObserver`, CSS scroll-driven animations).
+- Listeners for `touchstart`/`touchmove`/`wheel`/`scroll` are `{ passive: true }` (except the non-passive `touchmove` of `UiPullToRefresh`, `pull-to-refresh.md` §5); no scroll listeners for layout effects (use `position: sticky`, `IntersectionObserver`, CSS scroll-driven animations).
 - `will-change: transform` only while an element is animating or being dragged, removed afterwards — permanent layers exhaust WebView GPU memory on low-end Android.
 - Search/filter inputs: update the input immediately, defer the expensive result (debounce or a deferred value), never re-filter a large list on every keystroke synchronously.
 - Stack pages and tabs stay alive so back navigation and tab returns are instant, keep scroll and do not refetch: Vue `<KeepAlive :max="N">` around `<RouterView>` (a cap bounds memory); React `<Activity mode="hidden">` (React 19.2+) or list routes kept mounted.

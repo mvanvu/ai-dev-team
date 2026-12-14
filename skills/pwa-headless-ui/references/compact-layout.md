@@ -50,7 +50,7 @@ No text may be clipped by its container without an ellipsis, overlap a neighbor,
   - **Single line, identifying** (titles in rows, tabs, chips, buttons, app bar): `truncate`; the full value stays reachable (detail screen, expand on tap, or `title`/long-press).
   - **Multi-line, bounded** (descriptions, previews, notifications): `line-clamp-2` / `line-clamp-3`.
   - **Must be read in full** (errors, legal text, form labels, prices, totals): wrap, never truncate.
-- Unbreakable strings — emails, URLs, IDs, tokens, file names, long words in German/Finnish-style locales — get `break-words` (`overflow-wrap: anywhere`) or middle truncation when both ends matter.
+- Unbreakable strings — emails, URLs, IDs, tokens, file names, long words in German/Finnish-style locales — get `[overflow-wrap:anywhere]` (Tailwind 4.1+: `wrap-anywhere`; `break-words` is `overflow-wrap: break-word`, which does not shrink min-content in flex or grid items) or middle truncation when both ends matter.
 - Numbers and money are never truncated: use `tabular-nums`, `shrink-0`, `whitespace-nowrap`, and let the label next to them truncate instead. Compact notation (`1.2M`) when the full number cannot fit.
 - Buttons: a label that does not fit on one line means the layout is wrong — shorten the copy, stack the pair (§2) or switch to an icon button; do not let it wrap to three lines or clip.
 - Badges and chips have a `max-w-*` and truncate; table cells on mobile become cards (`list-page.md`) instead of a horizontally scrolling page.
@@ -85,7 +85,7 @@ An app screen explains itself through layout, labels and familiar controls. Ever
 ## 7. Checks
 Run at every width of the profile's `ui_widths` (Flutter and native: `ui_sizes`), then with font scale 130% and 200% and the longest locale (Flutter and native: also phone landscape and the keyboard open, `SWEEP-5`):
 1. No horizontal page scroll: `document.documentElement.scrollWidth <= document.documentElement.clientWidth` (not `window.innerWidth`, which grows when a phone zooms out to fit overflowing content).
-2. No element sticks out of the viewport and no text is clipped (horizontally or vertically) without an ellipsis or line clamp. Items 1 and 2 are decided by `node $TEAM_BIN/overflow-check.mjs <url>...` (Playwright; every width, then font scale 130%; `--allow <selector>` for a deliberate exception). On Playwright MCP or Claude in Chrome, evaluate the `findOverflow` function from that file in the page instead. Content inside an intended horizontal scroller is skipped automatically.
+2. No element sticks out of the viewport and no text is clipped (horizontally or vertically) without an ellipsis or line clamp. Items 1 and 2 are decided by `node $TEAM_BIN/overflow-check.mjs <url>...` (Playwright; every width, then font scale 130%; `--allow <selector>` for a deliberate exception). On an agent-driven browser (the team Chrome over CDP, Playwright MCP), evaluate the `findOverflow` function from that file in the page instead. Content inside an intended horizontal scroller is skipped automatically.
 3. Adjacent button pairs whose labels fit share one row; no column of stacked full-width buttons where a row fits.
 4. Icon/text rows: icon column no wider than icon + gap, no empty strip under the icon next to a tall text block, no blank icon slot on icon-less rows.
 5. Short fields and label/value pairs that fit are paired on one row; section actions sit on the header line.

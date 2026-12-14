@@ -26,14 +26,15 @@ Every screen looks designed for this product, not generated: rules, process and 
 
 ```markdown
 # UI Spec: <feature>
+platforms: web | ios | android (as the spec's flag); mobile stack: flutter | capacitor | native | none
 ## Main tasks
 | Task | Start point | Steps |
 |---|---|---|
-platforms: web | ios | android
 ## Flows
 ## Screens
 ### S1 <name>
 - Purpose / entry points
+- Design source: <wireframe | prototype | screenshots>
 - Wireframe (default state)
 - States: loading / empty / error / success / disabled
 - Responsive / platform notes

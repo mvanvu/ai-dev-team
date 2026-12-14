@@ -26,7 +26,7 @@ For a new product, template or app (not a change to one screen), the leader show
 - Load `ai-dev-team:ui-ux-design` first, follow its Procedure and `authentic-design.md` §4, and read this file and `authentic-design.md` before drawing (`DESIGN-2`).
 - Palette and type per `authentic-design.md` §1; native apps follow their platform design system (`DESIGN-8`).
 - Apply the packs the screens need: `REAL` and `EASE` always; `COMPACT` for every phone-sized screen; `LIST`, `PTR`, `FEEL`, `CONN` when the inventory has those screens.
-- **Images and fonts** (`DESIGN-9`): photos come from the project's sample data or the user, else from licensed sources with an official API (Unsplash, Pexels, Pixabay with a key in `$TEAM_STATE/local.md`, Openverse, Wikimedia Commons), with author and licence in `CREDITS.md`. Fonts in the design load through Google Fonts. Images that ship in the product need the user's yes.
+- **Images and fonts** (`DESIGN-9`): photos come from the project's sample data or the user, else from licensed sources with an official API (Unsplash, Pexels, Pixabay with a key in `$TEAM_STATE/local.md`, Openverse, Wikimedia Commons), with author and licence in `CREDITS.md`. Fonts in the design load through Google Fonts; a design that ships self-hosts them (privacy, offline). Images that ship in the product need the user's yes.
 
 ## 3. The UI spec as the design
 - **Spec only** (`DESIGN-3`): the developer in UI design mode (`DESIGN-7`) writes `$TEAM_WS/02_ui-spec.md` per `ai-dev-team:ui-ux-design`: the inventory, flows, and for each screen the brief names a wireframe at phone and desktop width (ASCII), its states, the tokens and real copy in the product's language (primary action per `EASE-3`).
@@ -35,7 +35,7 @@ For a new product, template or app (not a change to one screen), the leader show
 ## 4. Showing, revising and approving
 - The leader shows the user the screen list, the wireframes and the visible assumptions in the chat, then asks: approve, or say what to change.
 - **Revisions**: the leader briefs the developer with the user's changes, and the same spec file is edited. Tone and colour changes are token edits, not a new design.
-- **Second rejection**: the next revision runs on `fable` under the run's Fable policy (`ai-dev-team:dev-team` → Model per role, case 5), briefed with both rejections in the user's words.
+- **Second rejection**: the next revision runs on `fable` under the run's Fable policy (`ai-dev-team:dev-team` → `references/fable.md` case 5), briefed with both rejections in the user's words.
 - **Approval** (`DESIGN-5`): the board records `design <name> approved by user <time>`; every build task's notes carry the UI spec path, so later changes and `REAL-12` compare against it.
 - **Unattended**: a design is settled while the user is present; the build of its screens waits for the approval.
 

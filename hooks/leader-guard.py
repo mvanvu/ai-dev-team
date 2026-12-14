@@ -52,9 +52,9 @@ import tempfile
 import time
 
 ALLOWED_DIRS = ('.ai-dev-team', '.claude')
-BASH_WRITES = re.compile(
-    r"\bsed\s+(-[a-zA-Z]*\s+)*-i|\bperl\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*i|\bgit\s+(checkout\s+--|restore\s+(?!--staged)|stash\b|apply\b)"
-)
+IN_PLACE = re.compile(r"\bsed\s+(-[a-zA-Z]*\s+)*-i|\bperl\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*i")
+GIT_WRITES = re.compile(
+    r"\bgit\s+(checkout\s+--|restore\s+(?!--staged)|stash\b(?!\s+(list|show)\b)|apply\b(?!\s+--(check|stat|numstat|summary)\b))")
 PY_HEREDOC = re.compile(r"\bpython3?\s+(-[A-Za-z]+\s+)*-\s*<<")
 PY_WRITES = re.compile(r"\.write\(|open\([^)]*['\"][wa]\+?['\"]")
 PY_RETYPE = re.compile(r"\.replace\(|\bre\.sub\(")
@@ -107,7 +107,10 @@ SCRIPT_REASON = (
     "ai-dev-team guard (COST-13, qa-verification browser-testing P.1): this task folder already has browser scripts "
     "written in the last 90 minutes. Extend one of them to take a list of flows or states (one browser launch, one "
     "result line per flow) and run it with arguments, instead of writing a new script and launching a browser per check.")
-STAGE_ALL = re.compile(r"\bgit\s+add\s+(-A\b|--all\b|\.(\s|$)|-u\b)")
+STAGE_ALL = re.compile(r"\bgit\s+add\b[^;&|\n]*?\s(-[a-zA-Z]*[Au][a-zA-Z]*\b|--all\b|--update\b|\.(?=\s|$)"
+                       r"|['\"]?:(?:/|\(top\))['\"]?(?=\s|$))")
+COMMIT_ALL = re.compile(r"\bgit\s+commit\b[^;&|\n]*?\s(-[a-zA-Z]*a[a-zA-Z]*\b|--all\b)")
+QUOTED_TEXT = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 STAGE_LIST = re.compile(r"\bgit\s+add\b[^;&|\n]*--pathspec-from-file|\bxargs\b[^|;&\n]*\bgit\s+add\b")
 GIT_GLOBAL = re.compile(r"\bgit((?:\s+(?:-C\s+\S+|-c\s+\S+|--git-dir(?:=|\s+)\S+|--work-tree(?:=|\s+)\S+|--no-pager|-P|--literal-pathspecs))+)(?=\s)")
 
@@ -234,6 +237,8 @@ def leading_run(data, honour_switch=True):
     switch = team_switch(data) if honour_switch else None
     if switch:
         return switch == 'on'
+    if honour_switch and default_switch() == 'off':
+        return False  # a plain session with no switch record counts as off, even after a typed /dev-team
     session = _session(data)
     cache = os.path.join(tempfile.gettempdir(), f'ai-dev-team-leader-v2-{session}')
     if session and os.path.exists(cache):
@@ -355,7 +360,8 @@ def team_off_denied(data):
 
 
 ACCOUNTS_PATH = re.compile(r'ai-dev-team[\\/]+accounts(?![\w-])')
-ACCOUNTS_ENV = re.compile(r'AI_DEV_TEAM_(?:SWITCH|ROOT|STATE)\b')
+# the launcher's variables read as values (a bare name, such as a grep pattern over its scripts, is no read)
+ACCOUNTS_ENV = re.compile(r'(?:\$\{?|\bprintenv\s+|\benviron\b[^\n]{0,8}?[\'"]|\bgetenv\s*\(\s*[\'"]|\benv\.)AI_DEV_TEAM_(?:SWITCH|ROOT|STATE)\b')
 # an account's links to the shared Claude folder: plugin scripts (a skill's base directory) and the session's memory
 ACCOUNTS_SHARED = re.compile(r'[\\/]+[A-Za-z0-9][A-Za-z0-9_.-]{0,31}[\\/]+(?:plugins|projects)(?:[\\/]|$)')
 # what climbs from a shared link back into the account folder: a `..` path step (a `./...` package pattern is none)
@@ -457,19 +463,51 @@ def git_toplevel(path):
         start = parent
 
 
+def _git_common(tree):
+    """The git common directory of a working tree (its `.git` folder, or the main repository's for a linked
+    worktree), else None."""
+    dot = os.path.join(tree, '.git')
+    if os.path.isdir(dot):
+        return os.path.abspath(dot)
+    try:
+        with open(dot, encoding='utf-8') as fh:
+            gitdir = re.match(r'gitdir:\s*(.+)', fh.read().strip()).group(1)
+        gitdir = os.path.abspath(os.path.join(tree, gitdir))
+        with open(os.path.join(gitdir, 'commondir'), encoding='utf-8') as fh:
+            return os.path.abspath(os.path.join(gitdir, fh.read().strip()))
+    except (OSError, AttributeError):
+        return None
+
+
+def run_worktree(tree, root):
+    """True for a linked worktree of the run's own repository (its `.git` file points into the root's git dir)."""
+    if not tree or tree == root or not os.path.isfile(os.path.join(tree, '.git')):
+        return False
+    common = _git_common(root)
+    return bool(common) and _git_common(tree) == common
+
+
+def project_file(target, root, worktrees_ok=False):
+    """True for an absolute path the leader may not change: under the run's root, or in a sibling git repository (a
+    run's tasks may change one; its files are agent work too), outside `.ai-dev-team/` and `.claude/`. With
+    `worktrees_ok`, a linked worktree of the run's repository is open (worktrees.md: the leader prepares it, links a
+    checkout into it and resets its team files)."""
+    if worktrees_ok and run_worktree(git_toplevel(target), root):
+        return False
+    if not inside(target, root):
+        root = git_toplevel(target)
+        if not root or inside(target, os.path.expanduser('~/.claude')):
+            return False
+    return os.path.relpath(target, root).split(os.sep, 1)[0] not in ALLOWED_DIRS
+
+
 def edit_denied(data, root):
     tool_input = data.get('tool_input') or {}
     target = tool_input.get('file_path') or tool_input.get('notebook_path')
     if not target:
         return False
     target = os.path.abspath(os.path.join(data.get('cwd') or root, target))
-    if not inside(target, root):
-        # A run's tasks may change a sibling repository; its files are agent work too.
-        root = git_toplevel(target)
-        if not root or inside(target, os.path.expanduser('~/.claude')):
-            return False
-    rel = os.path.relpath(target, root)
-    if rel.split(os.sep, 1)[0] in ALLOWED_DIRS:
+    if not project_file(target, root):
         return False
     if data.get('tool_name') == 'Edit' and target.endswith('.md'):
         size = len(tool_input.get('old_string', '')) + len(tool_input.get('new_string', ''))
@@ -631,7 +669,10 @@ def _in_place_files(words):
     return files if script else files[1:]
 
 
-def _line_write_targets(tokens):
+REMOVE_PROGRAMS = ('rm', 'rmdir', 'unlink', 'shred')
+
+
+def _line_write_targets(tokens, removes=False):
     targets = []
     for i, tok in enumerate(tokens):
         if tok and set(tok) <= PUNCT and '>' in tok and i + 1 < len(tokens):
@@ -648,45 +689,115 @@ def _line_write_targets(tokens):
         plain = [a for a in args if not a.startswith('-')]
         if base == 'tee':
             targets += plain
+        elif removes and base in REMOVE_PROGRAMS:
+            targets += plain
+        elif removes and base == 'find' and any(
+                a == '-delete' or (a in ('-exec', '-execdir', '-ok', '-okdir') and j + 1 < len(args)
+                                   and os.path.basename(args[j + 1]) in REMOVE_PROGRAMS + ('mv', 'sh', 'bash'))
+                for j, a in enumerate(args)):
+            roots = []
+            for a in args:
+                if a.startswith('-') or a in ('(', '!'):
+                    break
+                roots.append(a)
+            targets += roots or ['.']  # find removes or moves what it walks
+        elif removes and base == 'xargs' and any(
+                os.path.basename(a) in REMOVE_PROGRAMS + ('mv', 'sh', 'bash') for a in args):
+            targets.append('__SUBST__')  # the files come from stdin: unknown
         elif base in COPY_PROGRAMS:
+            if removes and base == 'mv':
+                targets += plain[:-1]  # the sources leave their folder
             named = [args[j + 1] for j, a in enumerate(args[:-1]) if a in ('-t', '--target-directory')]
             named += [a.split('=', 1)[1] for a in args if a.startswith('--target-directory=')]
             targets += named or plain[-1:]
         elif base == 'dd':
             targets += [a[3:] for a in args if a.startswith('of=')]
-        elif base == 'truncate':
+        elif base == 'truncate' or (removes and base in ('mkdir', 'touch', 'chmod', 'chown', 'chgrp')):
             targets += plain
+        elif base == 'git' and 'clone' in args:
+            rest = [a for a in args[args.index('clone') + 1:] if not a.startswith('-')]
+            if len(rest) >= 2 and not re.search(r"://|^[\w.-]+@|^[\w.-]+:", rest[-1]):
+                targets.append(rest[-1])  # the folder git clone writes
+        elif base in OUTPUT_OPTIONS:
+            targets += _option_values(args, *OUTPUT_OPTIONS[base])
+            mode = args[0].lstrip('-') if args and not args[0].startswith('--') else ''
+            if base in ('tar', 'bsdtar') and set(mode) & set('cru') and mode.endswith('f') and len(args) > 1 \
+                    and args[1] != '-':
+                targets.append(args[1])  # the archive tar creates or appends to
         else:
             targets += _in_place_files(words)
     return targets
 
 
-def bash_write_targets(command, depth=0):
+# Programs whose options name the file or folder they write: (short letters, long options) taking a value.
+OUTPUT_OPTIONS = {
+    'curl': ('o', ('--output', '--output-dir')),
+    'wget': ('OPoa', ('--output-document', '--directory-prefix', '--output-file', '--append-output')),
+    'tar': ('C', ('--directory',)), 'bsdtar': ('C', ('--directory',)), 'unzip': ('d', ()),
+}
+
+
+def _option_values(args, shorts, longs):
+    """The values of the options of `args` named by short letters (a cluster ending in one) or long names."""
+    out = []
+    for j, a in enumerate(args):
+        nxt = args[j + 1] if j + 1 < len(args) else None
+        if a in longs and nxt is not None:
+            out.append(nxt)
+        elif any(a.startswith(name + '=') for name in longs):
+            out.append(a.split('=', 1)[1])
+        elif a.startswith('-') and not a.startswith('--') and len(a) > 1 and a[-1] in shorts and nxt is not None:
+            out.append(nxt)
+    return [v for v in out if v != '-']  # `-` is stdout / stdin, no file
+
+
+def bash_write_targets(command, depth=0, removes=False):
     """(targets, unread): the files a Bash command writes by the forms above, also inside `$(...)`, backticks and
-    code strings (`bash -c '…'`); `unread` is True when a line cannot be read."""
+    code strings (`bash -c '…'`); `unread` is True when a line cannot be read. With `removes`, the files rm / rmdir /
+    unlink / shred delete and the sources of mv count too."""
     if depth > 6:
         return [], True
-    command = re.sub(r"\\\r?\n", '', command)
+    command = _code_heredocs(re.sub(r"\\\r?\n", '', command))
     flat, bodies = _split_substitutions(_drop_note_heredocs(command))
     targets, unread = [], False
     for body in bodies:
-        more, bad = bash_write_targets(body, depth + 1)
+        more, bad = bash_write_targets(body, depth + 1, removes)
         targets += more
         unread = unread or bad
-    for line in flat.split('\n'):
-        if not line.strip():
-            continue
-        tokens = _line_tokens(line)
+    # the whole command at once, a newline outside quotes being a separator (a quoted message may span lines);
+    # line by line only when the whole cannot be read
+    whole = _line_tokens(_newlines_as_separators(flat))
+    for tokens in [whole] if whole is not None else [_line_tokens(line) for line in flat.split('\n') if line.strip()]:
         if tokens is None:
             unread = True
             continue
-        targets += _line_write_targets(tokens)
-        for tok in tokens:
-            if re.search(r"\s", tok):  # code handed to a shell or interpreter as one argument
-                more, bad = bash_write_targets(tok, depth + 1)
-                targets += more
-                unread = unread or bad
+        targets += _line_write_targets(tokens, removes)
+        for seg in _segments(tokens):
+            shell = next((i for i, tok in enumerate(seg) if os.path.basename(tok) in CODE_SHELLS), None)
+            for tok in seg[shell + 1:] if shell is not None else []:
+                if re.search(r"\s", tok):  # code handed to a shell as one argument (`bash -c '…'`, `eval "…"`)
+                    more, bad = bash_write_targets(tok, depth + 1, removes)
+                    targets += more
+                    unread = unread or bad
     return targets, unread
+
+
+CODE_SHELLS = ('sh', 'bash', 'zsh', 'dash', 'ksh', 'eval', 'su', 'watch')
+
+
+def _newlines_as_separators(text):
+    """`text` with each newline outside quotes turned into `;`, or unchanged when its quotes do not close."""
+    out, quote = [], None
+    for i, ch in enumerate(text):
+        if quote:
+            if ch == quote and not (quote == '"' and text[i - 1:i] == '\\'):
+                quote = None
+        elif ch in '\'"' and text[i - 1:i] != '\\':
+            quote = ch
+        elif ch == '\n':
+            ch = ' ; '
+        out.append(ch)
+    return text if quote else ''.join(out)
 
 
 def _line_tokens(line):
@@ -789,9 +900,11 @@ def _drop_note_heredocs(command):
         head = command[command.rfind('\n', 0, match.start()) + 1:match.start()]
         runs = RUNS_TEXT.search(head + match.group(4))
         live = not match.group(2) and ('$(' in match.group(5) or '`' in match.group(5))
-        if _command_word(head) not in DATA_SINKS or runs or live:
+        if _command_word(head) not in DATA_SINKS or runs:
             return match.group(0)
-        return match.group(1) + match.group(4) + '\n' + match.group(6)
+        # an unquoted note keeps only its `$(…)` / backtick parts (the shell runs them); its text is data
+        kept = _substitutions(match.group(5), True) if live else ''
+        return match.group(1) + match.group(4) + '\n' + (kept + '\n' if kept else '') + match.group(6)
     return SUBST_HEREDOC.sub(body, command)
 
 
@@ -1005,11 +1118,16 @@ def stage_denied(data, root):
     command, cdir = strip_git_globals((data.get('tool_input') or {}).get('command') or '')
     if STAGE_ALL.search(command) or STAGE_STATUS.search(command) or STAGE_LIST.search(command):
         return True
+    if COMMIT_ALL.search(QUOTED_TEXT.sub("''", command)):
+        return True  # `git commit -a` / `-am` stages every tracked change
     base = os.path.join(data.get('cwd') or root, cdir) if cdir else (data.get('cwd') or root)
     for match in re.finditer(r"\bgit\s+add\s+([^;&|\n]+)", command):
         for arg in match.group(1).split():
             if arg.startswith('-') or arg.startswith('$('):
                 continue
+            literal = os.path.join(base, arg.strip('\'"'))
+            if re.search(r"[*?]", arg) or ('[' in arg and not os.path.exists(literal)):
+                return True  # a glob (shell or git pathspec) picks up other tasks' files; `app/[id]/x` is a path
             path = os.path.join(base, arg)
             rel = os.path.relpath(os.path.abspath(path), root)
             if os.path.isdir(path) and (rel.startswith('..') or rel.split(os.sep, 1)[0] not in ALLOWED_DIRS):
@@ -1031,7 +1149,8 @@ def chained_merge_denied(data):
     return len(MERGE_STEP.findall(strip_data(command))) > 1
 
 
-LEADER_CD = re.compile(r'(?:^|&&|\|\||;|\n)\s*cd(?:\s|$)')
+LEADER_CD = re.compile(r'(?:^|&&|\|\||;|\n|\{|\b(?:then|else|do)\b)\s*cd(?:\s|$)')
+SUBSHELL = re.compile(r'\([^()]*\)')
 CD_REASON = (
     "ai-dev-team leader guard: the leader never `cd`s — its shell keeps the directory between calls and the "
     "user's `!` commands run in it. Use absolute paths, `git -C <dir>`, a tool's own directory flag, or a "
@@ -1041,18 +1160,44 @@ CD_REASON = (
 def cd_denied(data):
     """A leader `cd` outside a subshell changes the directory the user's commands run in."""
     command = (data.get('tool_input') or {}).get('command') or ''
-    if command.lstrip().startswith('('):
-        return False
+    # a heredoc body, quoted text and a `( … )` / `$( … )` body run in another shell or never run: dropped first
+    command = QUOTED_TEXT.sub("''", ANY_HEREDOC.sub('', command))
+    while True:
+        dropped = SUBSHELL.sub(' ', command)
+        if dropped == command:
+            break
+        command = dropped
     return bool(LEADER_CD.search(command))
 
 
-def bash_denied(data):
+def _expand(target):
+    return os.path.expandvars(os.path.expanduser(target))
+
+
+def bash_denied(data, root):
+    """A leader shell command that changes a project file: each write target is judged on its own (a redirect, tee,
+    cp / mv / install, dd, truncate, an in-place sed / perl), plus `git apply` / restore and an inline python write.
+    A target the shell computes (`$(…)`) counts as a project file; one behind an unknown variable is left alone."""
     command = (data.get('tool_input') or {}).get('command') or ''
-    if '.ai-dev-team' in command:
-        return False
-    if BASH_WRITES.search(command):
-        return True
-    return bool(PY_HEREDOC.search(command) and PY_WRITES.search(command))
+    plain, _ = strip_git_globals(command)
+    found = GIT_WRITES.search(strip_data(plain))
+    if found:
+        return found.group(0)
+    if py_write_denied(command):
+        return 'an inline python write'
+    targets, unread = bash_write_targets(command)
+    if unread and IN_PLACE.search(command):
+        return IN_PLACE.search(command).group(0)
+    cwd = data.get('cwd') or root
+    for raw in targets:
+        target = _expand(raw)
+        if '__SUBST__' in target:
+            return 'a write to a path built by $(…)'
+        if '$' in target or not target:
+            continue
+        if project_file(os.path.abspath(os.path.join(cwd, target)), root, worktrees_ok=True):
+            return 'a write to ' + raw
+    return ''
 
 
 def retype_denied(data):
@@ -1402,7 +1547,7 @@ def spawn_denied(data):
 
 
 CHECKPOINT_REASON = (
-    "ai-dev-team leader guard (dev-team SKILL, Unattended runs 6 Watchdog): agents of this session are still "
+    "ai-dev-team leader guard (dev-team SKILL, Unattended runs, Watchdog): agents of this session are still "
     "running and no checkpoint is armed, so nothing wakes you if one hangs. Before ending the turn arm one "
     "checkpoint: ScheduleWakeup (delaySeconds ~300, prompt `watchdog checkpoint: check running agents, post the "
     "board line`). At each checkpoint an agent with no new output for ~20 minutes, or a test or "
@@ -1522,11 +1667,32 @@ HANGUP_HOLD = (
     "ai-dev-team hang-up: an outward or out-of-project step is never approved for the user while they are away. "
     "Add it once to `held for user:` on the board and continue with other work.")
 OUTWARD_BASH = re.compile(
-    r'\bgit\s+(?:-C\s+\S+\s+)?push\b|\bgh\s+(?:pr\s+(?:create|merge|close|comment|edit|review)|release|repo\s+(?:create|delete)'
-    r'|issue\s+(?:create|close|comment|edit)|api\b[^|;&]*-X\s*(?:POST|PUT|PATCH|DELETE))|\bsudo\b|\b(?:npm|pnpm|yarn)\s+publish\b'
+    r'\bgit\s+push\b|\bgh\s+(?:pr\s+(?:create|merge|close|comment|edit|review)|release|repo\s+(?:create|delete)'
+    r'|issue\s+(?:create|close|comment|edit)|api\s+graphql\b[^|;&\n]*(?:\bmutation\b|--input\b)'
+    r'|api\s+(?!graphql\b)[^|;&\n]*\s(?:-X\s*(?:POST|PUT|PATCH|DELETE)|-[fF]\b|--field\b|--raw-field\b|--input\b))'
+    r'|\bsudo\b|\b(?:npm|pnpm|yarn)\s+publish\b'
     r'|\bcargo\s+publish\b|\bkubectl\s+(?:apply|delete|edit|patch|scale|rollout)\b|\bhelm\s+(?:install|upgrade|uninstall)\b'
-    r'|\bterraform\s+(?:apply|destroy)\b|\bdocker\s+push\b|\brm\s+-[a-zA-Z]*[rR][a-zA-Z]*\s+(?:-\S+\s+)*(?:/|~|\$HOME)\s*(?:$|[;&|])')
-MCP_READ = re.compile(r'__(?:get|list|search|read|query|find|fetch|whoami|view|describe|extract|browser_snapshot|browser_take_screenshot)', re.I)
+    r'|\bterraform\s+(?:apply|destroy)\b|\bdocker\s+push\b|\brm\s+-[a-zA-Z]*[rR][a-zA-Z]*\s+(?:-\S+\s+)*(?:/|~|\$HOME)\s*(?:$|[;&|])'
+    # network writes and remote copies: an upload or a write method, a copy to `host:`, a remote shell command
+    r'|\bcurl\b[^|;&\n]*\s(?:-[a-zA-Z]*X\s*[\'"]?(?:POST|PUT|PATCH|DELETE)|--request[=\s]+[\'"]?(?:POST|PUT|PATCH|DELETE)'
+    r'|-[a-zA-Z]*[dFT](?=[\s@\'"=]|$)|--data|--form|--upload-file|--json\b)'
+    r'|\bwget\b[^|;&\n]*\s--(?:post-data|post-file|body-data|body-file|method[=\s]+[\'"]?(?:POST|PUT|PATCH|DELETE))'
+    r'|\bhttp\s+(?:-\S+\s+)*(?:POST|PUT|PATCH|DELETE)\b|\b(?:scp|sftp|ftp|lftp|rclone|nc|ncat|socat|telnet)\s'
+    r'|\bgit\s+config\s+(?:--global|--system)\b|\bcrontab\b(?!\s+-l\b)'
+    r'|\bsystemctl\b(?!\s+(?:--user\s+)?(?:status|is-active|is-enabled|list-\S+|show|cat)\b)'
+    r'|\bssh\s+\S|\brsync\b[^|;&\n]*\s[\'"]?(?:[\w.-]+@)?[\w.-]+:')
+# a read-only MCP tool: its own name (after the server part) starts with a read verb
+MCP_READ = re.compile(r'^(?:get|list|search|read|query|find|fetch|whoami|view|describe|extract|browser_snapshot|browser_take_screenshot)', re.I)
+GIT_READS = ('status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'blame', 'describe', 'shortlog', 'grep')
+PERL_EVAL = re.compile(r"\bperl\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*[eE]\b")
+# inline code that removes or writes files, and code that reaches the home folder or climbs out of the project
+CODE_CHANGES = re.compile(
+    r"rmtree|\bos\.(?:remove|unlink|rmdir|removedirs|rename|replace)\b|\.unlink\(|\.rmdir\(|\.rename\(|write_text|write_bytes"
+    r"|open\([^)]*['\"][wax]\+?b?['\"]|\b(?:rm|rmdir|unlink|writeFile|appendFile|rename|copyFile)(?:Sync)?\(|\bfs\.(?:rm|unlink)"
+    r"|\bunlink\b|\bopen\s*\(?\s*[\w$]*\s*,?\s*['\"]\+?>")
+CODE_HOME = re.compile(r"expanduser|\bhome\(\)|homedir\(\)|\benviron\b|\bgetenv\b|process\.env|\$ENV\{|\.\./|['\"]\.\.['\"]")
+# a heredoc body handed to a program that is not a shell is no shell code (an interpreter's own writes are not read)
+SHELL_WORD = re.compile(r'(?:^|[\s/|;&(])(?:ba|z|da|k)?sh\b|\beval\b|\bsource\b')
 
 
 def hangup_marker(data):
@@ -1654,20 +1820,101 @@ def hangup_permission(data):
     if tool in ('AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'):
         return ('deny', HANGUP_ASK_REASON)
     if tool == 'Bash':
-        command = str(tool_input.get('command') or '')
-        if OUTWARD_BASH.search(command):
-            return ('deny', HANGUP_HOLD)
-        targets, _ = bash_write_targets(command)
-        cwd = os.path.abspath(data.get('cwd') or root)
-        outside = [t for t in targets if not (inside(os.path.join(cwd, t), root) or inside(os.path.join(cwd, t), tempfile.gettempdir()))]
-        return ('deny', HANGUP_HOLD) if outside else ('allow', None)
+        held = hangup_bash_held(str(tool_input.get('command') or ''), os.path.abspath(data.get('cwd') or root), root)
+        return ('deny', HANGUP_HOLD + ' Held: `%s`.' % held.replace('`', "'")[:120]) if held else ('allow', None)
     if tool in ('Edit', 'Write', 'MultiEdit', 'NotebookEdit'):
-        target = str(tool_input.get('file_path') or tool_input.get('notebook_path') or '')
+        target = _expand(str(tool_input.get('file_path') or tool_input.get('notebook_path') or ''))
         ok = target and (inside(target, root) or inside(target, tempfile.gettempdir()))
-        return ('allow', None) if ok else ('deny', HANGUP_HOLD)
+        return ('allow', None) if ok else ('deny', HANGUP_HOLD + ' Held: a write to `%s`.' % target)
     if tool.startswith('mcp__'):
-        return ('allow', None) if MCP_READ.search(tool) else ('deny', HANGUP_HOLD)
+        if MCP_READ.search(tool.rsplit('__', 1)[-1]):
+            return ('allow', None)
+        return ('deny', HANGUP_HOLD + ' Held: `%s`.' % tool)
     return ('allow', None)
+
+
+def _code_heredocs(command):
+    """`command` with the body of a heredoc fed to a program that is not a shell dropped: a quoted body whole, an
+    unquoted one down to its `$(…)` / backtick parts, which the shell still runs (python writes stay judged by
+    py_write_denied)."""
+    def head(match):
+        return command[command.rfind('\n', 0, match.start()) + 1:match.start()]
+
+    def quoted(match):
+        return match.group(0) if SHELL_WORD.search(head(match) + match.group(3)) else "<<'%s'%s\n%s" % (
+            match.group(2), match.group(3), match.group(2))
+
+    def plain(match):
+        if SHELL_WORD.search(head(match) + match.group(2)):
+            return match.group(0)
+        return "<<%s%s\n%s\n%s" % (match.group(1), match.group(2), _substitutions(match.group(3), True), match.group(1))
+    command = DATA_HEREDOC.sub(quoted, command)
+    return PLAIN_HEREDOC.sub(plain, command)
+
+
+def hangup_bash_held(command, cwd, root):
+    """What makes a Bash command an outward or out-of-project step in hang-up mode, or '' when it stays inside: an
+    outward command, a line the parser cannot read, a `cd` out of the project, or a write / removal whose target
+    (after `~` and `$VAR`) lies outside the project and the temp folder, or is built by `$(…)`."""
+    plain, _ = strip_git_globals(command)
+    found = OUTWARD_BASH.search(strip_data(plain))
+    if found:
+        return found.group(0).strip()
+    tmp = tempfile.gettempdir()
+    clear = lambda p: (inside(p, root) or inside(p, tmp) or p.startswith('/dev/'))
+    # git run on another tree: only a read-only subcommand stays in scope
+    for match in GIT_GLOBAL.finditer(command):
+        dirs = re.findall(r"(?:-C\s+|--git-dir[=\s]+|--work-tree[=\s]+)(\S+)", match.group(1))
+        sub = re.match(r"\s*(\S+)", command[match.end():])
+        if sub and sub.group(1) in GIT_READS:
+            continue
+        for d in dirs:
+            path = _expand(d.strip('\'"'))
+            if '$' in path or not clear(os.path.abspath(os.path.join(cwd, path))):
+                return 'git on ' + d
+    # inline python / perl / node code that removes or writes files, unless every path it names is in scope
+    if (PY_INLINE.search(command) or NODE_EVAL.search(command) or PERL_EVAL.search(command)) \
+            and CODE_CHANGES.search(command):
+        if CODE_HOME.search(command):
+            return 'an inline script that writes or removes files outside the project'
+        for lit in re.findall(r"['\"]([~/][^'\"\s]*)['\"]", command):
+            if not clear(os.path.abspath(_expand(lit))):
+                return 'an inline script that writes or removes ' + lit
+    command = _code_heredocs(command)
+    targets, unread = bash_write_targets(command, removes=True)
+    if unread:
+        return 'a command the guard cannot read'
+    # `NAME=value` set in the command itself stands in for `$NAME` (a leading `export` included)
+    assigned = dict(re.findall(r"(?:^|[\s;&|(])(?:export\s+)?([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|)]*)", command))
+    assigned = {k: v.strip('\'"') for k, v in assigned.items()}
+    places, mounts = [], []
+    for line in re.sub(r"\\\r?\n", '', _split_substitutions(command)[0]).split('\n'):
+        for seg in _segments(_line_tokens(line) or []):
+            at = _command_at(seg)
+            if seg and os.path.basename(seg[0]) == 'env':  # `env -C <dir>` runs the command there, like cd
+                places += _option_values(seg[1:at] if at > 0 else seg[1:], 'C', ('--chdir',))
+            if 0 <= at < len(seg) and os.path.basename(seg[at]) in ('docker', 'podman') \
+                    and any(a in ('run', 'create') for a in seg[at + 1:]):
+                for value in _option_values(seg[at + 1:], 'v', ('--volume', '--mount')):
+                    found = re.search(r'(?:^|,)(?:source|src)=([^,]+)', value)
+                    source = found.group(1) if found else value.split(':', 1)[0]
+                    if source.startswith(('/', '~', '$', '.')) or (found and '/' in source):
+                        mounts.append(source)  # a host folder the container may change
+            if 0 <= at < len(seg) and seg[at] in ('cd', 'pushd'):
+                places.append(seg[at + 1] if at + 1 < len(seg) and seg[at + 1] != '--' else '~')
+    for raw in places + mounts + targets:
+        target = re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: assigned.get(m.group(1), m.group(0)), raw)
+        target = _expand(target)
+        if '__SUBST__' in target:
+            return 'a path the shell computes ($(…), xargs)'
+        if target in ('-', '~-') or '$' in target:
+            return ('cd ' if raw in places else 'a write to ') + raw  # a place behind a variable is unknown
+        if not clear(os.path.abspath(os.path.join(cwd, target))):
+            return ('cd ' if raw in places else 'a write to ') + raw
+    return ''
+
+
+STATE_DIRS = re.compile(r'\.local[\\/]+state[\\/]+ai-dev-team[\\/]+(?:team|hang-up)(?![\w.-])')
 
 
 def hangup_marker_touched(data):
@@ -1675,8 +1922,7 @@ def hangup_marker_touched(data):
     if not isinstance(tool_input, dict):
         return False  # malformed input is judged by the rules below
     text = ' '.join(str(tool_input.get(k) or '') for k in ('command', 'file_path', 'notebook_path'))
-    return (HANGUP_PREFIX in text or 'ai-dev-team/hang-up' in text or TEAM_PREFIX in text
-            or 'ai-dev-team/team' in text)
+    return HANGUP_PREFIX in text or TEAM_PREFIX in text or bool(STATE_DIRS.search(text))
 
 
 
@@ -1703,10 +1949,54 @@ def checkpoint_armed(transcript):
                 if name == 'ScheduleWakeup':
                     armed = bool(not args.get('stop') and started and started + float(args.get('delaySeconds') or 0) + 60 > now)
                 elif name == 'CronCreate':
-                    armed = True
+                    # a one-shot cron is armed until its first fire time; a recurring one until deleted
+                    armed = args.get('recurring') is not False or not started or not cron_fired(
+                        str(args.get('cron') or ''), started, now)
                 elif name == 'CronDelete':
                     armed = False
     return armed
+
+
+CRON_LIMITS = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
+
+
+def _cron_field(text, low, high):
+    """The values one cron field allows, or None when it cannot be read."""
+    values = set()
+    for part in text.split(','):
+        body, _, step = part.partition('/')
+        if body == '*':
+            start, end = low, high
+        elif '-' in body:
+            start, end = (int(v) for v in body.split('-', 1))
+        else:
+            start = end = int(body)
+        values.update(range(start, end + 1, int(step) if step else 1))
+    return values
+
+
+def cron_fired(expr, started, now):
+    """True when the 5-field cron `expr` (local time) matched a minute after `started` and at least a minute before
+    `now`, or `now` is a week past `started` (the harness expires crons then); False when it cannot be read."""
+    try:
+        fields = expr.split()
+        if len(fields) != 5:
+            return False
+        minute, hour, dom, month, dow = (_cron_field(f, *lim) for f, lim in zip(fields, CRON_LIMITS))
+        dow = {d % 7 for d in dow}
+    except ValueError:
+        return False
+    if now - started > 7 * 86400:
+        return True
+    t = (int(started) // 60 + 1) * 60
+    while t + 60 <= now:
+        tm = time.localtime(t)
+        day_ok = ((tm.tm_mday in dom) or ((tm.tm_wday + 1) % 7 in dow)
+                  if fields[2] != '*' and fields[4] != '*' else tm.tm_mday in dom and (tm.tm_wday + 1) % 7 in dow)
+        if tm.tm_min in minute and tm.tm_hour in hour and tm.tm_mon in month and day_ok:
+            return True
+        t += 60
+    return False
 
 
 HANDOFF_REASON = (
@@ -1819,7 +2109,7 @@ def stop_check(data):
     transcript = data.get('transcript_path') or ''
     if data.get('stop_hook_active') or not transcript.endswith('.jsonl') or not leading_run(data):
         return
-    root = find_root(data.get('cwd'))
+    root = find_run_root(data)  # the same lookup as PreToolUse
     if not root or guard_off(root) or hotfix_active(data):
         return
     metas = []
@@ -1862,15 +2152,13 @@ def main():
     if event == 'UserPromptSubmit':
         hangup_carry(data)
         notes = [launcher_prompt(data)]
-        note = team_prompt(data) or hangup_prompt(data)
-        if note:
-            notes.append(note)
-        else:
-            state = prompt_check(data)
-            # the note goes only to a team session, or to one the prompt itself makes a leader (AC-T10)
-            if state and find_root(data.get('cwd')) and (
-                    team_session(data) or DEV_TEAM_PROMPT.search(str(data.get('prompt') or ''))):
-                notes.append(HOTFIX_NOTE_ON if state == 'on' else HOTFIX_NOTE_OFF)
+        notes.append(team_prompt(data) or hangup_prompt(data))
+        # the hotfix check runs on every prompt, so a typed /ai-dev-team:on ends a hotfix and hang-up notes never
+        # block one; its note goes only to a team session, or to one the prompt itself makes a leader (AC-T10)
+        state = prompt_check(data)
+        if state and find_run_root(data) and (
+                team_session(data) or DEV_TEAM_PROMPT.search(str(data.get('prompt') or ''))):
+            notes.append(HOTFIX_NOTE_ON if state == 'on' else HOTFIX_NOTE_OFF)
         notes = [n for n in notes if n]
         if notes:
             print(json.dumps({'hookSpecificOutput': {
@@ -1961,16 +2249,17 @@ def main():
             return
     if tool == 'Bash' and stage_denied(data, root):
         deny("ai-dev-team leader guard: stage only the task's own files by name (BASE-7), never `git add -A`, "
-             "`git add .`, `-u`, a whole folder, the whole `git status` list, a `--pathspec-from-file` list or `xargs git add` "
+             "`git add .`, `-u` / `--update`, `:/`, a glob, `git commit -a` / `-am`, a whole folder, the whole `git status` "
+             "list, a `--pathspec-from-file` list or `xargs git add` "
              "(also through `git -C <dir>` or a list built in an earlier call); other tasks' unreviewed changes would "
              "ride along. Stage named files, or `git add -- $($TEAM_BIN/rule-checks.sh task-diff <id> --name-only)`. "
              "Reaching a denied effect another way counts as resending the denied call (BASE-34).")
         return
     if hotfix_active(data):
         return  # the user asked for a hotfix: direct project edits are allowed
-    denied = bash_denied(data) if tool == 'Bash' else edit_denied(data, root)
+    denied = bash_denied(data, root) if tool == 'Bash' else edit_denied(data, root)
     if denied:
-        deny(REASON)
+        deny(REASON + (" Denied at: `%s`." % denied.replace('`', "'")[:120] if isinstance(denied, str) else ''))
 
 
 if __name__ == '__main__':

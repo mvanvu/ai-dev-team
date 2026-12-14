@@ -1,12 +1,13 @@
 import type { Register } from 'claude-code'
-import { quotaResetAt } from './accounts'
+import { homeDir, quotaLoad, quotaResetAt } from './accounts'
 import { hangUpState } from './hang-up-mode'
 
 // Auto-continue watchdog: a dev-team or hang-up session never stays stalled. A turn that an API error ended is sent
 // again with a growing delay and no cap; in hang-up mode a session left idle without the final report, a checkpoint
 // that never fired and a prompt or dialog nobody answers are moved on too; a main turn with no step for STUCK is
 // stopped and continued. While a run is watched, a resume note lets the launcher restart a process that died.
-// Any prompt the user types resets the count. Plain sessions and the team switched off are never touched.
+// Any prompt the user types resets the count. Plain sessions and the team switched off are never touched; the session
+// id is read again on every tick, so a /clear or an in-session resume starts a fresh watch of the new session.
 
 const MIN = 60_000
 export const WATCHDOG = {
@@ -19,6 +20,8 @@ export const WATCHDOG = {
   stuckMin: 20, // a main turn with no step (its own or an agent's) for this long
   blockingMin: 65, // the same while a tool that waits by design (Monitor, TaskOutput, Workflow) runs
   waitingMin: 5, // hang-up: a prompt or dialog in a turn that nobody answers
+  nearStallMin: 3, // launcher, quota at NEAR or past it: the least wait before a retry, past watch-limit's silence
+  near: 90, // team-accounts.py NEAR: with a stalled API error, a window this full counts as the limit
   tickMs: 30_000,
 }
 // errors that waiting does not clear: still retried, at the long period, and flagged
@@ -40,6 +43,8 @@ export const NUDGE = {
     'the work another way.',
   waiting: `${TAG}: a prompt or dialog waited ${WATCHDOG.waitingMin} minutes for the away user, so the turn was ` +
     'stopped. Take the Recommended option, log it in decisions.md, and continue without asking.',
+  waitingIdle: `${TAG}: a prompt or dialog has waited ${WATCHDOG.waitingMin} minutes for the away user while the main ` +
+    'loop was idle. Take the Recommended option, log it in decisions.md, and continue without asking.',
   resume: `${TAG}: Claude Code exited unexpectedly and the launcher restarted it. Every agent and background task of ` +
     'the previous process was stopped: check the board and running work, restart what was lost, and continue where ' +
     'the work stopped.',
@@ -54,8 +59,9 @@ const w = {
   account: '',
   resumeFile: '',
   resumeWritten: false,
-  team: false, // the dev-team skill was loaded in this session
+  team: false, // the dev-team skill was loaded in this session (the guard allowed it)
   teamSwitch: '' as '' | 'on' | 'off',
+  defaultSwitch: 'off' as 'on' | 'off', // before /ai-dev-team:on or off: on in a launcher session (the guard's default_switch)
   mainTurn: '',
   lastMainTurn: '',
   activity: 0,
@@ -85,14 +91,20 @@ const stuckMs = () =>
   ([...w.inFlight.values()].some(tool => BLOCKING.has(tool)) ? WATCHDOG.blockingMin : WATCHDOG.stuckMin) * MIN
 
 export function watchdogScope(): '' | 'away' | 'team' {
-  if (hangUpState() === 'active') return 'away'
+  // the user's /ai-dev-team:off wins over everything, hang-up mode included
   if (w.teamSwitch === 'off') return ''
-  return w.team || w.teamSwitch === 'on' ? 'team' : ''
+  if (hangUpState() === 'active') return 'away'
+  if (w.teamSwitch === 'on' || w.team) return 'team'
+  return w.defaultSwitch === 'on' ? 'team' : ''
 }
 
 function retryAt(f: Failure): number {
   const step = LASTING.has(f.kind) ? WATCHDOG.retryEveryMin : (WATCHDOG.retryMin[f.attempt] ?? WATCHDOG.retryEveryMin)
   let at = f.at + step * MIN
+  // the launcher's watch-limit switches on an unnamed error only after a silence; a retry before it would break that
+  if (w.resumeFile && f.kind !== 'rate_limit' && !LASTING.has(f.kind) && quotaLoad() >= WATCHDOG.near) {
+    at = Math.max(at, f.at + WATCHDOG.nearStallMin * MIN)
+  }
   if (f.kind === 'rate_limit') {
     const reset = quotaResetAt()
     if (reset && reset > f.at) at = Math.max(at, reset + WATCHDOG.resetGraceMin * MIN)
@@ -158,8 +170,29 @@ async function resumeNote($: any, watched: boolean): Promise<void> {
   w.resumeWritten = watched
 }
 
+// a start, a reload, or a new session id in the same process (/clear, an in-session resume): nothing is known yet
+function fresh(): void {
+  Object.assign(w, { team: false, teamSwitch: '', mainTurn: '', lastMainTurn: '', status: 'idle', statusSince: now(),
+    failure: undefined, wakeDue: 0, cron: false, final: false, nudges: 0, nudgeAt: 0, aborting: '', abortAt: 0,
+    pending: '' })
+  w.inFlight.clear()
+  w.activity = now()
+}
+
+// a new session id with the same process: the watch starts over, and the resume note no longer names the old session
+async function follow($: any): Promise<void> {
+  const id = await $.session.id().catch(() => w.session)
+  if (!id || id === w.session) return
+  w.session = id
+  fresh()
+  if (w.resumeWritten && w.resumeFile) await $.fs.remove(w.resumeFile).catch(() => undefined)
+  w.resumeWritten = false
+  $.ui.status(undefined)
+}
+
 export async function watchdogTick($: any): Promise<void> {
   await sync($)
+  await follow($)
   const switchState = await readState($, `${w.home}/.local/state/ai-dev-team/team/ai-dev-team-team-${w.session}`)
   w.teamSwitch = switchState === 'on' || switchState === 'off' ? switchState : ''
   if (!w.team && w.temp && w.session) w.team = await $.fs.exists(`${w.temp}/ai-dev-team-leader-v2-${w.session}`).catch(() => false)
@@ -176,12 +209,23 @@ export async function watchdogTick($: any): Promise<void> {
     w.pending = ''
     return nudge($, text)
   }
+  // one move per waiting spell (an abort, or the idle loop's nudge): a turn the move started while the dialog stays
+  // open is not stopped again, so a dialog nobody can answer never loops abort and prompt
+  const waitedOut = scope === 'away' && w.status === 'waiting' && t - w.statusSince >= WATCHDOG.waitingMin * MIN &&
+    w.abortAt < w.statusSince && w.nudgeAt < w.statusSince
   if (w.mainTurn) {
-    if (scope === 'away' && w.status === 'waiting' && t - w.statusSince >= WATCHDOG.waitingMin * MIN) return abort($, NUDGE.waiting)
-    if (w.status !== 'waiting' && t - w.activity >= stuckMs()) return abort($, NUDGE.stuck)
+    if (waitedOut) return abort($, NUDGE.waiting)
+    // a waiting state skips the stuck check, except in hang-up mode once the spell's one move is used: a main turn
+    // that then hangs behind an agent's open dialog is still stopped (once per stretch: the stop's prompt is a step)
+    const moveUsed = scope === 'away' && (w.abortAt >= w.statusSince || w.nudgeAt >= w.statusSince)
+    if ((w.status !== 'waiting' || moveUsed) && t - w.activity >= stuckMs()) return abort($, NUDGE.stuck)
     return label($)
   }
-  if (w.status === 'waiting') return label($)
+  if (w.status === 'waiting') {
+    // hang-up: a dialog left open while only background agents run. The module can neither answer it nor stop an
+    // agent's turn ($.turn.abort reaches the main loop alone), so the main loop is prompted once per waiting spell
+    return waitedOut ? nudge($, NUDGE.waitingIdle) : label($)
+  }
   if (w.failure) {
     const at = retryAt(w.failure)
     if (t < at) return label($, at)
@@ -208,18 +252,16 @@ export function watchdogStopFailure(error: string): void {
 // run by the plugin's one session.start hook (register.tsx)
 export async function watchdogStart($: any): Promise<void> {
   w.session = await $.session.id()
-  w.home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || ''
+  w.home = await homeDir($)
+  w.defaultSwitch = (await $.env.get('AI_DEV_TEAM_LAUNCHER')) === '1' ? 'on' : 'off'
   w.temp = (await $.env.get('TMPDIR')) || (await $.env.get('TEMP')) || (await $.env.get('TMP')) || '/tmp'
   w.account = (await $.env.get('AI_DEV_TEAM_ACCOUNT')) || 'default'
   const switchFile = (await $.env.get('AI_DEV_TEAM_SWITCH')) || ''
   w.resumeFile = switchFile ? switchFile.replace(/\.json$/, '') + '.resume.json' : ''
   await sync($)
   // a start (or a reload) begins a fresh watch: nothing is known about turns before it
-  Object.assign(w, { resumeWritten: false, team: false, teamSwitch: '', mainTurn: '', lastMainTurn: '', status: 'idle',
-    statusSince: now(), failure: undefined, wakeDue: 0, cron: false, final: false, nudges: 0, nudgeAt: 0, aborting: '',
-    abortAt: 0, pending: '' })
-  w.inFlight.clear()
-  w.activity = now()
+  w.resumeWritten = false
+  fresh()
   $.clock.every(WATCHDOG.tickMs, () => void watchdogTick($).catch(() => undefined))
 }
 
@@ -284,10 +326,13 @@ export const registerWatchdog = (on: Parameters<Register>[0]) => {
       if (call.tool === 'ScheduleWakeup') w.wakeDue = call.stop ? 0 : now() + Number(call.delaySeconds || 0) * 1000
       else if (call.tool === 'CronCreate') w.cron = true
       else if (call.tool === 'CronDelete') w.cron = false
-      else if (call.tool === 'Skill' && /^(ai-dev-team:)?dev-team$/.test(String(call.skill || ''))) w.team = true
     }
+    // the dev-team skill counts once it loaded: the guard's deny (team off) comes back from next, after this hook began
+    const teamSkill = call.agentId === undefined && call.tool === 'Skill' && /^(ai-dev-team:)?dev-team$/.test(String(call.skill || ''))
     try {
-      return await next(e)
+      const result: any = await next(e)
+      if (teamSkill && result && !('deny' in result && result.deny) && !result.isError) w.team = true
+      return result
     } finally {
       w.inFlight.delete(id)
       w.activity = now()

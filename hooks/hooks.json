@@ -3,7 +3,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|Agent|Skill|Read|Grep|AskUserQuestion|EnterPlanMode|ExitPlanMode",
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|Agent|Skill|Read|Grep|Glob|AskUserQuestion|EnterPlanMode|ExitPlanMode",
         "hooks": [
           {
             "type": "command",

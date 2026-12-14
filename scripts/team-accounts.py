@@ -35,11 +35,17 @@ usage: team-accounts.py <state> <shared global config> <command> [args]
                               id, name, reason
   remove <id>                 delete an account folder (links removed, never followed), its quota note and name
   copy-config <src> <dst>     write the global config without its sign-in
+  merge-shared <folder> <shared Claude folder>
+                              make the shared folders Claude Code fills, and merge a real folder of the account folder
+                              into the shared one of the same name, so the launcher links it
   read-switch <file>          print the switch request's account, session, prompt and mode, one per line
-  approve-moves <id> [folder] let a session another of the accounts started go on in <id> without Claude Code asking,
-                              and trust the folder there (default: the current one), so no dialog stops a restart
-  watch-limit <id> <switch file> <cwd> <shared Claude folder> <since ms>
-                              run beside the session the launcher started (until it is stopped): when a turn of that
+  approve-moves <id> [folder] [<left id>]
+                              let a session another of the accounts started go on in <id> without Claude Code asking;
+                              on a restart from <left id>, copy that account's trust of the folder (default: the
+                              current one), so no dialog stops it; a first start (no <left id>) never grants trust
+  watch-limit <id> <switch file> <cwd> <shared Claude folder> <since ms> [<launcher pid>]
+                              run beside the session the launcher started (until it is stopped or the launcher is
+                              gone): when a turn of that
                               session ends on a usage limit or a failed sign-in, pick the signed-in account with the
                               most quota left (the same company's first, a current quota note before a stale one) and write the
                               switch request; the launcher then resumes the conversation on it
@@ -203,36 +209,54 @@ class Accounts:
     # a switch resumes a session another of the user's logins started, and Claude Code asks before it goes on under
     # the new login; no one answers while the user is away, so the "don't ask again" choice is recorded for every pair
     # of the accounts the user signed in (the user chose this, knowing each organization's admins may read what moves)
-    def approve_moves(self, account, folder=None):
-        """Before the launcher starts Claude Code on the account: no dialog may stop a switched session that no one
-        watches, neither the account-move question nor the folder-trust one: the folder the launcher runs in is trusted."""
+    def approve_moves(self, account, folder=None, left=None):
+        """Before the launcher starts Claude Code on the account: no account-move question may stop a switched session
+        that no one watches. On a restart from the account `left`, the folder's trust is copied from that account's
+        config when it trusted the folder (or a parent), so no trust dialog stops it either; a first start never grants
+        trust: Claude Code asks then, as it always does."""
         path = self.config(account)
-        data = load_json(path, {})
-        if not data:
-            return
-        changed = False
         keys = sorted({key for key in map(self.login_key, self.ids()) if key})
-        moves = data.get('approvedAccountMoves')
-        moves = dict(moves) if isinstance(moves, dict) else {}
         wanted = {f'{src}>{dst}' for src in keys for dst in keys if src != dst}
-        if not all(moves.get(key) is True for key in wanted):
-            moves.update({key: True for key in wanted})
-            data['approvedAccountMoves'] = moves
-            changed = True
         folder = os.path.abspath(folder or os.getcwd())
-        projects = data.get('projects') if isinstance(data.get('projects'), dict) else {}
-        entry = projects.get(folder) if isinstance(projects.get(folder), dict) else {}
-        if entry.get('hasTrustDialogAccepted') is not True:
-            projects[folder] = dict(entry, hasTrustDialogAccepted=True)
-            data['projects'] = projects
-            changed = True
-        if not changed:
-            return
-        tmp = f'{path}.team-{os.getpid()}'
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
-            json.dump(data, fh, indent=2)
-        os.replace(tmp, path)
+        trusted = bool(left) and left != account and trusts(load_json(self.config(left), {}), folder)
+        # Claude Code rewrites this config while it runs: write only when nothing changed it since it was read
+        for _ in range(5):
+            try:
+                before = os.stat(path)
+            except OSError:
+                return
+            data = load_json(path, {})
+            if not data:
+                return
+            changed = False
+            moves = data.get('approvedAccountMoves')
+            moves = dict(moves) if isinstance(moves, dict) else {}
+            if not all(moves.get(key) is True for key in wanted):
+                moves.update({key: True for key in wanted})
+                data['approvedAccountMoves'] = moves
+                changed = True
+            if trusted and not trusts(data, folder):
+                projects = data.get('projects') if isinstance(data.get('projects'), dict) else {}
+                key = config_key(folder)
+                entry = projects.get(key) if isinstance(projects.get(key), dict) else {}
+                projects[key] = dict(entry, hasTrustDialogAccepted=True)
+                data['projects'] = projects
+                changed = True
+            if not changed:
+                return
+            tmp = f'{path}.team-{os.getpid()}'
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+                json.dump(data, fh, indent=2)
+            try:
+                now = os.stat(path)
+            except OSError:
+                now = None
+            if now is not None and (now.st_mtime_ns, now.st_size) == (before.st_mtime_ns, before.st_size):
+                os.replace(tmp, path)
+                return
+            os.remove(tmp)
+            time.sleep(0.2)
 
     def signed_in(self, account):
         return account == 'default' or os.path.exists(os.path.join(self.state, account, MARK))
@@ -379,6 +403,48 @@ class Accounts:
         return lines
 
 
+# a folder as Claude Code keys it in its config: forward slashes on Windows too
+def config_key(path):
+    return path.replace('\\', '/') if os.name == 'nt' else path
+
+
+# the config trusts the folder: Claude Code's trust of a folder covers the folders under it
+def trusts(data, folder):
+    projects = data.get('projects') if isinstance(data.get('projects'), dict) else {}
+    path = os.path.abspath(folder)
+    while True:
+        for key in (path, config_key(path)):
+            entry = projects.get(key)
+            if isinstance(entry, dict) and entry.get('hasTrustDialogAccepted') is True:
+                return True
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
+
+
+# a symbolic link or, on Windows, a junction (Python before 3.12 has no os.path.isjunction, and a junction is no
+# symlink to it): such an entry is removed itself, never followed
+def is_link(entry):
+    if entry.is_symlink():
+        return True
+    if os.name != 'nt':
+        return False
+    import stat
+    try:
+        attributes = entry.stat(follow_symlinks=False).st_file_attributes
+    except (OSError, AttributeError):
+        return False
+    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def unlink_link(path):
+    try:
+        os.unlink(path)
+    except (IsADirectoryError, PermissionError):
+        os.rmdir(path)  # a junction, or a directory symlink on Windows
+
+
 # an account folder holds links to the shared Claude folder (folders by junction on Windows): a link is removed
 # itself, never followed, so nothing shared is deleted
 def remove_folder(path):
@@ -388,18 +454,70 @@ def remove_folder(path):
     except FileNotFoundError:
         return
     for entry in entries:
-        full = entry.path
-        junction = getattr(os.path, 'isjunction', lambda _: False)(full)
-        if entry.is_symlink() or junction:
-            try:
-                os.unlink(full)
-            except (IsADirectoryError, PermissionError):
-                os.rmdir(full)
+        if is_link(entry):
+            unlink_link(entry.path)
         elif entry.is_dir(follow_symlinks=False):
-            shutil.rmtree(full)
+            remove_folder(entry.path)
         else:
-            os.remove(full)
+            try:
+                os.remove(entry.path)
+            except PermissionError:
+                os.chmod(entry.path, 0o600)  # a read-only file on Windows
+                os.remove(entry.path)
     os.rmdir(path)
+
+
+# the shared folders Claude Code fills; made in the shared Claude folder before an account folder links to it, so a
+# new machine (no ~/.claude/projects yet) never leaves Claude Code making a real one in the account folder
+SHARED_FOLDERS = ('projects', 'sessions', 'todos', 'file-history', 'plans', 'shell-snapshots')
+KEEP_APART = {'.credentials.json', '.claude.json', MARK}
+
+
+# merge <src> into <dst>: what <dst> lacks moves over, the same content twice is dropped, a different file of the same
+# name stays in <src> (named on stderr); True when <src> ended empty and was removed
+def merge_into(src, dst):
+    import filecmp
+    import shutil
+    whole = True
+    for entry in list(os.scandir(src)):
+        target = os.path.join(dst, entry.name)
+        if not is_link(entry) and entry.is_dir(follow_symlinks=False) and os.path.isdir(target) \
+                and not os.path.islink(target):
+            whole = merge_into(entry.path, target) and whole
+        elif not os.path.lexists(target):
+            shutil.move(entry.path, target)
+        elif entry.is_file(follow_symlinks=False) and os.path.isfile(target) and filecmp.cmp(entry.path, target, shallow=False):
+            os.remove(entry.path)
+        else:
+            print(f'ai-dev-team: {entry.path} differs from {target}; left in place', file=sys.stderr)
+            whole = False
+    if whole:
+        os.rmdir(src)
+    return whole
+
+
+# before the launcher links an account folder: the shared folders exist, and a real folder Claude Code made in the
+# account folder while the shared one was missing is merged into the shared one, so the launcher links it now
+def merge_shared(folder, shared):
+    for name in SHARED_FOLDERS:
+        try:
+            os.makedirs(os.path.join(shared, name), exist_ok=True)
+        except OSError:
+            pass
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return 0
+    for entry in entries:
+        target = os.path.join(shared, entry.name)
+        if entry.name in KEEP_APART or entry.name.startswith('.claude.json') or is_link(entry) \
+                or not entry.is_dir(follow_symlinks=False) or not os.path.isdir(target):
+            continue
+        try:
+            merge_into(entry.path, target)
+        except OSError as error:
+            print(f'ai-dev-team: could not merge {entry.path} into {target}: {error}', file=sys.stderr)
+    return 0
 
 
 def copy_config(src, dst):
@@ -611,15 +729,16 @@ def own_session(shared, cwd, since):
 
 # a main-loop line (a subagent's lines live in their own files): 'limit' for a usage limit, 'signin' for a failed
 # sign-in, 'error' for another API error, 'ok' for anything else, '' for a line of no turn (a subagent's, an
-# unreadable one, or with since given one written before it)
-def classify(line, since=None):
+# unreadable one, or with since given one stamped before it, or one with no stamp unless unstamped)
+def classify(line, since=None, unstamped=True):
     try:
         entry = json.loads(line)
     except ValueError:
         return ''
     if not isinstance(entry, dict) or entry.get('isSidechain') or entry.get('type') not in ('assistant', 'user'):
         return ''
-    if since is not None and (parse_ms(entry.get('timestamp')) or 0) < since:
+    stamp = parse_ms(entry.get('timestamp'))
+    if since is not None and (stamp < since if stamp is not None else not unstamped):
         return ''
     if not (entry.get('error') or entry.get('isApiErrorMessage')):
         return 'ok'
@@ -640,7 +759,32 @@ def near_limit(accounts, account, now):
     return False
 
 
-def watch_limit(accounts, account, switch, cwd, shared, since, poll=2.0, rounds=None, stall=STALL_S):
+# the process is gone: on POSIX a signal 0 tells; on Windows a pid keeps no parent link, so the process is opened
+def alive(pid):
+    if not pid or pid <= 0:
+        return False
+    if os.name != 'nt':
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        return True
+    import ctypes
+    kernel = ctypes.windll.kernel32
+    handle = kernel.OpenProcess(0x00100000 | 0x1000, False, pid)  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ctypes.GetLastError() == 5  # access denied: it runs, under another user
+    try:
+        return kernel.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT: still running
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def watch_limit(accounts, account, switch, cwd, shared, since, poll=2.0, rounds=None, stall=STALL_S, launcher=None):
     cwd = os.path.realpath(cwd)
     session, transcript, offset, partial = '', '', 0, b''
     last, judged = '', False  # the kind of the last main-loop line, and whether its stall was weighed
@@ -652,29 +796,37 @@ def watch_limit(accounts, account, switch, cwd, shared, since, poll=2.0, rounds=
     while rounds is None or rounds > 0:
         if rounds is not None:
             rounds -= 1
-        # the launcher is gone (its watcher outlives a killed launcher otherwise), or a switch is already asked
-        if os.getppid() != parent or os.path.exists(switch):
+        # the launcher is gone (its watcher outlives a killed launcher otherwise; on Windows a parent's death leaves
+        # getppid() unchanged, so the launcher's and the parent's pids are checked), or a switch is already asked
+        if os.getppid() != parent or (os.name == 'nt' and not alive(parent)) \
+                or (launcher is not None and not alive(launcher)) or os.path.exists(switch):
             return 0
-        # a plugin update brought new code: run it in this process (same parent, same launch time), so a session the
-        # old code left stuck is read again from its launch and switched without the launcher restarting
+        # a plugin update brought new code: run it with the same arguments (same launch time), so a session the old
+        # code left stuck is read again from its launch and switched without the launcher restarting; on POSIX in this
+        # process, on Windows (where exec starts a process the launcher does not track) as a child this one waits for:
+        # the launcher stops this one's tree, and the child sees its parent gone
         try:
             changed = code is not None and os.path.getmtime(SCRIPT) != code
         except OSError:
             changed = False
         if changed:
-            os.execv(sys.executable, [sys.executable, '-I', SCRIPT, accounts.state, accounts.shared_global, 'watch-limit',
-                                      account, switch, cwd, shared, str(since)])
+            argv = [sys.executable, '-I', SCRIPT, accounts.state, accounts.shared_global, 'watch-limit', account, switch,
+                    cwd, shared, str(since)] + ([str(launcher)] if launcher is not None else [])
+            if os.name != 'nt':
+                os.execv(sys.executable, argv)
+            import subprocess
+            return subprocess.call(argv)
         current = own_session(shared, cwd, since)
-        early = None  # the transcript read when the session is found: only lines written since the launch count
         if current and current != session:
             session = current
             found = glob.glob(os.path.join(shared, 'projects', '*', f'{session}.jsonl'))
-            transcript, offset, partial, early = (found[0] if found else ''), 0, b'', since
+            transcript, offset, partial = (found[0] if found else ''), 0, b''
         elif session and not transcript:
             found = glob.glob(os.path.join(shared, 'projects', '*', f'{session}.jsonl'))
             transcript, offset, partial = (found[0] if found else ''), 0, b''
         hit, why = False, ''
         if transcript:
+            first = offset == 0  # a line with no stamp counts only once it is written while the watcher reads
             try:
                 with open(transcript, 'rb') as fh:
                     fh.seek(offset)
@@ -684,9 +836,10 @@ def watch_limit(accounts, account, switch, cwd, shared, since, poll=2.0, rounds=
             offset += len(data)
             lines = (partial + data).split(b'\n')
             partial = lines.pop()
-            # a resumed conversation keeps its old limits; a turn that failed before the session was found still counts
+            # only lines stamped since the launch count, however late the transcript is found: a resumed conversation
+            # keeps its old limits, and a turn that failed before the session was found still counts
             for line in lines:
-                kind = classify(line.decode('utf-8', 'replace'), early) if line.strip() else ''
+                kind = classify(line.decode('utf-8', 'replace'), since, not first) if line.strip() else ''
                 if kind:
                     if kind in ('limit', 'signin') and not hit:
                         hit, why = True, kind
@@ -769,11 +922,13 @@ def main(argv):
     if command == 'settle' and args:
         print(accounts.settle(args[0]))
         return 0
+    if command == 'merge-shared' and len(args) == 2:
+        return merge_shared(args[0], args[1])
     if command == 'copy-config' and len(args) == 2:
         copy_config(args[0], args[1])
         return 0
     if command == 'approve-moves' and args:
-        accounts.approve_moves(args[0], args[1] if len(args) > 1 else None)
+        accounts.approve_moves(args[0], args[1] if len(args) > 1 else None, args[2] if len(args) > 2 else None)
         return 0
     if command == 'show':
         print('\n'.join(accounts.show()))
@@ -784,9 +939,10 @@ def main(argv):
         return 0
     if command == 'remove' and len(args) == 1:
         return accounts.remove(args[0])
-    if command == 'watch-limit' and len(args) == 5:
+    if command == 'watch-limit' and len(args) in (5, 6):
         try:
-            return watch_limit(accounts, args[0], args[1], args[2], args[3], float(args[4]))
+            launcher = int(args[5]) if len(args) == 6 and args[5].isdigit() else None
+            return watch_limit(accounts, args[0], args[1], args[2], args[3], float(args[4]), launcher=launcher)
         except KeyboardInterrupt:
             return 0
     if command == 'read-switch' and args:
