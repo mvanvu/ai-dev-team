@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# The team's own Chrome for browser checks that need a real, signed-in desktop browser. One browser per project:
+# its own profile under $TEAM_TOOLS/chrome-profiles/ and its own DevTools (CDP) port on 127.0.0.1, detached
+# from Claude Code, so it keeps running and keeps its sign-ins across an account switch, a restart or a new
+# session, and one project's run never stops or signs in another project's browser. Agents connect to it with
+# Playwright `chromium.connectOverCDP(<endpoint>)` instead of a browser extension.
+#
+# Usage: $TEAM_BIN/team-browser.sh start [url...]   start this project's browser (or reuse it), open the urls in
+#                                                     new tabs, print `endpoint: http://127.0.0.1:<port>`
+#        $TEAM_BIN/team-browser.sh status            print the endpoint and mode (window | headless), or
+#                                                     `not running` (exit 1)
+#        $TEAM_BIN/team-browser.sh open <url...>     open urls in new tabs, for a page the user signs in on;
+#                                                     exit 4 when the browser has no window to sign in on
+#        $TEAM_BIN/team-browser.sh stop              close this project's browser; its profile and sign-ins stay
+# Env:   AI_DEV_TEAM_CHROME     browser binary (default: the first of google-chrome, google-chrome-stable,
+#                               chromium, chromium-browser on the PATH, or Google Chrome.app on macOS)
+#        AI_DEV_TEAM_CDP_PORT   fixed DevTools port (default: a free port Chrome picks, recorded in the profile)
+#        AI_DEV_TEAM_HEADLESS=1 start without a window (default: a window when a display is present)
+#        AI_DEV_TEAM_BROWSER_KEY  the project key (default: from $TEAM_STATE's repository, else the git top
+#                               level of the working directory, else the working directory)
+#        TEAM_TOOLS             shared QA tools folder (default ~/.local/state/ai-dev-team/qa-tools)
+# Exit:  0 ok, 1 not running, 2 no browser binary or no curl, 3 it did not answer in time (the started process is
+#        stopped), 4 headless browser for `open`, 75 another start of the same project holds the lock.
+# The port listens on 127.0.0.1 only, without authentication: any process of any user on this machine can drive
+# the signed-in profile through it. Sign it in only to test accounts and systems the user approved for the run.
+set -u
+umask 077
+
+tools="${TEAM_TOOLS:-${XDG_STATE_HOME:-$HOME/.local/state}/ai-dev-team/qa-tools}"
+if [ -n "${AI_DEV_TEAM_BROWSER_KEY:-}" ]; then
+  key="$AI_DEV_TEAM_BROWSER_KEY"
+else
+  if [ -n "${TEAM_STATE:-}" ]; then root=$(dirname "$TEAM_STATE")
+  else  # the main worktree, so every worktree of the repository shares one browser
+    common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+    if [ -n "$common" ]; then root=$(dirname "$common"); else root=$(pwd); fi
+  fi
+  hash=$(printf '%s' "$root" | cksum | cut -d' ' -f1)
+  key="$(basename "$root" | tr -c 'A-Za-z0-9._\n-' '_')-$hash"
+fi
+profile="$tools/chrome-profiles/$key"
+pidfile="$profile.pid"
+lock="$profile.lock.d"
+log="$profile.log"
+
+command -v curl >/dev/null 2>&1 || { echo "team-browser: curl is required" >&2; exit 2; }
+
+port() {
+  if [ -n "${AI_DEV_TEAM_CDP_PORT:-}" ]; then echo "$AI_DEV_TEAM_CDP_PORT"; return; fi
+  head -n 1 "$profile/DevToolsActivePort" 2>/dev/null
+}
+
+answers() {  # this project's browser answers on its port (on a fixed port, only when it runs this profile)
+  local p; p=$(port)
+  [ -n "$p" ] && curl -fsS --max-time 2 "http://127.0.0.1:$p/json/version" >/dev/null 2>&1 || return 1
+  [ -z "${AI_DEV_TEAM_CDP_PORT:-}" ] || [ -n "$(browser_pid)" ] || {
+    echo "team-browser: port $p is held by another browser, not this project's; set another AI_DEV_TEAM_CDP_PORT" >&2
+    return 1; }
+}
+
+browser_pid() {  # the main browser process started with this profile (not a renderer or helper)
+  ps -eo pid=,args= 2>/dev/null | grep -F -- "--user-data-dir=$profile " | grep -v -- '--type=' \
+    | grep -v grep | awk '{print $1; exit}'
+}
+
+headless() {
+  local pid; pid=$(browser_pid)
+  [ -n "$pid" ] && ps -p "$pid" -o args= 2>/dev/null | grep -q -- '--headless'
+}
+
+open_tabs() {
+  local url enc p; p=$(port)
+  for url in "$@"; do
+    enc=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=":/?=&%@+,;~"))' "$url" 2>/dev/null \
+      || printf '%s' "$url" | sed 's/#/%23/g')
+    curl -fsS --max-time 5 -X PUT "http://127.0.0.1:$p/json/new?$enc" >/dev/null 2>&1 \
+      || echo "team-browser: could not open $url" >&2
+  done
+}
+
+find_binary() {
+  if [ -n "${AI_DEV_TEAM_CHROME:-}" ]; then [ -x "$AI_DEV_TEAM_CHROME" ] && echo "$AI_DEV_TEAM_CHROME"; return; fi
+  local name
+  for name in google-chrome google-chrome-stable chromium chromium-browser; do
+    if command -v "$name" >/dev/null 2>&1; then command -v "$name"; return 0; fi
+  done
+  local mac="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  if [ -x "$mac" ]; then echo "$mac"; return 0; fi
+  return 1
+}
+
+stop_pid() {
+  local pid="$1"
+  kill "$pid" 2>/dev/null
+  for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || return 0; sleep 0.25; done
+  kill -9 "$pid" 2>/dev/null
+}
+
+mode() { if headless; then echo headless; else echo window; fi; }
+
+case "${1:-}" in
+  status)
+    if answers; then echo "endpoint: http://127.0.0.1:$(port)"; echo "mode: $(mode)"; exit 0; fi
+    echo "not running"; exit 1 ;;
+  open)
+    shift
+    answers || { echo "not running: run start first" >&2; exit 1; }
+    if headless; then
+      echo "team-browser: this project's browser runs headless, so there is no window to sign in on; stop it and" \
+           "start it again from a session with a display (or report the check as needing the user)" >&2
+      exit 4
+    fi
+    open_tabs "$@"; echo "endpoint: http://127.0.0.1:$(port)" ;;
+  start)
+    shift
+    mkdir -p "$tools/chrome-profiles"
+    got=0
+    if mkdir "$lock" 2>/dev/null; then got=1
+    elif [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then  # left by a start that was killed
+      rmdir "$lock" 2>/dev/null; mkdir "$lock" 2>/dev/null && got=1
+    fi
+    if [ "$got" = 1 ]; then
+      trap 'rmdir "$lock" 2>/dev/null' EXIT
+    else  # another agent is starting it: wait for that start instead of launching a second Chrome
+      for _ in $(seq 1 30); do answers && break; sleep 0.5; done
+      answers || { echo "team-browser: another start of this project's browser did not finish; run status" >&2; exit 75; }
+    fi
+    if answers; then
+      open_tabs "$@"
+      echo "endpoint: http://127.0.0.1:$(port) (already running, $(mode))"
+      exit 0
+    fi
+    bin=$(find_binary) || {
+      echo "team-browser: no Chrome or Chromium found; install one or set AI_DEV_TEAM_CHROME" >&2; exit 2; }
+    mkdir -p "$profile"
+    rm -f "$profile/DevToolsActivePort"
+    flags=(--user-data-dir="$profile" --remote-debugging-port="${AI_DEV_TEAM_CDP_PORT:-0}"
+           --remote-debugging-address=127.0.0.1 --no-first-run --no-default-browser-check
+           --disable-background-networking)
+    if [ "${AI_DEV_TEAM_HEADLESS:-0}" = "1" ] \
+       || { [ "$(uname)" != "Darwin" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; }; then
+      flags+=(--headless=new)
+    fi
+    # Its own session, so the browser outlives the Claude Code process that started it.
+    if command -v setsid >/dev/null 2>&1; then
+      setsid "$bin" "${flags[@]}" "$@" </dev/null >"$log" 2>&1 &
+    else
+      nohup "$bin" "${flags[@]}" "$@" </dev/null >"$log" 2>&1 &
+    fi
+    echo $! >"$pidfile"
+    for _ in $(seq 1 30); do
+      if answers; then echo "endpoint: http://127.0.0.1:$(port)"; echo "mode: $(mode)"; exit 0; fi
+      sleep 0.5
+    done
+    pid=$(browser_pid); [ -n "$pid" ] && stop_pid "$pid"
+    echo "team-browser: started but it did not answer in 15 s; stopped it; log: $log" >&2
+    exit 3 ;;
+  stop)
+    pid=$(browser_pid)
+    rm -f "$pidfile"
+    if [ -n "$pid" ]; then stop_pid "$pid"; echo "stopped"; exit 0; fi
+    echo "not running"; exit 1 ;;
+  *)
+    sed -n '2,/^set -u$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+    exit 64 ;;
+esac

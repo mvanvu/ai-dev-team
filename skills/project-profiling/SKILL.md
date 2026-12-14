@@ -120,4 +120,4 @@ device_preview: <modes of $TEAM_BIN/device-preview.mjs this machine supports: we
 ---
 ```
 
-Below the front matter, `## Temporary` lists environment values changed only for a test (a site URL set to a LAN address, a CORS origin, a switched style): `<what> — was <old value>, undo: <command or step>, set <date>`. Entries are removed when reverted; Phase 0 asks about any that remain.
+Below the front matter, `## Temporary` lists environment values changed only for a test (a site URL set to a LAN address, a CORS origin, a switched style): `<what> — was <old value>, undo: <command or step>, set <date>`. Entries are removed when reverted; Phase 0 asks about any that remain. `## Test self-service` keeps the user's answers about local test-environment steps (`ai-dev-team:dev-team` → `references/test-environment.md`): `<kind of step> — always | ask | never, <date>`.

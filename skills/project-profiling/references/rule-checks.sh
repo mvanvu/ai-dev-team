@@ -92,6 +92,11 @@
 #                           no task base, the uncommitted changes against HEAD) that tell history — previously, no
 #                           longer, fixed a bug, now uses, changed from, round / quick pass / T<n> — as file:line; hits
 #                           are candidates for the reviewer (a `T1` type name is not history)
+#   e2e-lint <id> | -- <files...>
+#                           E2E-7: added lines of e2e spec files (e2e/, playwright/, cypress/, integration_test/,
+#                           *.spec.*, *.test.*, *_test.dart; drafts under qa-artifacts/ too) with fixed waits, focused
+#                           tests, forced actions, sleep, XPath or .nth( — as file:line; .nth(, XPath and pump(Duration)
+#                           hits are candidates
 #   notes-table <notes> [ID | PACK-m..n ...]
 #                           BASE (rule-packs.md §6, verdict gate 18): "## Rule compliance" rows whose first cell is not
 #                           exactly one rule ID (a pack name, a list), a status other than pass / n-a, or no evidence;
@@ -140,6 +145,37 @@ check_arch() {
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(//|\*|/\*|<!--|#)' \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*import[[:space:]]+type[[:space:]{]')
   report ARCH-1 "$hits"
+}
+
+# E2E-7: fixed waits, focused tests, forced actions, XPath and .nth( in added lines of e2e spec files, drafts under
+# .ai-dev-team/**/qa-artifacts/ included. Keep the patterns up to `force` in step with E2E_LINT in hooks/leader-guard.py.
+check_e2e_lint() {
+  local diff
+  diff=$(added_diff e2e-lint ${@+"$@"}) || return 64
+  report E2E-7 "$(printf '%s\n' "$diff" | python3 -c '
+import re, sys
+SPEC = re.compile(r"(^|/)(e2e|playwright|cypress|integration_test)(/|$)|[._-](spec|test|e2e|cy)\.[cm]?[jt]sx?$|_test\.dart$")
+BAD = re.compile(r"\bwaitForTimeout\s*\(|\bpage\.waitFor\s*\(\s*\d|\bcy\.wait\s*\(\s*\d"
+                 r"|\b(test|it|describe|context|suite)\.only\s*\(|(^|[^\w.])f(it|describe)\s*\(|\bsolo\s*:\s*true"
+                 r"|\.(click|dblclick|check|uncheck|fill|tap|hover|selectOption|press)\s*\([^)\n]*\bforce\s*:\s*true"
+                 r"|\bsleep\s*\(|Future\.delayed\s*\(|setTimeout\s*\(\s*\w+\s*,\s*\d|\.pump\s*\(\s*(const\s+)?Duration\("
+                 r"|xpath=|locator\(\s*[\x27\x22`]//|\.nth\s*\(")
+path, line = None, 0
+for raw in sys.stdin.read().splitlines():
+    if raw.startswith("+++ "):
+        name = raw[4:].strip()
+        path = None if name == "/dev/null" else re.sub(r"^[ab]/", "", name)
+        if path and ((".ai-dev-team/" in path and "/qa-artifacts/" not in path) or not SPEC.search(path)):
+            path = None
+    elif raw.startswith("@@"):
+        m = re.search(r"\+(\d+)", raw)
+        line = int(m.group(1)) if m else 0
+    elif raw.startswith("+") and path:
+        text = raw[1:]
+        if not re.match(r"\s*(//|\*|/\*|#)", text) and BAD.search(text):
+            print(f"{path}:{line}: {text.strip()[:160]}")
+        line += 1
+')"
 }
 
 check_list_storage() {
@@ -494,19 +530,26 @@ task_diff() {
   git diff "$base" "$(task_tree)" ${@+"$@"}
 }
 
-# Keep in step with HISTORY_COMMENT and COMMENT_LINE in hooks/leader-guard.py.
-check_comments() {
-  local diff f
+# The added lines of a task (<id>, from its task base) or of the given files (-- <files>), as a -U0 diff.
+added_diff() {
+  local name="$1" diff f; shift
   if [ "${1:-}" = "--" ]; then shift; diff=$(git diff -U0 HEAD -- "$@" 2>/dev/null)
     for f in "$@"; do git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || diff+=$'\n'$(git diff -U0 --no-index /dev/null "$f" 2>/dev/null); done
   elif [ -n "${1:-}" ] && [ -f ".ai-dev-team/workspace/.task-base/$1" ]; then diff=$(task_diff "$1" -U0) || return 64
   elif [ -n "${1:-}" ]; then
-    git rev-parse --git-dir >/dev/null 2>&1 || { echo "comments: not a git repository and no task base for $1" >&2; return 64; }
-    echo "comments: no task base for $1 — using uncommitted changes against HEAD" >&2
+    git rev-parse --git-dir >/dev/null 2>&1 || { echo "$name: not a git repository and no task base for $1" >&2; return 64; }
+    echo "$name: no task base for $1 — using uncommitted changes against HEAD" >&2
     diff=$(git diff -U0 HEAD 2>/dev/null)
     while IFS= read -r f; do [ -n "$f" ] && diff+=$'\n'$(git diff -U0 --no-index /dev/null "$f" 2>/dev/null); done \
       < <(git ls-files --others --exclude-standard | grep -v '^\.ai-dev-team/')
-  else echo "usage: $0 comments <task id> | -- <files...>" >&2; return 64; fi
+  else echo "usage: $0 $name <task id> | -- <files...>" >&2; return 64; fi
+  printf '%s\n' "$diff"
+}
+
+# Keep in step with HISTORY_COMMENT and COMMENT_LINE in hooks/leader-guard.py.
+check_comments() {
+  local diff
+  diff=$(added_diff comments ${@+"$@"}) || return 64
   report BASE-6 "$(printf '%s\n' "$diff" | python3 -c '
 import re, sys
 HISTORY = re.compile(
@@ -973,6 +1016,7 @@ case "$check" in
   guard-line) guard_line ${@+"$@"} ;;
   review-coverage) review_coverage ${@+"$@"} ;;
   comments) check_comments ${@+"$@"} ;;
+  e2e-lint) check_e2e_lint ${@+"$@"} ;;
   related-tests) related_tests ${@+"$@"} | sort -u ;;
   list-storage) check_list_storage ${@+"$@"} ;;
   commits) check_commits ${@+"$@"} ;;

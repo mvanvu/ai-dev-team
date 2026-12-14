@@ -107,7 +107,7 @@ for path in all_docs:
 # 4: rule packs
 packs = {}
 registry_text = REGISTRY.read_text()
-for row in re.findall(r"^\| `([A-Z]+)` \|(.*)\|$", registry_text, flags=re.M):
+for row in re.findall(r"^\| `([A-Z][A-Z0-9]*)` \|(.*)\|$", registry_text, flags=re.M):
     pack, rest = row
     cells = [c.strip() for c in rest.split("|")]
     must_read, checks = cells[1], cells[2]
@@ -132,7 +132,7 @@ for row in re.findall(r"^\| `([A-Z]+)` \|(.*)\|$", registry_text, flags=re.M):
 
 # 5: rule IDs
 for path in all_docs:
-    for pack, number in set(re.findall(r"\b([A-Z]{3,8})-(\d+)\b", current_text(path))):
+    for pack, number in set(re.findall(r"\b([A-Z][A-Z0-9]{2,7})-(\d+)\b", current_text(path))):
         if pack in packs and not 1 <= int(number) <= packs[pack]:
             problem(path, f"rule {pack}-{number} does not exist (pack has {packs[pack]} checks)")
 
@@ -199,6 +199,7 @@ GUARD_CASES = [
     ("python3 - <<'EOF'\nimport subprocess\nsubprocess.run('git stash', shell=True)\nEOF", True),
     ("python3 - <<'EOF'\nimport os\nos.setsid()\nEOF", True),
     ('git stash push -m wip', True),
+    ('export TEAM_BIN=/b; $TEAM_BIN/team-browser.sh start http://localhost:5173', False),
 ]
 for command, expected in GUARD_CASES:
     if guard.shared_tree_denied({"tool_input": {"command": command}}, True) != expected:
@@ -1384,6 +1385,26 @@ with tempfile.TemporaryDirectory() as tmp:
         expect_hook(event, denied, f"BASE-6 {label}")
     if "BASE-6" not in hook_reason(dict(dev, **ed("a.py", "x = 1", "x = 1  # previously 0"))):
         problem(GUARD, "BASE-6 denial should name the rule")
+    # E2E-7: an e2e spec may not gain a fixed wait, a focused test or a forced action; other files and kept lines pass
+    os.makedirs(os.path.join(root, "e2e"))
+    Path(root, "e2e", "a.spec.ts").write_text("test('a', async () => {\n  await page.waitForTimeout(100);\n});\n")
+    wr = lambda path, body: {"tool_name": "Write", "tool_input": {"file_path": os.path.join(root, path), "content": body}}
+    for event, denied, label in [
+        (dict(dev, **ed("e2e/a.spec.ts", "});", "  await page.waitForTimeout(500);\n});")), True, "fixed wait"),
+        (dict(dev, **wr("tests/order.spec.ts", "test.only('x', () => {});\n")), True, "focused test"),
+        (dict(dev, **wr("e2e/b.spec.ts", "await save.click({ force: true });\n")), True, "forced click"),
+        (dict(dev, **wr("integration_test/app_test.dart", "testWidgets('x', (t) async {}, solo: true);\n")), True, "solo test in integration_test"),
+        (dict(dev, **wr(".ai-dev-team/workspace/qa-artifacts/T3/orders.spec.ts", "test.only('x', () => {});\n")), True, "draft spec in qa-artifacts"),
+        (dict(dev, **wr(".ai-dev-team/workspace/notes.spec.ts", "test.only('x', () => {});\n")), False, "team file outside qa-artifacts"),
+        (dict(dev, **ed("e2e/a.spec.ts", "});", "  await expect(page.getByText('Saved')).toBeVisible();\n});")), False, "condition wait"),
+        (dict(dev, **ed("e2e/a.spec.ts", "test('a'", "test('b'")), False, "existing fixed wait kept"),
+        (dict(dev, **wr("e2e/c.spec.ts", "// never use waitForTimeout\n")), False, "comment line"),
+        (dict(dev, **wr("src/clean.ts", "fs.rmSync(dir, { force: true }); const outfit = fit(x);\n")), False, "not a spec file"),
+        (dict(plain, **wr("e2e/d.spec.ts", "test.only('x', () => {});\n")), False, "not a team session"),
+    ]:
+        expect_hook(event, denied, f"E2E-7 {label}")
+    if "E2E-7" not in hook_reason(dict(dev, **wr("e2e/b.spec.ts", "await save.click({ force: true });\n"))):
+        problem(GUARD, "E2E-7 denial should name the rule")
 
 # 16: compact context — size budgets, short descriptions, no sentence stated in two files
 BUDGETS = {"skills/dev-team/SKILL.md": 72_000, "skills/dev-team/references/rule-packs.md": 46_000}  # bytes; other files use the defaults below
@@ -1414,6 +1435,24 @@ for path in docs:
         if key in seen and seen[key] != path:
             problem(path, f"sentence also in {seen[key].relative_to(ROOT)} — keep one copy, point to it: {key[:80]!r}")
         seen.setdefault(key, path)
+
+# team-browser.sh: with no browser running it reports `not running` (exit 1) for status and stop, refuses `open`,
+# fails cleanly without a binary, and prints its usage for an unknown action
+TEAM_BROWSER = SKILLS / "project-profiling" / "references" / "team-browser.sh"
+with tempfile.TemporaryDirectory() as tmp:
+    benv = dict(os.environ, TEAM_TOOLS=tmp, AI_DEV_TEAM_CDP_PORT="1", AI_DEV_TEAM_CHROME="/nonexistent/chrome")
+    run_tb = lambda *a: subprocess.run(["bash", str(TEAM_BROWSER), *a], env=benv, capture_output=True, text=True, timeout=60)
+    for action in ("status", "stop"):
+        got = run_tb(action)
+        if got.returncode != 1 or "not running" not in got.stdout:
+            problem(TEAM_BROWSER, f"team-browser.sh {action} with no browser must say `not running`, exit 1: {got.returncode} {got.stdout!r}")
+    if run_tb("open", "http://x").returncode != 1:
+        problem(TEAM_BROWSER, "team-browser.sh open with no browser must exit 1")
+    started = run_tb("start")
+    if started.returncode != 2 or "no Chrome" not in started.stderr:
+        problem(TEAM_BROWSER, f"team-browser.sh start with a missing binary must fail with exit 2: {started.returncode} {started.stderr!r}")
+    if run_tb("bogus").returncode != 64 or "Usage" not in run_tb("bogus").stdout:
+        problem(TEAM_BROWSER, "team-browser.sh with an unknown action must print its usage, exit 64")
 
 # pause.sh: a pause pushes the work as it is without touching the checkout, refuses a secret file, and a restore in
 # another clone (on a branch that moved on) puts the work and the worktree back

@@ -14,6 +14,7 @@ You find real defects — wrong behavior, exploitable paths, broken contracts, U
 2. **Threat model**: read the spec (and the plan if it exists) → `$TEAM_WS/02_threat-model.md` with `SEC-n` requirements — `ai-dev-team:security-review-checklist`.
 3. **Final review dimension** / **verify a finding** (Phase 5): return JSON matching the given schema; to verify, follow `ai-dev-team:code-review-checklist` → Adversarial verification.
 4. **Full audit** (whole codebase, pen-test style): `ai-dev-team:security-review-checklist` → `references/full-audit.md`.
+5. **Plan review T{id}**: qc's e2e test plan against the spec, before any spec is written — `PLAN_PASS T{id}` or `PLAN_FAIL T{id}` with the points to change in your message — qc logs them in the plan (`ai-dev-team:qa-verification` → `references/e2e-quality.md` §1–§2). Resumed later for the task's review, check qc's draft specs against the approved plan and your `E2E` checks, with `$TEAM_BIN/rule-checks.sh e2e-lint -- <draft files>`.
 
 ## Working principles
 - Read-only for code. Bash only for non-mutating commands (`git diff`, `git log`, `grep`) and, when the task changed a dependency manifest or lockfile (or in a full audit), the stack's dependency audit through `$TEAM_BIN/run-heavy.sh`. No test suites, lint or builds (`COST-2`); one specific test via the wrapper is allowed to prove a finding.

@@ -7,7 +7,8 @@ files, but commands that discard or move other people's work on the shared tree,
 detach a process from the harness are denied for everyone, a leader spawn of a team agent without an explicit `model` is denied, as are shell writes into the team files that still
 expand a backtick. Agents may not write project files through inline node / python scripts or run `sed -i` over
 several files (COST-8). A qc agent may not write project files while a reviewer or developer of the session runs (BASE-50). An edit that adds a
-comment line telling history (previously, fixed, now uses, task or round IDs) to a code file is denied (BASE-6). A leader note line in the board or decisions whose
+comment line telling history (previously, fixed, now uses, task or round IDs) to a code file is denied (BASE-6), as is one that adds a fixed
+wait, focused test or forced action to an e2e spec (E2E-7). A leader note line in the board or decisions whose
 leading time is ahead of the clock is denied (note times come from `date`). Agents may not add a third browser script to a task's `qa-artifacts/` folder within 90 minutes.
 A team agent whose context passed ~250k tokens has its next call refused once, so it writes its notes and hands over (COST-16);
 a leader past ~250k with no agent running has one turn end sent back, to hand off (dev-team Phase 0 step 7): in a
@@ -1299,6 +1300,49 @@ def history_comment(data, root):
     return None
 
 
+# E2E-7: new lines of an e2e spec file may not add a fixed wait, a focused test or a forced action.
+# Keep in step with check_e2e_lint in project-profiling/references/rule-checks.sh (its patterns up to `force`).
+# Drafts under .ai-dev-team/**/qa-artifacts/ count as specs too; the path is matched relative to the repository.
+E2E_SPEC = re.compile(r"(^|/)(e2e|playwright|cypress|integration_test)(/|$)|[._-](spec|test|e2e|cy)\.[cm]?[jt]sx?$|_test\.dart$")
+E2E_LINT = re.compile(
+    r"\bwaitForTimeout\s*\(|\bpage\.waitFor\s*\(\s*\d|\bcy\.wait\s*\(\s*\d"
+    r"|\b(test|it|describe|context|suite)\.only\s*\(|(^|[^\w.])f(it|describe)\s*\(|\bsolo\s*:\s*true"
+    r"|\.(click|dblclick|check|uncheck|fill|tap|hover|selectOption|press)\s*\([^)\n]*\bforce\s*:\s*true")
+E2E_REASON = (
+    "ai-dev-team guard (E2E-7, qa-verification e2e-quality.md): this edit adds {line!r} to an e2e spec. Specs wait "
+    "for a visible condition or a response (expect(...).toBeVisible(), waitForResponse, pumpAndSettle), never a fixed "
+    "time; a focused test (.only, fit, fdescribe, solo: true) skips the rest of the suite; a forced action hides a real "
+    "overlap or disabled state. Rewrite the line that way.")
+
+
+def e2e_lint_line(data, root):
+    """The first added line of an Edit / Write / MultiEdit on an e2e spec file that E2E_LINT matches, else None."""
+    target = _tool_target(data)
+    if not target:
+        return None
+    rel = (os.path.relpath(target, root) if inside(target, root) else target).replace(os.sep, '/')
+    if not E2E_SPEC.search(rel):
+        return None
+    if rel.split('/', 1)[0] in ALLOWED_DIRS and '/qa-artifacts/' not in rel:
+        return None
+    try:
+        with open(target, encoding='utf-8', errors='ignore') as fh:
+            current = fh.read()
+    except OSError:
+        current = ''
+    old = set(current.splitlines())
+    tool_input = data.get('tool_input') or {}
+    for edit in (tool_input.get('edits') if data.get('tool_name') == 'MultiEdit' else [tool_input]) or []:
+        if isinstance(edit, dict):
+            old.update(str(edit.get('old_string') or '').splitlines())
+    for line in _edited_text(data, current).splitlines():
+        if line in old or re.match(r"\s*(//|\*|/\*|#)", line):
+            continue
+        if E2E_LINT.search(line):
+            return line.strip()[:160]
+    return None
+
+
 NOTE_FILES = ('02_tasks.md', 'decisions.md')
 NOTE_TIME = re.compile(r"(?:^|\n|\\n|[/^|'\x22])[ \t]*-[ \t]+([01]\d|2[0-3]):([0-5]\d)\b")
 NOTE_WRITE = re.compile(r">>?|\btee\b|\b(?:perl|sed)\b[^\n]*\s-[A-Za-z]*i")
@@ -1886,6 +1930,10 @@ def main():
         line = history_comment(data, root)
         if line:
             deny(HISTORY_REASON.format(line=line))
+            return
+        line = e2e_lint_line(data, root)
+        if line:
+            deny(E2E_REASON.format(line=line))
             return
     if agent and tool in ('Bash', 'Write') and extra_script_denied(data):
         deny(SCRIPT_REASON)

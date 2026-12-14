@@ -1,4 +1,4 @@
-# Browser testing (Lightpanda → Playwright headless shell → Claude in Chrome)
+# Browser testing (Lightpanda → Playwright headless shell → team Chrome over CDP)
 
 Use for any acceptance criterion that is only observable in a browser: UI flows, screen states, responsive layout, PWA behavior (install, offline, update prompt), console errors, network calls from the frontend.
 
@@ -19,7 +19,7 @@ Classify each browser criterion first, then pick the engine. Record the engine u
 |---|---|---|
 | **Headless** — observable from DOM, JS, console or network | flows, form submit/validation, navigation/URL, text and element state, console errors, frontend network calls vs the API contract, auth redirects | **L → P → M → A** |
 | **Visual / device** — needs real rendering | responsive layout per viewport, screenshots, animation and transitions, touch targets, service worker, offline/reconnect, update prompt | **P → M → A** (skip L) |
-| **Interactive** — needs a real desktop browser or a recording a person watches | installability via Chrome's install UI, a GIF the user asked for, a flow only reproducible in the user's signed-in Chrome | **A → P** |
+| **Interactive** — needs a real desktop browser, a sign-in that lives in a browser profile, or a recording a person watches | installability via Chrome's install UI, a GIF the user asked for, a page of a system outside the project behind SSO or 2FA | **A → P** |
 
 **L. Lightpanda — lightest, headless criteria only**
 Lightpanda is a headless browser without a graphical rendering engine: it runs JS (V8), DOM, XHR/fetch, forms, clicks, cookies and network interception at a fraction of Chrome's cost, but it does not compute visual layout, so it cannot judge visuals, viewports or PWA features.
@@ -46,24 +46,23 @@ Lightpanda is a headless browser without a graphical rendering engine: it runs J
 
 **M. Playwright MCP** — when P cannot run here (no Node/npm, no network for the browser download) and `mcp__plugin_playwright_playwright__*` tools exist: load `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_fill_form`, `browser_resize`, `browser_take_screenshot`, `browser_console_messages`, `browser_network_requests`, `browser_evaluate` in one ToolSearch call and run the same procedure.
 
-**A. Claude in Chrome — interactive criteria, and last fallback**
-Uses the user's real desktop Chrome, so it is the heaviest option and is shared with the user.
-1. Invoke the `claude-in-chrome` skill (Skill tool) before any browser tool.
-2. Load all needed tools in **one** ToolSearch call:
-   `select:mcp__claude-in-chrome__tabs_context_mcp,mcp__claude-in-chrome__tabs_create_mcp,mcp__claude-in-chrome__tabs_close_mcp,mcp__claude-in-chrome__navigate,mcp__claude-in-chrome__computer,mcp__claude-in-chrome__read_page,mcp__claude-in-chrome__find,mcp__claude-in-chrome__form_input,mcp__claude-in-chrome__get_page_text,mcp__claude-in-chrome__read_console_messages,mcp__claude-in-chrome__read_network_requests,mcp__claude-in-chrome__resize_window,mcp__claude-in-chrome__gif_creator,mcp__claude-in-chrome__javascript_tool,mcp__claude-in-chrome__list_connected_browsers,mcp__claude-in-chrome__select_browser`
-3. Call `tabs_context_mcp`.
-   - Works → connected. Continue.
-   - Error / not connected → **self-connect**:
-     1. `list_connected_browsers`. One or more listed → `select_browser` (prefer the one on this machine), then `tabs_context_mcp` again.
-     2. None listed → launch Chrome in the background (`google-chrome` / `google-chrome-stable` / `chromium` on Linux, `open -a "Google Chrome"` on macOS) with the app URL, wait a few seconds, and call `list_connected_browsers` again — at most 3 checks. The Claude extension connects once Chrome is running and signed in.
-     3. Still none → the extension is not installed or not signed in. Do not keep retrying; use the next engine in the criterion's order.
+**A. Team Chrome over CDP — interactive and signed-in criteria, and last fallback**
+A desktop Chrome the team owns, one per project: its own profile under `$TEAM_TOOLS/chrome-profiles/` and its own DevTools port on 127.0.0.1, started detached from Claude Code. It keeps running and keeps its sign-ins across an account switch, a restart or a new session, needs no extension or Claude sign-in, and one project's run never stops or signs in another project's browser.
+1. `$TEAM_BIN/team-browser.sh status` (with the brief's `TEAM_STATE` exported, which names the project) → prints `endpoint: http://127.0.0.1:<port>` and `mode: window | headless` when it runs. Not running → `$TEAM_BIN/team-browser.sh start [app url]`, run directly — the one browser launch exempt from `run-heavy.sh` (`COST-1`), which would stop it when the command ends. Exit 2 (no Chrome, Chromium or curl on the machine) → next engine, and tell the leader the user can install one.
+2. A flow that needs a sign-in to a system outside the project (`BASE-29`, after the user's yes): `team-browser.sh open <url>` and report to the leader at once that the user should sign in in that window; the profile keeps the sign-in for every later check and run of this project. Exit 4 (the browser runs headless: no display when it started) → report the criterion `not-tested`, needing the user's sign-in from a session with a display; never type the user's credentials. App test logins (`test_logins`) are typed by the script, as on P.
+3. Connect with Playwright from `PLAYWRIGHT_DIR`: `const browser = await chromium.connectOverCDP(endpoint)`. Signed-in pages: `browser.contexts()[0].newPage()` (the profile's cookies); isolated scenarios: `browser.newContext({...devices['Pixel 7']})`. Close only your own pages and contexts in `finally`, then `browser.close()` (it disconnects; the browser keeps running). Never close the user's tabs. The same script shape as P (one script per task, a list of flows), run through `run-heavy.sh`.
+4. Playwright MCP may drive it when the user fixed the port (`AI_DEV_TEAM_CDP_PORT`) and started that MCP server with `--cdp-endpoint http://127.0.0.1:<that port>`.
+5. GIF or video the user asked for: Playwright `recordVideo` on a new context, or screenshots per step.
 
-**None available**: mark browser-only criteria `not-tested`, state the reason, and tell the leader what the user can enable: Lightpanda (headless criteria), Node + `npx playwright install chromium --only-shell` (visual criteria), or the Claude in Chrome extension.
+**U. Claude in Chrome — only when the user asks to use their own Chrome**
+It drives the user's own desktop Chrome through the extension, which is paired with one Claude account: an account switch disconnects it and nothing resumes it. Use it only when the user names it for this check. Invoke the `claude-in-chrome` skill first, load its tools in one ToolSearch call, call `tabs_context_mcp` (or `list_connected_browsers` → `select_browser`); not connected → report that the user must reconnect the extension and use A meanwhile.
+
+**None available**: mark browser-only criteria `not-tested`, state the reason, and tell the leader what the user can enable: Lightpanda (headless criteria), Node + `npx playwright install chromium --only-shell` (visual criteria), or Chrome / Chromium for the team browser (A).
 
 ## 2. Session rules
 - Browser budget, launches and cleanup: `ai-dev-team:dev-team` → `references/resource-budget.md` §2 and §3.
-- Claude in Chrome (A) is shared with the user: only one agent drives it at a time (the leader serializes it); never reuse tab IDs from another session; create your own tab with `tabs_create_mcp` and close it when done; only touch the user's existing tabs if the leader says the user asked for it.
-- In A, do not trigger `alert` / `confirm` / `prompt` dialogs — they freeze the extension. Before clicking anything that may open one, check with `javascript_tool`; if it uses a native dialog, test that path on P instead. If a dialog does open, stop and report that the user must dismiss it.
+- The team Chrome (A) is shared by the project's agents: each opens its own pages or contexts and closes them; the browser stays up until the leader's `team-browser.sh stop` at the end of the run, which closes only this project's browser. Agents never stop it, and its profile is never deleted or copied (it holds sign-ins).
+- Claude in Chrome (U) is the user's own browser: only one agent drives it at a time (the leader serializes it), in its own tab (`tabs_create_mcp`, closed when done), never reusing tab IDs from another session. Do not trigger `alert` / `confirm` / `prompt` there — they freeze the extension; test that path on A or P, where `page.on('dialog')` handles it.
 - Filter console output for `error|warn|Uncaught` instead of dumping everything.
 - If a tool fails 2–3 times in a row or the page does not respond, stop and report instead of looping.
 - Use only test accounts and test data; never enter real credentials or payment details.
@@ -73,35 +72,36 @@ Uses the user's real desktop Chrome, so it is the heaviest option and is shared 
 2. For each acceptance criterion in scope, write the steps before executing them (given/when/then → concrete clicks/inputs/expected observations) and classify it (section 1).
 3. Execute on the chosen engine: navigate → interact → verify the **outcome** (text, state, URL, network call, screenshot), not just that a click happened.
    - L/P/M: Playwright locators (`getByRole`, `getByText`) and `expect`-style assertions in the script, or the MCP equivalents.
-   - A: `find` + `computer` click/type or `form_input`, verify with `read_page` / `get_page_text` / screenshot.
+   - A: the same Playwright locators and assertions over the CDP connection.
 4. After each flow: check console errors/warnings and network traffic (failed requests, unexpected 4xx/5xx, request/response shapes vs the design contract).
-5. Evidence for multi-step flows: Playwright video (`recordVideo`) or screenshots per step on P; `gif_creator` on A (capture extra frames before and after actions). Name files meaningfully (e.g. `T3_checkout_mobile.webm`) under `$TEAM_WS/qa-artifacts/`.
-6. Stop the dev server and any browser process you started.
+5. Evidence for multi-step flows: Playwright video (`recordVideo`) or screenshots per step on P and A. Name files meaningfully (e.g. `T3_checkout_mobile.webm`) under `$TEAM_WS/qa-artifacts/`.
+6. Stop the dev server and any browser process you started — except the team Chrome (A), which the leader stops at the end of the run.
 
 ## 4. Mobile-first viewports
-Run every UI criterion at mobile first, then desktop (`page.setViewportSize` / device descriptors on P, `browser_resize` on M, `resize_window` on A). Every width tier and every theme is checked in one sweep run — `ai-dev-team:dev-team` → `references/resource-budget.md` §3. The profile's `ui_widths` replace this default list:
+Run every UI criterion at mobile first, then desktop (`page.setViewportSize` / device descriptors on P and A, `browser_resize` on M). Every width tier and every theme is checked in one sweep run — `ai-dev-team:dev-team` → `references/resource-budget.md` §3. The profile's `ui_widths` replace this default list:
 - Mobile: 390×844 (also 360×800 for narrow Android when layout is tight); use `isMobile` + `hasTouch` device descriptors on P
 - Tablet (if the spec mentions it): 768×1024
 - Desktop: 1280×800
 Check at each size the correct shell (bottom nav vs sidebar) and the UI-spec states (step 4 of the skill). Overflow, touch targets and empty space are the `SWEEP` and `COMPACT` checks with worst-case content, mobile cells also at font scale 130% and 200% (`resource-budget.md` §3, `ai-dev-team:pwa-headless-ui` → `references/compact-layout.md` §7).
 
-## 5. PWA checks in the browser (P on Chromium, A as fallback)
+## 5. PWA checks in the browser (P on Chromium, A for the install UI)
 - Manifest and service worker: `page.evaluate(() => navigator.serviceWorker.getRegistration())` resolves with an active worker (or `context.serviceWorkers()`); `link[rel=manifest]` present.
 - Offline and reconnect: after first load, `context.setOffline(true)` (or block the API host with `page.route`) → app shell renders and screens show the designed offline banner/screen; `context.setOffline(false)` → the app reconnects to the same screen by itself (`ai-dev-team:pwa-headless-ui` → `references/connectivity.md` §10).
 - Update prompt: rebuild with a change, reload → prompt appears and applies.
 - Installability: verified on A via Chrome's install UI, or recorded as `manual` if not automatable.
 
 ## 6. Evidence & reporting
-Add to the QC report per criterion: engine used (L/P-chromium/P-webkit/M/A, plus the confirming engine when an L failure was re-run), viewport/device, steps, observed result, artifact path (video/screenshot/GIF), console/network findings. Browser defects use the standard defect format with the artifact as evidence.
+Add to the QC report per criterion: engine used (L/P-chromium/P-webkit/M/A/U, plus the confirming engine when an L failure was re-run), viewport/device, steps, observed result, artifact path (video/screenshot/GIF), console/network findings. Browser defects use the standard defect format with the artifact as evidence.
 
 ## 7. Failure handling
 | Situation | Action |
 |---|---|
 | Lightpanda not installed, crashes, or lacks an API the page needs | Continue on P; note it in the report |
-| Playwright browser cannot be installed (no network, no Node) | Use M, then A; note it in the report |
+| Playwright browser cannot be installed (no network, no Node) | Use M; note it in the report |
 | WebKit system libraries missing | Report the WebKit criteria `not-run` with the install command for the user |
-| Claude in Chrome extension not connected after self-connect | Use the next engine in the criterion's order, or `not-tested` for interactive-only criteria |
+| Team Chrome cannot start (exit 2: no Chrome / Chromium; exit 3: no answer, log in `$TEAM_TOOLS/chrome-profiles/<key>.log`; exit 75: another agent's start of it did not finish — run `status` once) | Use the next engine in the criterion's order, or `not-tested` for interactive-only criteria with the reason |
+| A page needs the user's sign-in in the team Chrome | `team-browser.sh open <url>`, tell the leader at once; check the other criteria meanwhile |
 | Page doesn't load / dev server fails | Capture the server log, report `QC_BLOCKED` |
-| Native dialog froze Chrome (A) | Stop; report that the user must dismiss it in Chrome |
+| Native dialog froze Claude in Chrome (U) | Stop; report that the user must dismiss it in Chrome |
 | Flaky step (timing) | Wait for a concrete condition (text/element) and rerun once; then classify (`COST-21`) and quarantine a flake (`COST-28`) |
 | Waiting for a queued heavy command | Run `run-heavy.sh` in the foreground — it queues by itself; no `sleep` or `pgrep` loops (`COST-3`) |

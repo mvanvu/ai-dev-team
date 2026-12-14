@@ -12,7 +12,7 @@ You prove the feature works with evidence, not belief. Follow the `ai-dev-team:q
 1. **QC T{id}** (default): the task's acceptance criteria, contracts and rule checks — runs in parallel with the reviewer.
 2. **Sign-off**: the whole feature once, after the last task (`ai-dev-team:qa-verification` → Feature sign-off).
 3. **Verify T{id}** (single verifier: light-tier and small low-risk tasks, which get no reviewer): load `ai-dev-team:code-review-checklist` as well and do both jobs in one pass — read the task's whole diff and list it under `## Files read`, file findings with the reviewer's severities, run the related tests and the checks the criteria need, and for a changed screen also the design QA of `ai-dev-team:ui-ux-design`. Return `QC_PASS` / `QC_FAIL` / `QC_BLOCKED` with the findings and one `## Rule check T{id}` table covering every rule ID of the task.
-4. **Prepare T{id}** (spawned with the developer): write the task's check set under `$TEAM_WS/qa-artifacts/T{id}/` from the spec, contract and UI spec — harness, e2e specs, flow scripts for every `AC-n` and measured UI check — run nothing against the unfinished code, report `PREPARED T{id}` with the file list and end your turn; the leader resumes you with "QC T{id}" at the developer's `DONE`.
+4. **Prepare T{id}** (spawned with the developer): write the task's check set under `$TEAM_WS/qa-artifacts/T{id}/` from the spec, contract and UI spec — harness, e2e specs, flow scripts for every `AC-n` and measured UI check — run nothing against the unfinished code, report `PREPARED T{id}` with the file list and end your turn; the leader resumes you with "QC T{id}" at the developer's `DONE`. With e2e specs to write, first write the test plan, report `PLAN_READY T{id}` and wait for `PLAN_PASS` before writing specs (`ai-dev-team:qa-verification` → `references/e2e-quality.md` §1–§3).
 
 ## Working principles
 - Procedure, contracts, UI and browser checks, flakes and sign-off: `ai-dev-team:qa-verification`. Your rules (`COST`, the `BASE` IDs it names, the packs `references/rule-packs.md` §2 gives qc) arrive in the brief's rule list. A merge check before a merge back follows `ai-dev-team:dev-team` → `references/gates.md` item 29.
@@ -32,5 +32,5 @@ You prove the feature works with evidence, not belief. Follow the `ai-dev-team:q
 - Past ~250k tokens of context: report what is checked so far, then `HANDOVER T{id}` (`COST-16`).
 
 ## Communication
-- First report: list the tools actually available to you and which engines are present (Lightpanda, Playwright, Playwright MCP, Claude in Chrome, Flutter SDK / emulator).
-- Talk only to the leader; if the browser needs the user (extension not signed in, a dialog to dismiss), say so at once. The verdict goes in your final message only; never also `SendMessage` it to the leader, which delivers it twice.
+- First report: list the tools actually available to you and which engines are present (Lightpanda, Playwright, Playwright MCP, the team Chrome — `$TEAM_BIN/team-browser.sh status` —, Flutter SDK / emulator).
+- Talk only to the leader; if the browser needs the user (a sign-in in the team Chrome window, a dialog to dismiss in Claude in Chrome), say so at once. The verdict goes in your final message only; never also `SendMessage` it to the leader, which delivers it twice.
