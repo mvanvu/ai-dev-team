@@ -77,6 +77,23 @@ function shownWindows(): { name: string; pct: number; until: string }[] {
   }))
 }
 
+// the quota after an account in the list: " │ 5h 42% ⏳3:40 PM · 7d 12% · Fable 30%", the note's age past an hour, or
+// "quota unknown" without windows (same text as `ai-dev-team list`)
+function quotaText(list: Window[] | undefined, at: number | undefined): string {
+  const parts = ['five_hour', 'seven_day', 'fable'].map(kind => {
+    const w = list?.find(x => x.kind === kind)
+    if (!w) return ''
+    const resets = w.resetsAt ? new Date(w.resetsAt).getTime() : NaN
+    if (!isNaN(resets) && resets <= Date.now()) return `${SHORT[kind]} 0%`
+    const clock = resetClock(w.resetsAt)
+    return `${SHORT[kind]} ${Math.max(0, Math.min(100, Math.round(w.pct)))}%${clock ? ` ⏳${clock}` : ''}`
+  }).filter(Boolean)
+  if (!parts.length) return ' │ quota unknown'
+  const hours = typeof at === 'number' ? Math.floor((Date.now() - at) / 3_600_000) : 0
+  const age = hours >= 1 ? ` (as of ${hours > 48 ? `${Math.floor(hours / 24)}d` : `${hours}h`} ago)` : ''
+  return ` │ ${parts.join(' · ')}${age}`
+}
+
 async function fetchUsage($: any, now = false): Promise<void> {
   if (!now && Date.now() < usageNext) return
   usageNext = Date.now() + USAGE_EVERY
@@ -375,11 +392,20 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
       const list = await accounts($)
       // the id beside a name two accounts share, so `ai-dev-team remove <id>` or `ai-dev-team tidy` can tell them apart
       const shared = (list.find(a => a.id === 'default')?.email ?? '').toLowerCase()
-      const rows = list.map(a =>
+      const quotas = await Promise.all(list.map(async a => {
+        const live = ['five_hour', 'seven_day', 'fable']
+          .map(kind => windows.find(w => w.kind === kind) ?? apiWindows.find(w => w.kind === kind))
+          .filter((w): w is Window => !!w)
+        if (a.id === account && live.length) return quotaText(live, Date.now())
+        const note = await readJson<{ at?: number; email?: unknown; windows?: Window[] }>($, `${root}/.quota/${a.id}.json`, {})
+        const mine = typeof note.email === 'string' && note.email.toLowerCase() === a.email.toLowerCase()
+        return mine && Array.isArray(note.windows) ? quotaText(note.windows, note.at) : quotaText(undefined, undefined)
+      }))
+      const rows = list.map((a, i) =>
         `${a.id === account ? '●' : '○'} ${a.name}${star(a.id)}${a.email && a.email !== a.name ? ` (${a.email})` : ''}` +
         `${list.filter(b => b.name === a.name).length > 1 ? ` [${a.id}]` : ''}` +
         `${a.id === 'default' ? ', the shared login' : shared && a.email.toLowerCase() === shared ? ', same Claude account as ⭐' : ''}` +
-        `${a.signedIn ? '' : `, not signed in: ai-dev-team login "${a.name}"`}`)
+        `${a.signedIn ? '' : `, not signed in: ai-dev-team login "${a.name}"`}${quotas[i]}`)
       // ai-dev-team tidy removes extra folders of one Claude account; the shared login is never one of them
       const folders = list.filter(a => a.id !== 'default' && a.email).map(a => a.email.toLowerCase())
       const twins = new Set(folders).size < folders.length ? ['repeated accounts: ai-dev-team tidy in a terminal removes the extra folders'] : []

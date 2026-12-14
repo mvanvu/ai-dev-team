@@ -24,6 +24,7 @@ Verifies that cross-references between agents, skills and reference files still 
 Usage: python3 scripts/check-plugin.py   (exit 0 clean, 1 problems)
 """
 import importlib.util
+from datetime import datetime, timezone
 import json
 import os
 import pty
@@ -631,7 +632,7 @@ with tempfile.TemporaryDirectory() as tmp:
         problem(LAUNCHER, f"ai-dev-team login without a name: {login.returncode} {login.stdout!r} {login.stderr!r}")
     if run("rename", "work.person@example.com", "Work").returncode != 0 or names("resolve", "work").stdout.strip() != "work.person":
         problem(LAUNCHER, "ai-dev-team rename should name the account, and the name should find it")
-    if run("list").stdout.splitlines() != ["x ⭐, the shared login, the default", "Work (work.person@example.com)"]:
+    if [l.split(" \u2502 ")[0] for l in run("list").stdout.splitlines()] != ["x ⭐, the shared login, the default", "Work (work.person@example.com)"]:
         problem(LAUNCHER, f"ai-dev-team list: {run('list').stdout!r}")
     # the picker is a menu of the signed-in accounts other than the default: arrows move (and stop at the ends), Enter
     # picks, q cancels, and it needs a terminal
@@ -643,7 +644,7 @@ with tempfile.TemporaryDirectory() as tmp:
     picked = run_tty(down + down + down + up + "\n", "default")
     if picked.returncode != 0 or "Default now: x" not in picked.stdout or "\x1b[7m> spare2" not in picked.stderr \
             or "  Work (work.person@example.com)" not in picked.stderr or "shared login" in picked.stderr or names("default").stdout.strip() != "spare2" \
-            or run("list").stdout.splitlines() != ["x ⭐, the shared login", "spare", "spare2, the default", "Work (work.person@example.com)"]:
+            or [l.split(" \u2502 ")[0] for l in run("list").stdout.splitlines()] != ["x ⭐, the shared login", "spare", "spare2, the default", "Work (work.person@example.com)"]:
         problem(LAUNCHER, f"ai-dev-team default menu: {picked.returncode} {picked.stdout!r} {picked.stderr!r}")
     kept = run_tty("q", "default")
     if kept.returncode != 0 or "stays spare2" not in kept.stdout or "> x ⭐, the shared login" not in kept.stderr \
@@ -871,6 +872,28 @@ with tempfile.TemporaryDirectory() as tmp:
     if not any("[work-2]" in line for line in shown) or not any("[spare]" in line for line in shown) \
             or any("[work]" in line for line in shown):
         problem(LAUNCHER, f"team-accounts.py show: the id goes beside a name two accounts share, only there: {shown}")
+    qnow = time.time() * 1000
+    hour = 3600 * 1000
+    iso = lambda ms: datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat()
+    fresh = {"email": "X@example.com", "at": qnow - 60000, "windows": [
+        {"kind": "fable", "pct": 30, "resetsAt": iso(qnow + 3 * hour)},
+        {"kind": "five_hour", "pct": 42, "resetsAt": iso(qnow + 30 * 60000)},
+        {"kind": "seven_day", "pct": 12, "resetsAt": iso(qnow - 1000)}]}
+    qfresh = ta.quota_text(fresh, "x@example.com", qnow)
+    qhalf = ta.quota_text({"email": "x@example.com", "at": qnow, "windows": [{"kind": "five_hour", "pct": 42.5}]}, "x@example.com", qnow)
+    if qhalf != " \u2502 5h 43%":
+        problem(LAUNCHER, f"team-accounts.py quota_text: a half rounds up like the hook: {qhalf}")
+    qstale = ta.quota_text(dict(fresh, at=qnow - 3 * hour), "x@example.com", qnow)
+    qdays = ta.quota_text(dict(fresh, at=qnow - 72 * hour), "x@example.com", qnow)
+    if not re.fullmatch(r" │ 5h 42% ⏳[^ ]+ [AP]M · 7d 0% · Fable 30% ⏳.+", qfresh) or "as of" in qfresh:
+        problem(LAUNCHER, f"team-accounts.py quota_text: windows in order, a reset one at 0% with no clock, no age when fresh: {qfresh}")
+    if not qstale.endswith(" (as of 3h ago)") or not qdays.endswith(" (as of 3d ago)"):
+        problem(LAUNCHER, f"team-accounts.py quota_text: a note older than an hour shows its age: {qstale} {qdays}")
+    if any(ta.quota_text(n, "x@example.com", qnow) != " │ quota unknown"
+           for n in ({}, {"email": "x@example.com", "windows": []}, dict(fresh, email="other@example.com"))):
+        problem(LAUNCHER, "team-accounts.py quota_text: no note, no windows or another e-mail shows quota unknown")
+    if not any(line.startswith("Work") and "quota unknown" in line for line in shown):
+        problem(LAUNCHER, f"team-accounts.py show: every account line carries its quota: {shown}")
     if settled != "home" or (tstate / "account-9").exists() or not (tstate / "home" / ta.MARK).exists():
         problem(LAUNCHER, f"team-accounts.py settle: a sign-in to an account a folder holds takes that folder's place: {settled}")
     if twins.remove("spare") != 0 or (tstate / "spare").exists() or not (tshared / "projects" / "keep.txt").exists():

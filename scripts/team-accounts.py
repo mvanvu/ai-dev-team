@@ -40,6 +40,7 @@ usage: team-accounts.py <state> <shared global config> <command> [args]
 """
 import glob
 import json
+import math
 import os
 import re
 import sys
@@ -345,6 +346,7 @@ class Accounts:
                 line += ', the default'
             if not self.signed_in(account):
                 line += ', not signed in'
+            line += quota_text(self.note(account), email, time.time() * 1000)
             lines.append(line)
         return lines
 
@@ -395,6 +397,60 @@ def parse_ms(stamp):
         return datetime.fromisoformat(str(stamp).replace('Z', '+00:00')).timestamp() * 1000
     except (TypeError, ValueError):
         return None
+
+
+QUOTA_SHORT = (('five_hour', '5h'), ('seven_day', '7d'), ('fable', 'Fable'))
+WEEKDAYS = ('Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat')
+MONTH_NAMES = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
+
+
+# when a window resets, on the local clock: "3:40 PM", "tomorrow 9:00 AM", "Mon 9:00 AM", "Dec 17 9:00 AM"
+def reset_clock(resets_ms, now):
+    from datetime import datetime
+    if resets_ms is None or resets_ms <= now:
+        return ''
+    at, cur = datetime.fromtimestamp(resets_ms / 1000), datetime.fromtimestamp(now / 1000)
+    clock = f'{at.hour % 12 or 12}:{at.minute:02d} {"AM" if at.hour < 12 else "PM"}'
+    days = (at.date() - cur.date()).days
+    if days <= 0:
+        return clock
+    if days == 1:
+        return f'tomorrow {clock}'
+    if days < 7:
+        return f'{WEEKDAYS[(at.weekday() + 1) % 7]} {clock}'
+    return f'{MONTH_NAMES[at.month - 1]} {at.day} {clock}'
+
+
+# the quota shown after an account in a list: " | 5h 42% (reset clock) | 7d 12% | Fable 30%", with the note's age past
+# an hour, or "quota unknown" when the note is missing, empty or belongs to another e-mail
+def quota_text(note, email, now):
+    unknown = ' │ quota unknown'
+    if not isinstance(note, dict) or not note.get('email') or str(note['email']).lower() != (email or '').lower():
+        return unknown
+    by_kind = {w.get('kind'): w for w in note.get('windows') or [] if isinstance(w, dict)}
+    parts = []
+    for kind, short in QUOTA_SHORT:
+        window = by_kind.get(kind)
+        if not window:
+            continue
+        resets = parse_ms(window.get('resetsAt'))
+        if resets is not None and resets <= now:
+            parts.append(f'{short} 0%')
+            continue
+        try:
+            pct = max(0, min(100, math.floor(float(window.get("pct") or 0) + 0.5)))
+        except (TypeError, ValueError):
+            continue
+        clock = reset_clock(resets, now)
+        parts.append(f'{short} {pct}%' + (f' ⏳{clock}' if clock else ''))
+    if not parts:
+        return unknown
+    text = ' │ ' + ' · '.join(parts)
+    at = note.get('at')
+    if isinstance(at, (int, float)) and now - at > 60 * 60 * 1000:
+        hours = int((now - at) // (60 * 60 * 1000))
+        text += f' (as of {hours // 24}d ago)' if hours > 48 else f' (as of {hours}h ago)'
+    return text
 
 
 # the highest share of a quota window still running on the account's note; None while one is spent
