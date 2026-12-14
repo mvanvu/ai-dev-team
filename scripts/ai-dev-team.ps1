@@ -184,8 +184,10 @@ switch ($first) {
   { $_ -in '-h', '--help', 'help' } {
     @'
 usage: ai-dev-team [--account <account>] [claude options...]   run Claude Code on an account (without --account: the
-                                              default account, at first the shared login)
-       ai-dev-team default                    pick the default account from the signed-in ones
+                                              one run last, else the default account, at first the shared login;
+                                              when it is at 90% or more of its 5h or 7d quota and another one has
+                                              room, a menu offers that one)
+       ai-dev-team default                    pick the default account from the signed-in ones (also the next start)
        ai-dev-team update                     update the ai-dev-team plugin (and this launcher) now
        ai-dev-team login [<name>]             sign an account in (the browser opens); without a name it is named by
                                               its Claude e-mail; with the name of an existing account, or as a Claude
@@ -310,11 +312,25 @@ for ($i = 0; $i -lt $argv.Count; $i++) {
   elseif ($a -like '--account=*') { $account = $a.Substring(10) }
   else { $rest.Add($a) }
 }
-if (-not $account) { $account = [string](Invoke-Names default) }
+$offer = $false
+if (-not $account) { $account = [string](Invoke-Names last); $offer = $true }
 $found = [string](Invoke-Names resolve $account)
 if ($script:NamesCode -eq 2) { exit 2 }
 if (-not $found) { Fail "no account $account (ai-dev-team list)" }
 $account = $found
+# a fresh start in a terminal on an account nearly spent: offer one with room (a restart names its account, so it never
+# asks, and no one answers a print run)
+if ($rest -contains '-p' -or $rest -contains '--print') { $offer = $false }
+if ($offer -and -not [Console]::IsInputRedirected) {
+  $line = [string](Invoke-Names start-offer $account)
+  if ($line) {
+    $ownQuota, $other, $otherName, $otherQuota = $line.Split([char]0x1f)
+    $ownName = [string](Invoke-Names name $account)
+    [Console]::Error.WriteLine("$ownName is at 90% or more of its quota. Start on another account? " + [char]0x2191 + '/' +
+      [char]0x2193 + " moves, Enter picks, Esc keeps $ownName")
+    if ((Select-FromMenu @("Switch to $otherName $otherQuota", "Keep $ownName $ownQuota")) -eq 0) { $account = $other }
+  }
+}
 
 # what a restart keeps of the first command line: options and their values, never a prompt or another session
 $keep = New-Object System.Collections.Generic.List[string]
@@ -360,6 +376,8 @@ while ($true) {
     }
   }
   Invoke-Names approve-moves $account (Get-Location).Path | Out-Null
+  # the next start without --account runs this account again (a switch moves it along)
+  Invoke-Names set-last $account | Out-Null
   Set-Config $configDir
   # once the session asks for a switch, a hidden watcher stops Claude Code and every process under it (agents,
   # background shells, builds): its own exit asks a person about running tasks, and no one answers while they are away

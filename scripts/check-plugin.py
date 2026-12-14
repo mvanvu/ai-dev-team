@@ -695,6 +695,29 @@ with tempfile.TemporaryDirectory() as tmp:
     names("set-default", "default")
     if started != f"work.person|{work}|hello":
         problem(LAUNCHER, f"ai-dev-team without --account must start the default account: {started}")
+    # without --account the launcher starts the account run last; in a terminal, one at 90% or more of its 5h or 7d
+    # quota offers a signed-in account with room (Enter switches, Esc keeps), and a print run or --account never asks
+    run("--account", "work.person", "x")
+    run("hi")
+    if log.read_text().splitlines()[-1] != f"work.person|{work}|hi":
+        problem(LAUNCHER, f"ai-dev-team without --account must start the account run last: {log.read_text().splitlines()[-1]}")
+    (state / ".quota").mkdir(exist_ok=True)
+    for acc, mail, pct in (("default", "x", 10), ("work.person", "work.person@example.com", 95)):
+        (state / ".quota" / f"{acc}.json").write_text(json.dumps({"email": mail, "at": time.time() * 1000, "windows": [
+            {"kind": "five_hour", "pct": pct, "resetsAt": "2999-01-01T00:00:00Z"}]}))
+    switched = run_tty("\n", "one")
+    names("set-last", "work.person")
+    kept = run_tty("\x1b", "two")
+    printed = run_tty("\n", "-p", "three")
+    started = log.read_text().splitlines()[-3:]
+    if started != [f"default|shared|one", f"work.person|{work}|two", f"work.person|{work}|-p three"] \
+            or "Work is at 90% or more" not in switched.stderr or "90% or more" not in kept.stderr or "90% or more" in printed.stderr:
+        problem(LAUNCHER, f"ai-dev-team start offer: {started} {switched.stderr!r} {kept.stderr!r}")
+    if "\x1b[7m> Switch to x" not in switched.stderr or "Keep Work" not in switched.stderr or "5h 95%" not in switched.stderr:
+        problem(LAUNCHER, f"ai-dev-team start offer menu: {switched.stderr!r}")
+    for acc in ("default", "work.person"):
+        (state / ".quota" / f"{acc}.json").unlink()
+    names("set-last", "default")
     # every pair of signed-in logins is approved in the config of the account about to start, nothing else changes
     for path, user, org in [(home / ".claude.json", "u0", "o0"), (work / ".claude.json", "u1", "o1")]:
         data = json.loads(path.read_text())
@@ -762,6 +785,31 @@ with tempfile.TemporaryDirectory() as tmp:
     log_path.write_text(hit())  # a limit of the resumed conversation's past
     (lshared / "projects" / "-p" / "sess-other-2.jsonl").write_text("")
     accts = ta.Accounts(str(lstate), str(lw / "global.json"))
+    # the start offer weighs only the 5h and 7d windows still running, and picks a signed-in account with room;
+    # the account run last falls back to the default one once its folder is signed out
+    so = Path(tmp) / "start"
+    (so / ".quota").mkdir(parents=True)
+    for acc, kind, pct in (("near", "five_hour", 93), ("roomy", "seven_day", 20), ("full", "seven_day", 91), ("fab", "fable", 99)):
+        (so / acc).mkdir()
+        (so / acc / ta.MARK).write_text("")
+        (so / ".quota" / f"{acc}.json").write_text(json.dumps({"email": f"{acc}@example.com", "at": time.time() * 1000,
+                                                              "windows": [{"kind": kind, "pct": pct, "resetsAt": "2999-01-01T00:00:00Z"}]}))
+    sa = ta.Accounts(str(so), str(so / "global.json"))
+    snow = time.time() * 1000
+    offers = [ta.start_offer(sa, acc, snow) for acc in ("near", "roomy", "fab")]
+    (so / ".quota" / "near.json").write_text(json.dumps({"email": "near@example.com", "windows": [
+        {"kind": "five_hour", "pct": 99, "resetsAt": "2000-01-01T00:00:00Z"}]}))
+    reset = ta.start_offer(sa, "near", snow)
+    lasts = [sa.last()]
+    sa.set_last("near")
+    lasts.append(sa.last())
+    (so / "near" / ta.MARK).unlink()
+    lasts.append(sa.last())
+    sa.set_default("roomy")
+    lasts.append(sa.last())
+    if not offers[0] or offers[0][1] != "roomy" or "5h 93%" not in offers[0][0] or offers[1:] != [None, None] or reset is not None \
+            or lasts != ["default", "near", "default", "roomy"]:
+        problem(LAUNCHER, f"team-accounts.py start offer / last account: {offers} {reset} {lasts}")
     sw = lw / "switch.json"
     def watch(lines, rounds=30, stall=120):
         def later():
@@ -958,6 +1006,7 @@ with tempfile.TemporaryDirectory() as tmp:
         "esac\n"
         "exit 3\n")
     crashing.chmod(0o755)
+    names("set-last", "default")  # the switch above left work.person as the account run last
     crashed = subprocess.run(["bash", str(LAUNCHER)], capture_output=True, text=True, timeout=60,
                              env=dict(env, AI_DEV_TEAM_BIN=str(crashing), CLOG=str(clog), AI_DEV_TEAM_RESTART_DELAY="0"))
     if crashed.returncode != 0 or clog.read_text().splitlines() != ["default|", "default|--resume abcd1234-aaaa carry on"]:

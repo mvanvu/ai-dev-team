@@ -3,8 +3,8 @@
 An account is a folder under the accounts state folder; its id is the folder name, `default` is the shared login.
 What the user sees and types is its name: the label set with `rename`, else the e-mail of the Claude account its
 credential belongs to, else the id. Every command takes an id, a name or an e-mail. Labels live in
-`<state>/.names.json`. The account the launcher starts when no `--account` is given is the id in `<state>/.default`,
-else the shared login.
+`<state>/.names.json`. The account the launcher starts when no `--account` is given is the last one it ran (the id in
+`<state>/.last`), else the default one (`<state>/.default`), else the shared login.
 
 An account's identity is its credential's, never the `oauthAccount` its `.claude.json` records: that record is only
 written at a sign-in, so a credential replaced later (another `/login`, a session that saved an older copy of the
@@ -17,8 +17,14 @@ usage: team-accounts.py <state> <shared global config> <command> [args]
   resolve <query>             print the id, exit 1 when none matches, 2 when the name or e-mail fits several
   list                        one line per account: id, name, e-mail, signed-in, default (separated by \x1f: a tab
                               would fold an empty field away in a shell read)
-  default                     print the id of the account started when no --account is given
-  set-default <id>            make <id> that account (`default`: the shared login)
+  default                     print the id of the default account
+  set-default <id>            make <id> the default account (`default`: the shared login) and the one started next
+  last                        print the id of the account started when no --account is given: the last one run while
+                              its folder is there and signed in, else the default one
+  set-last <id>               record <id> as the account run last
+  start-offer <id>            at a fresh start: when a 5h or 7d window of <id> runs at NEAR or past it and another
+                              signed-in account has room, print <id>'s quota, the other's id, name and quota
+                              (\x1f-separated); nothing otherwise
   name <id>                   print the name
   rename <query> <new name>   set the label (exit 1: no such account, 2: name taken or not allowed)
   new-id                      a free id for an account being signed in
@@ -84,6 +90,7 @@ class Accounts:
         self.shared_global = shared_global
         self.names_path = os.path.join(state, '.names.json')
         self.default_path = os.path.join(state, '.default')
+        self.last_path = os.path.join(state, '.last')
 
     def ids(self):
         found = ['default']
@@ -103,9 +110,30 @@ class Accounts:
             return 'default'
         return account if account in self.ids() else 'default'
 
+    # the account run last; the default one when none was recorded, or its folder was removed or signed out
+    def last(self):
+        try:
+            with open(self.last_path, encoding='utf-8') as fh:
+                account = fh.read().strip()
+        except OSError:
+            return self.default()
+        return account if account in self.ids() and self.signed_in(account) else self.default()
+
+    def set_last(self, account):
+        if account not in self.ids():
+            return 1
+        os.makedirs(self.state, exist_ok=True)
+        tmp = f'{self.last_path}.{os.getpid()}.tmp'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            fh.write(account + '\n')
+        os.replace(tmp, self.last_path)
+        return 0
+
     def set_default(self, account):
         if account not in self.ids():
             return 1
+        # a newly picked default is the account the next start runs
+        self.set_last(account)
         if account == 'default':
             try:
                 os.remove(self.default_path)
@@ -495,17 +523,30 @@ def pick(accounts, account, now):
             write_json(note_path, note)
         except OSError:
             pass
+    best = best_other(accounts, account, now, lambda other: now - float(tried.get(other) or 0) < RETRY_MS)
+    if best:
+        switches.append(now)
+    try:
+        write_json(path, {'enabled': True, 'tried': tried, 'switches': switches})
+    except OSError:
+        pass
+    return best
+
+
+# the signed-in account to move to from <account>, or None: the same company's first, then one whose quota note is
+# current, then the one with the most quota left; skip(other) and a load at or past `limit` rule one out
+def best_other(accounts, account, now, skip=lambda other: False, limit=None):
     best = None
     # another folder signed in to the same Claude account shares its quota: moving there gains nothing
     own = accounts.email(account).lower()
     company = accounts.company(account)
     for other in accounts.ids():
-        if other == account or not accounts.signed_in(other) or now - float(tried.get(other) or 0) < RETRY_MS:
+        if other == account or not accounts.signed_in(other) or skip(other):
             continue
         if own and accounts.email(other).lower() == own:
             continue
         load = spent(accounts, other, now)
-        if load is None:
+        if load is None or (limit is not None and window_load(accounts, other, now) >= limit):
             continue
         # a note no session refreshed lately (a signed-out or unused login) shows an old or no figure: it ranks after
         # every account whose figure is current, so a working login is never passed over for a guess
@@ -515,13 +556,41 @@ def pick(accounts, account, now):
                 0 if isinstance(at, (int, float)) and now - at < FRESH_MS else 1, load)
         if best is None or rank < best[1]:
             best = (other, rank)
-    if best:
-        switches.append(now)
-    try:
-        write_json(path, {'enabled': True, 'tried': tried, 'switches': switches})
-    except OSError:
-        pass
     return best[0] if best else None
+
+
+START_KINDS = ('five_hour', 'seven_day')  # the windows a fresh start weighs (the Fable one only matters on Fable)
+
+
+# the highest share of the account's 5h and 7d windows still running; 0 when its note is another login's or missing
+def window_load(accounts, account, now):
+    note = accounts.note(account)
+    email = accounts.email(account)
+    if not note.get('email') or not email or str(note['email']).lower() != email.lower():
+        return 0
+    worst = 0
+    for window in note.get('windows') or []:
+        if not isinstance(window, dict) or window.get('kind') not in START_KINDS:
+            continue
+        resets = parse_ms(window.get('resetsAt'))
+        if resets is None or resets > now:
+            try:
+                worst = max(worst, float(window.get('pct') or 0))
+            except (TypeError, ValueError):
+                continue
+    return worst
+
+
+# what a fresh start offers when the account it would run is nearly spent: (own quota, other id, other name, other
+# quota), or None when the account has room or no other one does
+def start_offer(accounts, account, now):
+    if window_load(accounts, account, now) < NEAR:
+        return None
+    other = best_other(accounts, account, now, limit=NEAR)
+    if not other:
+        return None
+    return (quota_text(accounts.note(account), accounts.email(account), now), other, accounts.name(other),
+            quota_text(accounts.note(other), accounts.email(other), now))
 
 
 # the conversation the launcher's Claude Code process runs: the session note of the first process started in cwd
@@ -677,6 +746,16 @@ def main(argv):
         return 0
     if command == 'set-default' and len(args) == 1:
         return accounts.set_default(args[0])
+    if command == 'last':
+        print(accounts.last())
+        return 0
+    if command == 'set-last' and len(args) == 1:
+        return accounts.set_last(args[0])
+    if command == 'start-offer' and len(args) == 1:
+        offer = start_offer(accounts, args[0], time.time() * 1000)
+        if offer:
+            print('\x1f'.join(' '.join(str(part).split()) for part in offer))
+        return 0
     if command == 'name' and args:
         print(accounts.name(args[0]))
         return 0

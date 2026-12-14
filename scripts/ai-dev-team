@@ -33,8 +33,10 @@ umask 077
 usage() {
   cat <<'EOF'
 usage: ai-dev-team [--account <account>] [claude options...]   run Claude Code on an account (without --account: the
-                                              default account, at first the shared login)
-       ai-dev-team default                    pick the default account from the signed-in ones
+                                              one run last, else the default account, at first the shared login;
+                                              when it is at 90% or more of its 5h or 7d quota and another one has
+                                              room, a menu offers that one)
+       ai-dev-team default                    pick the default account from the signed-in ones (also the next start)
        ai-dev-team update                     update the ai-dev-team plugin (and this launcher) now
        ai-dev-team login [<name>]             sign an account in (the browser opens); without a name it is named by
                                               its Claude e-mail; with the name of an existing account, or as a Claude
@@ -253,8 +255,26 @@ while [ $# -gt 0 ]; do
     *) args+=("$1"); shift ;;
   esac
 done
-[ -n "$account" ] || account=$(names default)
+offer=
+if [ -z "$account" ]; then
+  account=$(names last)
+  offer=1
+fi
 account=$(names resolve "$account") || { [ $? -eq 2 ] && exit 2; die "no account $account (ai-dev-team list)"; }
+# a fresh start in a terminal on an account nearly spent: offer one with room (a restart names its account, so it never
+# asks, and no one answers a print run)
+for a in ${args[@]+"${args[@]}"}; do case $a in -p | --print) offer= ;; esac; done
+if [ -n "$offer" ] && [ -t 0 ]; then
+  IFS=$'\x1f' read -r own_quota other other_name other_quota < <(names start-offer "$account" 2>/dev/null) || :
+  if [ -n "${other:-}" ]; then
+    own_name=$(names name "$account")
+    printf '%s is at 90%% or more of its quota. Start on another account? ↑/↓ moves, Enter picks, Esc keeps %s\n' \
+      "$own_name" "$own_name" >&2
+    if pick=$(menu "Switch to $other_name $other_quota" "Keep $own_name $own_quota") && [ "$pick" = 0 ]; then
+      account=$other
+    fi
+  fi
+fi
 
 # what a restart keeps of the first command line: options and their values, never a prompt or another session
 keep=()
@@ -333,6 +353,8 @@ while :; do
     envs+=("CLAUDE_CONFIG_DIR=$dir")
   fi
   names approve-moves "$account" "$PWD" >/dev/null 2>&1
+  # the next start without --account runs this account again (a switch moves it along)
+  names set-last "$account" >/dev/null 2>&1
   watch_switch &
   watcher=$!
   # a turn that ends on a usage limit: the helper picks another account and writes the switch request
