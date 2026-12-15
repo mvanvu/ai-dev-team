@@ -1,6 +1,8 @@
 #!/bin/sh
 # Runs the plugin's prebuilt tool for this machine: bin/run <command> [args...]. Claude Code on Windows runs hooks in
-# Git Bash, so this one shell script serves every platform.
+# Git Bash, so this one shell script serves every platform. AI_DEV_TEAM_TOOL names a locally built tool instead
+# (tests, a checkout without bin/<target>/).
+[ -n "${AI_DEV_TEAM_TOOL:-}" ] && exec "$AI_DEV_TEAM_TOOL" "$@"
 dir=$(dirname "$0")
 case "$(uname -s)" in
   Linux) os=unknown-linux-musl ;;
