@@ -52,6 +52,10 @@
 #                           entries (`- HH:MM` with their indented lines) but the newest [keep] (default 40) and those
 #                           naming a task whose row is not done, and all but the newest resume / eta / presence /
 #                           hand-off / running / TEAM_BIN note; clean-task runs it
+#   prune-caches [repo]     COST-22   not a check: runs the package managers' own prune of entries no project uses
+#                           (pnpm store prune, uv cache prune, npm cache verify), each only when installed; skips
+#                           all while a team heavy command runs (an install outside run-heavy.sh is not seen);
+#                           prints MB freed on the repo's filesystem (default $HOME) and fails when a prune fails
 #   prune-archives <TEAM_STATE> [keep]
 #                           COST-22   not a check: in every archived workspace_*/, deletes qa-artifacts/ and
 #                           .task-base/; deletes whole archives beyond the newest <keep> (default 3); never touches
@@ -73,10 +77,14 @@
 #                           BASE-25: the task notes quote every part (split at && || ;) of the profile's guard
 #                           command as written (a Commands row whose first cell starts with "guard", or a "guard:"
 #                           line); a wrapper prefix is fine, a run narrowed to some files or one package is not
-#   disk [repo] [min GB]    COST-22   free space of the repository's filesystem (below <min GB>, default 20: no new
+#   disk [repo] [min GB] [--fix]
+#                           COST-22   free space of the repository's filesystem (below <min GB>, default 20: no new
 #                           worktree task), and the git-ignored directories over 100 MB (build output, dependency
 #                           folders) of clean linked worktrees whose HEAD is merged into the main tree's HEAD,
-#                           printed as paths to delete once their task is done; read only, it never deletes
+#                           printed as paths to delete once their task is done; read only without --fix. `--fix`
+#                           deletes them only for a worktree merged back with --no-ff (not reverted) whose output no
+#                           build touched for 20 minutes, the build output of archived tasks, and below <min GB> the
+#                           main tree's compiler incremental caches while no heavy command runs
 #   verdict-gate developer|reviewer|qc <file>
 #                           BASE / COST-26 / COST-31: the machine-checkable items of the DONE and verdict gates — a
 #                           developer's notes have ## Rule compliance, ## Failure cases and ## Self-review and run no whole suite; a
@@ -579,7 +587,7 @@ added_diff() {
   printf '%s\n' "$diff"
 }
 
-# Keep in step with HISTORY_COMMENT and COMMENT_LINE in hooks/leader-guard.py.
+# Keep in step with HISTORY_COMMENT and COMMENT_LINE in hooks/leader-guard.py; COMMENT also takes an inline ` # ` comment.
 check_comments() {
   local diff
   diff=$(added_diff comments ${@+"$@"}) || return 64
@@ -730,15 +738,22 @@ EOF_G
 }
 
 disk_check() {
-  # COST-22, read only: free space of the repository's filesystem, and the git-ignored directories (build output,
-  # dependency folders) of every linked worktree whose HEAD is already merged into the main tree's HEAD. It prints
-  # what may be deleted; it never deletes anything.
-  local repo="${1:-.}" min_gb="${2:-20}" free_kb free_gb status=0 wt="" head="" line
-  git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || { echo "usage: $0 disk [repo] [min free GB]" >&2; return 64; }
+  local fix=0 a
+  local -a args=()
+  for a in ${@+"$@"}; do
+    if [ "$a" = "--fix" ]; then fix=1; else args+=("$a"); fi
+  done
+  local repo="${args[0]:-.}" min_gb="${args[1]:-20}" free_kb free_gb status=0 wt="" head="" line
+  git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 ||
+    { echo "usage: $0 disk [repo] [min free GB] [--fix]" >&2; return 64; }
+  printf '%s' "$min_gb" | grep -Eq '^[0-9]+$' || { echo "usage: $0 disk [repo] [min free GB] [--fix]" >&2; return 64; }
   repo=$(git -C "$repo" rev-parse --show-toplevel)
-  free_kb=$(df -Pk "$repo" | awk 'NR == 2 { print $4 }')
-  free_gb=$((free_kb / 1048576))
+  DISK_FIX=$fix
   DISK_TOTAL_KB=0
+  local min_mb="${AI_DEV_TEAM_DISK_MIN_MB:-100}"
+  printf '%s' "$min_mb" | grep -Eq '^[0-9]+$' || min_mb=100
+  DISK_MIN_KB=$((min_mb * 1024))
+  DISK_HEAVY=$("$(dirname "$0")/run-heavy.sh" --status 2>/dev/null | grep -E '^slot [0-9]+/[0-9]+: ' | grep -Ev ': free$' || true)
   while IFS= read -r line; do
     case "$line" in
       "worktree "*) disk_worktree "$repo" "$wt" "$head" || status=1; wt="${line#worktree }"; head="" ;;
@@ -748,25 +763,75 @@ disk_check() {
 $(git -C "$repo" worktree list --porcelain)
 EOF_W
   disk_worktree "$repo" "$wt" "$head" || status=1
-  [ "$DISK_TOTAL_KB" -gt 0 ] && echo "COST-22 merged worktrees hold $((DISK_TOTAL_KB / 1024)) MB of ignored output"
+  if [ "$DISK_TOTAL_KB" -gt 0 ]; then
+    if [ "$fix" -eq 1 ]; then echo "COST-22 freed $((DISK_TOTAL_KB / 1024)) MB of ignored output in merged worktrees"
+    else echo "COST-22 merged worktrees hold $((DISK_TOTAL_KB / 1024)) MB of ignored output (disk --fix deletes it)"; fi
+  fi
   # Separate build output directories of tasks (a CARGO_TARGET_DIR or build folder under qa-artifacts): those of an
   # archived workspace are always deletable; those of the live one once their task is merged or done.
   local out kb
   for out in "$repo"/.ai-dev-team/workspace*/qa-artifacts/*/target "$repo"/.ai-dev-team/workspace*/qa-artifacts/*/build; do
     [ -d "$out" ] || continue
     kb=$(du -sk "$out" 2>/dev/null | awk '{ print $1 }')
-    [ -n "$kb" ] && [ "$kb" -ge 102400 ] || continue
-    case "$out" in
-      */workspace_*/*) echo "COST-22 archived task build output: $out $((kb / 1024)) MB — delete it"; status=1 ;;
-      *) echo "COST-22 task build output: $out $((kb / 1024)) MB — delete it once its task is merged or done" ;;
+    [ -n "$kb" ] && [ "$kb" -ge "$DISK_MIN_KB" ] || continue
+    case "${out#"$repo/.ai-dev-team/"}" in
+      workspace_*/*)
+        if [ "$fix" -eq 0 ]; then
+          echo "COST-22 archived task build output: $out $((kb / 1024)) MB — delete it (disk --fix)"; status=1
+        elif [ -L "$out" ]; then
+          echo "COST-22 kept $out: a symlink"; status=1
+        elif rm -rf -- "$out" 2>/dev/null; then
+          echo "COST-22 removed archived task build output: $out $((kb / 1024)) MB"
+        else
+          echo "COST-22 failed to remove $out $((kb / 1024)) MB (permissions or a file in use)"; status=1
+        fi ;;
+      *) echo "COST-22 task build output: $out $((kb / 1024)) MB — delete it once its task is merged or done (clean-task)" ;;
     esac
   done
+  free_kb=$(df -Pk "$repo" | awk 'NR == 2 { print $4 }')
+  free_gb=$((free_kb / 1048576))
+  # A build outside run-heavy.sh is not seen in DISK_HEAVY, so incremental caches go only below the floor.
+  if [ "$fix" -eq 1 ] && [ "$free_gb" -lt "$min_gb" ]; then
+    local inc
+    for inc in "$repo"/target/*/incremental; do
+      [ -d "$inc" ] && [ ! -L "$inc" ] || continue
+      if [ -n "$DISK_HEAVY" ]; then
+        echo "COST-22 kept $inc: a heavy command is running; run disk --fix again once run-heavy.sh --status shows every slot free"
+        status=1; continue
+      fi
+      kb=$(du -sk "$inc" 2>/dev/null | awk '{ print $1 }')
+      if rm -rf -- "$inc" 2>/dev/null; then echo "COST-22 removed incremental cache: $inc $(( ${kb:-0} / 1024 )) MB"
+      else echo "COST-22 failed to remove $inc (permissions or a file in use)"; status=1; fi
+    done
+    free_kb=$(df -Pk "$repo" | awk 'NR == 2 { print $4 }')
+    free_gb=$((free_kb / 1048576))
+  fi
   if [ "$free_gb" -lt "$min_gb" ]; then
     echo "COST-22 disk: ${free_gb}G free (below ${min_gb}G) — waiting: start no new worktree task"
     status=1
   else
     echo "COST-22 disk: ${free_gb}G free — ok"
   fi
+  return "$status"
+}
+
+prune_caches() {
+  local where="${1:-$HOME}" before after heavy tool status=0
+  heavy=$("$(dirname "$0")/run-heavy.sh" --status 2>/dev/null | grep -E '^slot [0-9]+/[0-9]+: ' | grep -Ev ': free$' || true)
+  if [ -n "$heavy" ]; then
+    echo "COST-22 prune-caches: a heavy command is running; run it again once every slot is free"
+    return 1
+  fi
+  before=$(df -Pk "$where" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  for tool in "pnpm store prune" "uv cache prune" "npm cache verify"; do
+    command -v "${tool%% *}" >/dev/null 2>&1 || continue
+    if $tool >/dev/null 2>&1; then echo "COST-22 $tool: done"
+    else echo "COST-22 $tool: failed (exit $?)"; status=1; fi
+  done
+  after=$(df -Pk "$where" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  case "$before$after" in ''|*[!0-9]*) return "$status" ;; esac
+  [ "$after" -gt "$before" ] || after=$before  # other writers on the disk can make the difference negative
+  echo "COST-22 prune-caches: $(( (after - before) / 1024 )) MB freed on $where"
   return "$status"
 }
 
@@ -952,23 +1017,47 @@ prune_archives() {
   fi
 }
 
-# disk_worktree <main tree> <worktree> <HEAD>: prints the ignored directories over 100 MB of a linked worktree
-# whose HEAD is an ancestor of the main tree's HEAD; returns 1 when it printed any.
+# disk_worktree <main tree> <worktree> <HEAD>: prints (with DISK_FIX=1 deletes) the ignored directories over
+# DISK_MIN_KB of a linked worktree whose HEAD is an ancestor of the main tree's HEAD; returns 1 when any is left.
 disk_worktree() {
-  local repo="$1" wt="$2" head="$3" d kb shown=0
+  local repo="$1" wt="$2" head="$3" d kb shown=0 recent
   [ -n "$wt" ] && [ "$wt" != "$repo" ] && [ -d "$wt" ] && [ -n "$head" ] || return 0
   git -C "$repo" merge-base --is-ancestor "$head" HEAD 2>/dev/null || return 0
   # A worktree with uncommitted changes is a task still running (a new worktree's HEAD is merged too).
-  if [ -n "$(git -C "$wt" status --porcelain 2>/dev/null | head -n 1)" ]; then
+  # Linked dependency folders show as untracked symlinks; once the merge is proven only tracked changes count.
+  local untracked=all
+  [ "${DISK_FIX:-0}" -eq 1 ] && untracked=no
+  if [ -n "$(git -C "$wt" status --porcelain --untracked-files="$untracked" 2>/dev/null | head -n 1)" ]; then
     echo "COST-22 skipped $wt: uncommitted changes (a running task)"
     return 0
+  fi
+  # A new worktree's HEAD is an ancestor of HEAD too; only a --no-ff merge with it as second parent, not reverted
+  # since, marks it done.
+  if [ "${DISK_FIX:-0}" -eq 1 ]; then
+    local merge
+    merge=$(git -C "$repo" rev-list --merges --parents HEAD 2>/dev/null | awk -v h="$head" '$3 == h { print $1; exit }')
+    [ -n "$merge" ] || return 0
+    [ -z "$(git -C "$repo" rev-list --grep="This reverts commit $merge" "$merge..HEAD" 2>/dev/null | head -n 1)" ] || return 0
   fi
   while IFS= read -r d; do
     d="${d%/}"
     case "$d" in ''|.ai-dev-team|.ai-dev-team/*|.env*) continue ;; esac
     kb=$(du -sk "$wt/$d" 2>/dev/null | awk '{ print $1 }')
-    [ -n "$kb" ] && [ "$kb" -ge 102400 ] || continue
-    echo "COST-22 merged worktree: $wt/$d $((kb / 1024)) MB — when its task is done on the board, delete it or remove the worktree"
+    [ -n "$kb" ] && [ "$kb" -ge "$DISK_MIN_KB" ] || continue
+    if [ "${DISK_FIX:-0}" -eq 1 ]; then
+      # A failing `find` must keep the folder, so its exit status is tested, not only its output.
+      if printf '%s\n' "${DISK_HEAVY:-}" | grep -qF "$wt" \
+        || ! recent=$(find "$wt/$d" -maxdepth 3 -mmin -20 -print -quit 2>/dev/null) || [ -n "$recent" ]; then
+        echo "COST-22 kept $wt/$d $((kb / 1024)) MB: a build used it in the last 20 minutes — run disk --fix again later"
+        shown=1; continue
+      fi
+      if ! rm -rf -- "${wt:?}/$d" 2>/dev/null; then
+        echo "COST-22 failed to remove $wt/$d $((kb / 1024)) MB (permissions or a file in use)"; shown=1; continue
+      fi
+      echo "COST-22 removed merged worktree output: $wt/$d $((kb / 1024)) MB"
+      DISK_TOTAL_KB=$((DISK_TOTAL_KB + kb)); continue
+    fi
+    echo "COST-22 merged worktree: $wt/$d $((kb / 1024)) MB — when its task is done on the board, delete it (disk --fix) or remove the worktree"
     DISK_TOTAL_KB=$((DISK_TOTAL_KB + kb)); shown=1
   done <<EOF_D
 $(git -C "$wt" ls-files -o -i --exclude-standard --directory 2>/dev/null | grep '/$')
@@ -1197,6 +1286,7 @@ case "$check" in
   disk) disk_check ${@+"$@"} ;;
   clean-task) clean_task ${@+"$@"} ;;
   compact-board) compact_board ${@+"$@"} ;;
+  prune-caches) prune_caches ${@+"$@"} ;;
   prune-archives) prune_archives ${@+"$@"} ;;
   worktree-base) worktree_base ${@+"$@"} ;;
   worktree-team-files) worktree_team_files ${@+"$@"} ;;

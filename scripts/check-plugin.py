@@ -1529,6 +1529,92 @@ with tempfile.TemporaryDirectory() as tmp:
     if subprocess.run(["bash", str(RULE_CHECKS), "clean-task", str(ws), "../T8"], capture_output=True).returncode != 64:
         problem(RULE_CHECKS, "clean-task must refuse a task id with a path in it")
 
+# COST-22 disk --fix: frees only idle output of --no-ff merged worktrees and archived tasks
+with tempfile.TemporaryDirectory() as tmp:
+    def git(*args, cwd):
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=cwd, check=True, capture_output=True)
+    def big(path, age_min=120):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * 2 * 1024 * 1024)
+        old = time.time() - age_min * 60
+        for p in [path, *path.parents][:4]:
+            os.utime(p, (old, old))
+    repo = Path(tmp) / "workspace_x" / "main"
+    repo.mkdir(parents=True)
+    (repo / ".gitignore").write_text("target/\nnode_modules/\n")
+    git("init", "-q", "-b", "main", cwd=repo)
+    git("add", ".", cwd=repo)
+    git("commit", "-qm", "init", cwd=repo)
+    for name in ("done", "fresh", "new"):
+        git("worktree", "add", "-q", f"../{name}", "-b", name, cwd=repo)
+    for name in ("done", "fresh"):
+        (repo.parent / name / f"{name}.txt").write_text(name)
+        git("add", f"{name}.txt", cwd=repo.parent / name)
+        git("commit", "-qm", name, cwd=repo.parent / name)
+        git("merge", "-q", "--no-ff", "-m", "merge " + name, name, cwd=repo)
+    env = dict(os.environ, AI_DEV_TEAM_LOCK=str(Path(tmp) / "lock"), AI_DEV_TEAM_DISK_MIN_MB="1")
+    def run(*args):
+        return subprocess.run(["bash", str(RULE_CHECKS), "disk", str(repo), *args], capture_output=True, text=True, env=env)
+    def fill():
+        for rel, age in (("done/target/a", 120), ("fresh/target/a", 1), ("new/node_modules/a", 120)):
+            big(repo.parent / rel, age)
+        (repo.parent / "done" / "node_modules").symlink_to(repo.parent / "new" / "node_modules")
+        big(repo / ".ai-dev-team/workspace/qa-artifacts/T1/target/a")
+        big(repo / ".ai-dev-team/workspace_old/qa-artifacts/T1/target/a")
+    fill()
+    res = run("1", "--fix")
+    exists = {rel: (repo.parent / rel).exists() for rel in ("done/target", "fresh/target", "new/node_modules", "done/node_modules",
+              "main/.ai-dev-team/workspace/qa-artifacts/T1/target", "main/.ai-dev-team/workspace_old/qa-artifacts/T1/target")}
+    want = {"done/target": False, "fresh/target": True, "new/node_modules": True, "done/node_modules": True,
+            "main/.ai-dev-team/workspace/qa-artifacts/T1/target": True, "main/.ai-dev-team/workspace_old/qa-artifacts/T1/target": False}
+    if exists != want or res.returncode != 1:
+        problem(RULE_CHECKS, f"disk --fix should free only merged, idle output and report the kept folders (exit 1): exit {res.returncode}, {exists}\n{res.stdout}")
+    if run("abc").returncode != 64:
+        problem(RULE_CHECKS, "disk must refuse a floor that is not a number")
+
+# COST-22 prune-caches: runs only the package managers' own prune commands (stubs, so no real cache is touched)
+with tempfile.TemporaryDirectory() as tmp:
+    log = Path(tmp) / "calls"
+    for tool in ("pnpm", "uv", "npm"):
+        stub = Path(tmp) / tool
+        stub.write_text(f'#!/bin/sh\necho "{tool} $*" >> {log}\n')
+        stub.chmod(0o755)
+    env = dict(os.environ, PATH=f"{tmp}:/usr/bin:/bin", AI_DEV_TEAM_LOCK=str(Path(tmp) / "lock"))
+    res = subprocess.run(["bash", str(RULE_CHECKS), "prune-caches"], capture_output=True, text=True, env=env)
+    calls = log.read_text().splitlines() if log.exists() else []
+    if res.returncode != 0 or calls != ["pnpm store prune", "uv cache prune", "npm cache verify"]:
+        problem(RULE_CHECKS, f"prune-caches should run only the package managers' own prune: exit {res.returncode}, {calls}")
+
+# BASE-6 on the plugin itself: changed or new code files (shebang scripts too) add no history comment; in the guard
+# and this checker, hits inside a string literal are their pattern lists and test cases
+changed = subprocess.run(["git", "-C", str(ROOT), "diff", "--name-only", "HEAD"], capture_output=True, text=True).stdout.splitlines()
+changed += subprocess.run(["git", "-C", str(ROOT), "ls-files", "--others", "--exclude-standard"], capture_output=True, text=True).stdout.splitlines()
+def _is_code(rel):
+    path = ROOT / rel
+    if not path.is_file():
+        return False
+    if rel.endswith((".py", ".sh", ".tsx", ".ts", ".ps1")):
+        return True
+    with open(path, "rb") as fh:
+        return fh.read(2) == b"#!"
+code = [f for f in changed if _is_code(f)]
+if code:
+    res = subprocess.run(["bash", str(RULE_CHECKS), "comments", "--", *code], capture_output=True, text=True, cwd=ROOT)
+    quoted = ("scripts/check-plugin.py", "hooks/leader-guard.py")
+    hits = [h for h in res.stdout.splitlines() if h.startswith("BASE-6 ") and ":" in h
+            and not (h.split()[1].split(":")[0] in quoted and re.search(r"[\"']", h.split(": ", 1)[-1].split("#")[0]))]
+    if hits:
+        problem(RULE_CHECKS, "BASE-6: history comments added to the plugin's code (before commit):\n" + "\n".join(hits))
+
+# BASE-6 pattern copies: the guard's HISTORY_COMMENT and rule-checks.sh's HISTORY must stay identical
+def _history_pattern(text, start):
+    body = text[text.index(start):]
+    return re.findall(r'r"([^"]*)"', body[:body.index("re.I)")])
+_guard_pat = _history_pattern((ROOT / "hooks/leader-guard.py").read_text(), "HISTORY_COMMENT = re.compile(")
+_checks_pat = _history_pattern(RULE_CHECKS.read_text(), "HISTORY = re.compile(")
+if not _guard_pat or _guard_pat != _checks_pat:
+    problem(RULE_CHECKS, "BASE-6: HISTORY in check_comments differs from HISTORY_COMMENT in hooks/leader-guard.py")
+
 # COST-22 compact-board: finished work and superseded notes move to 02_tasks-log.md in order, nothing is lost, notes
 # naming an open task, the newest timeline entries and the newest resume / eta stay; a second run moves nothing
 with tempfile.TemporaryDirectory() as tmp:
