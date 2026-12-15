@@ -225,6 +225,28 @@ async function accounts($: any): Promise<Account[]> {
   return found
 }
 
+// the organization the account's sign-in recorded; '' when none is
+async function orgOf($: any, id: string): Promise<string> {
+  const data = await readJson<any>($, id === 'default' ? sharedGlobal : `${root}/${id}/.claude.json`, {})
+  const org = data?.oauthAccount?.organizationUuid
+  return typeof org === 'string' ? org : ''
+}
+
+// folders signed in to the login of the shared login: the same e-mail, and the same organization when both are known
+// (one e-mail can sign in to two organizations, each with its own quota), as scripts/team-accounts.py tells them apart
+async function sharedTwins($: any, list: Account[]): Promise<string[]> {
+  const shared = list.find(a => a.id === 'default')
+  if (!shared?.email) return []
+  const org = await orgOf($, 'default')
+  const twins: string[] = []
+  for (const a of list) {
+    if (a.id === 'default' || a.email.toLowerCase() !== shared.email.toLowerCase()) continue
+    const own = await orgOf($, a.id)
+    if (!org || !own || own === org) twins.push(a.id)
+  }
+  return twins
+}
+
 // an id match wins; else every account the name or e-mail fits, so a shared e-mail is never resolved by order
 function findAccounts(list: Account[], query: string): Account[] {
   const q = query.trim().replace(/\s+/g, ' ').toLowerCase()
@@ -252,12 +274,17 @@ async function rename($: any, id: string, wanted: string): Promise<string> {
     return `"${name}" cannot be a name (1-40 characters, not a command word).`
   }
   const list = await accounts($)
-  if (findAccounts(list, name).some(a => a.id !== id)) return `"${name}" already names another account.`
+  // a folder of the shared login has no row of its own: the star row carries the name, and the folder's label goes
+  const asked = id
+  const twins = await sharedTwins($, list)
+  if (twins.includes(id)) id = 'default'
+  if (findAccounts(list, name).some(a => a.id !== id && a.id !== asked && !(id === 'default' && twins.includes(a.id)))) return `"${name}" already names another account.`
   const path = `${root}/.names.json`
   const labels = await readJson<Record<string, string>>($, path, {})
+  delete labels[asked]
   labels[id] = name
   await $.fs.write(path, JSON.stringify(labels, null, 2))
-  if (id === account) accountName = name
+  if (asked === account) accountName = name
   $.ui.invalidate('ui.render')
   return `Renamed to ${name}.`
 }
@@ -417,26 +444,33 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
     const rest = words.slice(1).join(' ')
     if (verb === 'list') {
       await fetchUsage($, true).catch(() => undefined)
-      const list = await accounts($)
-      // the id beside a name two accounts share, so `ai-dev-team remove <id>` or `ai-dev-team tidy` can tell them apart
-      const shared = (list.find(a => a.id === 'default')?.email ?? '').toLowerCase()
+      const all = await accounts($)
+      // a folder of the shared login's Claude account is no row of its own: the star row names it (they share a quota)
+      const twinIds = await sharedTwins($, all)
+      const list = all.filter(a => !twinIds.includes(a.id))
+      const current = (a: Account) => a.id === account || (a.id === 'default' && twinIds.includes(account))
       const quotas = await Promise.all(list.map(async a => {
         const live = ['five_hour', 'seven_day', 'fable']
           .map(kind => windows.find(w => w.kind === kind) ?? apiWindows.find(w => w.kind === kind))
           .filter((w): w is Window => !!w)
-        if (a.id === account && live.length) return quotaText(live, Date.now())
-        const note = await readJson<{ at?: number; email?: unknown; windows?: Window[] }>($, `${root}/.quota/${a.id}.json`, {})
-        const mine = typeof note.email === 'string' && note.email.toLowerCase() === a.email.toLowerCase()
-        return mine && Array.isArray(note.windows) ? quotaText(note.windows, note.at) : quotaText(undefined, undefined)
+        if (current(a) && live.length) return quotaText(live, Date.now())
+        const notes = await Promise.all((a.id === 'default' ? ['default', ...twinIds] : [a.id]).map(id =>
+          readJson<{ at?: number; email?: unknown; windows?: Window[] }>($, `${root}/.quota/${id}.json`, {})))
+        const note = notes.filter(n => typeof n.email === 'string' && n.email.toLowerCase() === a.email.toLowerCase() && Array.isArray(n.windows))
+          .sort((x, y) => (y.at ?? 0) - (x.at ?? 0))[0]
+        return note ? quotaText(note.windows, note.at) : quotaText(undefined, undefined)
       }))
+      // the id beside a name two accounts share, so `ai-dev-team remove <id>` or `ai-dev-team tidy` can tell them apart
       const rows = list.map((a, i) =>
-        `${a.id === account ? '●' : '○'} ${a.name}${star(a.id)}${a.email && a.email !== a.name ? ` (${a.email})` : ''}` +
+        `${current(a) ? '●' : '○'} ${a.name}${star(a.id)}${a.email && a.email !== a.name ? ` (${a.email})` : ''}` +
         `${list.filter(b => b.name === a.name).length > 1 ? ` [${a.id}]` : ''}` +
-        `${a.id === 'default' ? ', the shared login' : shared && a.email.toLowerCase() === shared ? ', same Claude account as ⭐' : ''}` +
+        `${a.id === 'default' ? ', the shared login' : ''}` +
+        `${a.id === 'default' && twinIds.length ? `, also in folder${twinIds.length > 1 ? 's' : ''} ${twinIds.join(', ')}` : ''}` +
         `${a.signedIn ? '' : `, not signed in: ai-dev-team login "${a.name}"`}${quotas[i]}`)
-      // ai-dev-team tidy removes extra folders of one Claude account; the shared login is never one of them
+      // ai-dev-team tidy removes extra folders of one Claude account, a folder of the shared login's included
       const folders = list.filter(a => a.id !== 'default' && a.email).map(a => a.email.toLowerCase())
-      const twins = new Set(folders).size < folders.length ? ['repeated accounts: ai-dev-team tidy in a terminal removes the extra folders'] : []
+      const twins = twinIds.length || new Set(folders).size < folders.length
+        ? ['repeated accounts: ai-dev-team tidy in a terminal removes the extra folders'] : []
       const auto = await readJson<Auto>($, `${root}/.auto.json`, { enabled: true, tried: {}, switches: [] })
       return { text: [...rows, ...twins, `auto switch on a usage limit: ${auto.enabled ? 'on' : 'off'}`, line()].join('\n') }
     }

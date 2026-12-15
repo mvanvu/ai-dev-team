@@ -218,17 +218,18 @@ switch ($first) {
     @'
 usage: ai-dev-team [--account <account>] [claude options...]   run Claude Code on an account (without --account: the
                                               one run last, else the default account, at first the shared login;
-                                              when it is at 90% or more of its 5h or 7d quota and another one has
-                                              room, a menu offers that one)
+                                              when it is at 90% or more of its 5h or 7d quota and others have
+                                              room, a menu lists them, best first)
        ai-dev-team default                    pick the default account from the signed-in ones (also the next start)
        ai-dev-team update                     update the ai-dev-team plugin (and this launcher) now
        ai-dev-team login [<name>]             sign an account in (the browser opens); without a name it is named by
                                               its Claude e-mail; with the name of an existing account, or as a Claude
-                                              account a folder already holds, sign that one in again
+                                              account a folder already holds, sign that one in again (the
+                                              shared login's Claude account keeps no folder: --account default)
        ai-dev-team list                       the accounts and whether each is signed in ([id] beside a name
                                               two accounts share)
-       ai-dev-team tidy [--yes]               remove folders that repeat another folder's Claude account or were
-                                              never signed in (asks first)
+       ai-dev-team tidy [--yes]               remove folders that repeat another folder's or the shared login's
+                                              Claude account, or were never signed in (asks first)
        ai-dev-team rename <account> <name>    give an account (default included) another name
        ai-dev-team remove <account>           delete an account's folder and its login
 <account> is a name, the Claude e-mail or the folder id. In a session: /ai-dev-team:account (list, <account>,
@@ -306,6 +307,11 @@ rename <name>, auto on|off).
     if ($code -ne 0) { Fail 'sign-in failed' 1 }
     if (-not (Test-SignedIn $id)) { Fail 'still not signed in' 1 }
     if ($id -like 'account-*') { $id = [string](Invoke-Names settle $id) }
+    # the shared login's Claude account keeps no folder of its own: the helper removed the new one
+    if ($id -eq 'default') {
+      Fail ('that is the Claude account of the shared login (' + [char]::ConvertFromUtf32(0x2B50) +
+        '): no second folder is kept; start it with: ai-dev-team --account default') 1
+    }
     if ($label -and [string](Invoke-Names resolve $label) -ne $id) {
       Invoke-Names rename $id $label | Out-Null
       if ($script:NamesCode -ne 0) { Fail 'signed in, but the name was refused' 1 }
@@ -354,13 +360,22 @@ $account = $found
 $print = $rest -contains '-p' -or $rest -contains '--print'
 if ($print) { $offer = $false }
 if ($offer -and -not [Console]::IsInputRedirected) {
-  $line = [string](Invoke-Names start-offer $account)
-  if ($line) {
-    $ownQuota, $other, $otherName, $otherQuota = $line.Split([char]0x1f)
+  $offerLines = @(Invoke-Names start-offer $account | Where-Object { $_ })
+  if ($offerLines.Count -gt 1) {
+    $ownQuota = [string]$offerLines[0]
+    $offers = New-Object System.Collections.Generic.List[string]
+    $items = New-Object System.Collections.Generic.List[string]
+    foreach ($row in $offerLines[1..($offerLines.Count - 1)]) {
+      $other, $otherName, $otherQuota = ([string]$row).Split([char]0x1f)
+      $offers.Add($other)
+      $items.Add("Switch to $otherName $otherQuota")
+    }
     $ownName = [string](Invoke-Names name $account)
+    $items.Add("Keep $ownName $ownQuota")
     [Console]::Error.WriteLine("$ownName is at 90% or more of its quota. Start on another account? " + [char]0x2191 + '/' +
       [char]0x2193 + " moves, Enter picks, Esc keeps $ownName")
-    if ((Select-FromMenu @("Switch to $otherName $otherQuota", "Keep $ownName $ownQuota")) -eq 0) { $account = $other }
+    $pick = Select-FromMenu $items.ToArray()
+    if ($pick -ge 0 -and $pick -lt $offers.Count) { $account = $offers[$pick] }
   }
 }
 

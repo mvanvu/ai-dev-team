@@ -811,17 +811,27 @@ with tempfile.TemporaryDirectory() as tmp:
     for acc, mail, pct in (("default", "x", 10), ("work.person", "work.person@example.com", 95)):
         (state / ".quota" / f"{acc}.json").write_text(json.dumps({"email": mail, "at": time.time() * 1000, "windows": [
             {"kind": "five_hour", "pct": pct, "resetsAt": "2999-01-01T00:00:00Z"}]}))
-    switched = run_tty("\n", "one")
+    # roomy: another signed-in account with room, of work.person's company, so it is listed first
+    (state / "roomy").mkdir()
+    (state / "roomy" / ".team-signed-in").write_text("")
+    (state / ".quota" / "roomy.json").write_text(json.dumps({"email": "roomy@example.com", "at": time.time() * 1000, "windows": [
+        {"kind": "five_hour", "pct": 50, "resetsAt": "2999-01-01T00:00:00Z"}]}))
+    switched = run_tty("\x1b[B\n", "one")
     names("set-last", "work.person")
     kept = run_tty("\x1b", "two")
     printed = run_tty("\n", "-p", "three")
-    started = log.read_text().splitlines()[-3:]
-    if started != [f"default|shared|one", f"work.person|{work}|two", f"work.person|{work}|-p three"] \
+    names("set-last", "work.person")
+    kept_row = run_tty("\x1b[B\x1b[B\n", "four")
+    started = log.read_text().splitlines()[-4:]
+    if started != [f"default|shared|one", f"work.person|{work}|two", f"work.person|{work}|-p three", f"work.person|{work}|four"] \
             or "Work is at 90% or more" not in switched.stderr or "90% or more" not in kept.stderr or "90% or more" in printed.stderr:
-        problem(LAUNCHER, f"ai-dev-team start offer: {started} {switched.stderr!r} {kept.stderr!r}")
-    if "\x1b[7m> Switch to x" not in switched.stderr or "Keep Work" not in switched.stderr or "5h 95%" not in switched.stderr:
+        problem(LAUNCHER, f"ai-dev-team start offer: {started} {switched.stderr!r} {kept.stderr!r} {kept_row.stderr!r}")
+    if "\x1b[7m> Switch to x ⭐" not in switched.stderr or "  Switch to roomy@example.com │ 5h 50%" not in switched.stderr \
+            or switched.stderr.index("Switch to roomy") > switched.stderr.index("Switch to x") \
+            or "Keep Work" not in switched.stderr or "5h 95%" not in switched.stderr or "\x1b[7m> Keep Work" not in kept_row.stderr:
         problem(LAUNCHER, f"ai-dev-team start offer menu: {switched.stderr!r}")
-    for acc in ("default", "work.person"):
+    shutil.rmtree(state / "roomy")
+    for acc in ("default", "work.person", "roomy"):
         (state / ".quota" / f"{acc}.json").unlink()
     names("set-last", "default")
     # every pair of signed-in logins is approved in the config of the account about to start, nothing else changes
@@ -903,10 +913,12 @@ with tempfile.TemporaryDirectory() as tmp:
     # the account run last falls back to the default one once its folder is signed out
     so = Path(tmp) / "start"
     (so / ".quota").mkdir(parents=True)
-    for acc, kind, pct in (("near", "five_hour", 93), ("roomy", "seven_day", 20), ("full", "seven_day", 91), ("fab", "fable", 99)):
+    # calm ranks before roomy (less used); roomy2 is another folder of roomy's Claude account, so only one of them shows
+    for acc, kind, pct in (("near", "five_hour", 93), ("roomy", "seven_day", 20), ("full", "seven_day", 91), ("fab", "fable", 99),
+                           ("calm", "seven_day", 10), ("roomy2", "seven_day", 30)):
         (so / acc).mkdir()
         (so / acc / ta.MARK).write_text("")
-        (so / ".quota" / f"{acc}.json").write_text(json.dumps({"email": f"{acc}@example.com", "at": time.time() * 1000,
+        (so / ".quota" / f"{acc}.json").write_text(json.dumps({"email": f"{acc.rstrip('2')}@example.com", "at": time.time() * 1000,
                                                               "windows": [{"kind": kind, "pct": pct, "resetsAt": "2999-01-01T00:00:00Z"}]}))
     sa = ta.Accounts(str(so), str(so / "global.json"))
     snow = time.time() * 1000
@@ -921,7 +933,8 @@ with tempfile.TemporaryDirectory() as tmp:
     lasts.append(sa.last())
     sa.set_default("roomy")
     lasts.append(sa.last())
-    if not offers[0] or offers[0][1] != "roomy" or "5h 93%" not in offers[0][0] or offers[1:] != [None, None] or reset is not None \
+    if not offers[0] or [o[0] for o in offers[0][1]] != ["calm", "roomy", "default"] or "5h 93%" not in offers[0][0] \
+            or "7d 10%" not in offers[0][1][0][2] or offers[1:] != [None, None] or reset is not None \
             or lasts != ["default", "near", "default", "roomy"]:
         problem(LAUNCHER, f"team-accounts.py start offer / last account: {offers} {reset} {lasts}")
     sw = lw / "switch.json"
@@ -1025,12 +1038,41 @@ with tempfile.TemporaryDirectory() as tmp:
             (tstate / ".quota" / f"{acc}.json").write_text(json.dumps({"email": email, "windows": []}))
     (tstate / "spare" / "projects").symlink_to(tshared / "projects")
     (tstate / ".names.json").write_text(json.dumps({"work": "Work"}))
+    # mine: a folder of the shared login's Claude account; account-5: a new sign-in to it
+    (tstate / ".quota" / "default.json").write_text(json.dumps({"email": "z@example.com", "windows": []}))
+    for acc in ("mine", "account-5"):
+        (tstate / acc).mkdir()
+        (tstate / acc / ta.MARK).write_text("")
+        (tstate / ".quota" / f"{acc}.json").write_text(json.dumps({"email": "z@example.com", "windows": []}))
     twins = ta.Accounts(str(tstate), str(tw / "global.json"))
+    settled_shared = twins.settle("account-5")
     shown = twins.show()
     extras = dict(twins.extras())
     settled = twins.settle("account-9")
-    if set(extras) != {"work-2", "spare", "account-3", "account-9"}:
-        problem(LAUNCHER, f"team-accounts.py extras: the named folder stays, its twins and a never-signed-in one go: {extras}")
+    if set(extras) != {"work-2", "spare", "account-3", "account-9", "mine"} or extras["mine"] != "same Claude account as the shared login":
+        problem(LAUNCHER, f"team-accounts.py extras: the named folder stays, its twins, the shared login's and a never-signed-in one go: {extras}")
+    if settled_shared != "default" or (tstate / "account-5").exists():
+        problem(LAUNCHER, f"team-accounts.py settle: a sign-in to the shared login's Claude account keeps no folder: {settled_shared}")
+    if any(line.startswith("mine") for line in shown) or not any(line.startswith("z@example.com ⭐, the shared login, also in folder mine") for line in shown):
+        problem(LAUNCHER, f"team-accounts.py show: a folder of the shared login's Claude account folds into the star row: {shown}")
+    (tstate / ".names.json").write_text(json.dumps({"work": "Work", "mine": "Personal"}))
+    renamed = twins.rename("mine", "Personal")
+    if renamed[0] != 0 or twins.labels().get("default") != "Personal" or "mine" in twins.labels():
+        problem(LAUNCHER, f"team-accounts.py rename: a folder of the shared login names the shared login: {renamed} {twins.labels()}")
+    # one e-mail in two organizations is two logins with two quotas: neither folded, removed nor merged
+    (tstate / "mine" / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accountUuid": "u", "organizationUuid": "team"}}))
+    real_dir = twins.credential_dir
+    twins.credential_dir = lambda acc: str(tw / "shared-login") if acc == "default" else real_dir(acc)
+    (tw / "shared-login").mkdir()
+    (tw / "shared-login" / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accountUuid": "u", "organizationUuid": "personal"}}))
+    split = (twins.shared_twins(), "mine" in dict(twins.extras()), any(line.startswith("Personal ⭐") and "also in" in line for line in twins.show()))
+    # nearly spent, the shared login is offered the same e-mail's other organization, which has room
+    (tstate / ".quota" / "default.json").write_text(json.dumps({"email": "z@example.com", "at": time.time() * 1000, "windows": [
+        {"kind": "five_hour", "pct": 95, "resetsAt": "2999-01-01T00:00:00Z"}]}))
+    split_offer = ta.start_offer(twins, "default", time.time() * 1000)
+    twins.credential_dir = real_dir
+    if split != ([], False, False) or not split_offer or "mine" not in [row[0] for row in split_offer[1]]:
+        problem(LAUNCHER, f"team-accounts.py: one e-mail in two organizations must stay two accounts: {split} {split_offer}")
     if not any("[work-2]" in line for line in shown) or not any("[spare]" in line for line in shown) \
             or any("[work]" in line for line in shown):
         problem(LAUNCHER, f"team-accounts.py show: the id goes beside a name two accounts share, only there: {shown}")
@@ -2014,14 +2056,22 @@ with tempfile.TemporaryDirectory() as tmp:
     plain = [[10, 20, 30, 255] * 4 for _ in range(4)]
     png(t / "app" / "goldens" / "home é shot.png", plain)
     png(t / "app" / "goldens" / "icon.png", [[0x12] for _ in range(4)], depth=4, ctype=3)
+    # a broken file no reader can open, with or without Pillow
+    (t / "app" / "goldens" / "broken.png").write_bytes(b"\x89PNG\r\n\x1a\nbroken")
     subprocess.run("git init -q && git add -A && git commit -qm base", shell=True, cwd=t, env=genv, capture_output=True)
     png(t / "app" / "goldens" / "home é shot.png", [[10, 20, 31, 255] * 4] + plain[1:])
     png(t / "app" / "goldens" / "icon.png", [[0x21] for _ in range(4)], depth=4, ctype=3)
+    (t / "app" / "goldens" / "broken.png").write_bytes(b"\x89PNG\r\n\x1a\nbroken too")
     got = subprocess.run([sys.executable, str(GOLDEN), "--base", "HEAD", "--out", str(t / "out")], cwd=t / "app",
                          env=genv, capture_output=True, text=True, timeout=120)
+    # the 4-bit palette PNG is unreadable to the standard-library reader only; Pillow reads and compares it
+    pillow = subprocess.run([sys.executable, "-c", "import PIL"], capture_output=True).returncode == 0
+    icon_ok = re.search(r"^\s*\d+\.\d+%.*goldens/icon\.png", got.stdout, re.M) and "SKIP goldens/icon" not in got.stdout \
+        and "1 flagged" in got.stdout if pillow \
+        else re.search(r"^SKIP goldens/icon\.png:.*flagged", got.stdout, re.M) and "2 flagged" in got.stdout
     if got.returncode != 1 or "goldens/home é shot.png" not in got.stdout or "GONE" in got.stdout \
-            or re.search(r"^\s*0\.00%.*home é shot\.png", got.stdout, re.M) \
-            or not re.search(r"^SKIP goldens/icon\.png:.*flagged", got.stdout, re.M) or "1 flagged" not in got.stdout:
+            or re.search(r"^\s*0\.00%.*home é shot\.png", got.stdout, re.M) or not icon_ok \
+            or not re.search(r"^SKIP goldens/broken\.png:.*flagged", got.stdout, re.M):
         problem(GOLDEN, f"golden-diff from a subfolder must compare a non-ASCII name with spaces and flag an unreadable PNG: "
                         f"{got.returncode} {got.stdout[-600:]!r} {got.stderr[-300:]!r}")
 

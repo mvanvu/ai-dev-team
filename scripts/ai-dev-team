@@ -37,17 +37,18 @@ usage() {
   cat <<'EOF'
 usage: ai-dev-team [--account <account>] [claude options...]   run Claude Code on an account (without --account: the
                                               one run last, else the default account, at first the shared login;
-                                              when it is at 90% or more of its 5h or 7d quota and another one has
-                                              room, a menu offers that one)
+                                              when it is at 90% or more of its 5h or 7d quota and others have
+                                              room, a menu lists them, best first)
        ai-dev-team default                    pick the default account from the signed-in ones (also the next start)
        ai-dev-team update                     update the ai-dev-team plugin (and this launcher) now
        ai-dev-team login [<name>]             sign an account in (the browser opens); without a name it is named by
                                               its Claude e-mail; with the name of an existing account, or as a Claude
-                                              account a folder already holds, sign that one in again
+                                              account a folder already holds, sign that one in again (the
+                                              shared login's Claude account keeps no folder: --account default)
        ai-dev-team list                       the accounts and whether each is signed in ([id] beside a name
                                               two accounts share)
-       ai-dev-team tidy [--yes]               remove folders that repeat another folder's Claude account or were
-                                              never signed in (asks first)
+       ai-dev-team tidy [--yes]               remove folders that repeat another folder's or the shared login's
+                                              Claude account, or were never signed in (asks first)
        ai-dev-team rename <account> <name>    give an account (default included) another name
        ai-dev-team remove <account>           delete an account's folder and its login
 <account> is a name, the Claude e-mail or the folder id. In a session: /ai-dev-team:account (list, <account>,
@@ -231,6 +232,8 @@ case ${1-} in
     CLAUDE_CONFIG_DIR="$dir" "$BIN" auth login || die "sign-in failed" 1
     signed_in "$id" || die "still not signed in" 1
     case $id in account-*) id=$(names settle "$id") || die "cannot name the account folder" 1 ;; esac
+    # the shared login's Claude account keeps no folder of its own: the helper removed the new one
+    [ "$id" != default ] || die "that is the Claude account of the shared login (⭐): no second folder is kept; start it with: ai-dev-team --account default" 1
     if [ -n "$label" ] && [ "$(names resolve "$label" 2>/dev/null)" != "$id" ]; then
       names rename "$id" "$label" >/dev/null || die "signed in, but the name was refused" 1
     fi
@@ -272,13 +275,21 @@ account=$(names resolve "$account") || { [ $? -eq 2 ] && exit 2; die "no account
 print=
 for a in ${args[@]+"${args[@]}"}; do case $a in -p | --print) offer= print=1 ;; esac; done
 if [ -n "$offer" ] && [ -t 0 ]; then
-  IFS=$'\x1f' read -r own_quota other other_name other_quota < <(names start-offer "$account" 2>/dev/null) || :
-  if [ -n "${other:-}" ]; then
+  own_quota= offers=() lines=()
+  {
+    IFS= read -r own_quota
+    while IFS=$'\x1f' read -r other other_name other_quota; do
+      [ -n "$other" ] || continue
+      offers+=("$other")
+      lines+=("Switch to $other_name $other_quota")
+    done
+  } < <(names start-offer "$account" 2>/dev/null) || :
+  if [ ${#offers[@]} -gt 0 ]; then
     own_name=$(names name "$account")
     printf '%s is at 90%% or more of its quota. Start on another account? ↑/↓ moves, Enter picks, Esc keeps %s\n' \
       "$own_name" "$own_name" >&2
-    if pick=$(menu "Switch to $other_name $other_quota" "Keep $own_name $own_quota") && [ "$pick" = 0 ]; then
-      account=$other
+    if pick=$(menu "${lines[@]}" "Keep $own_name $own_quota") && [ "$pick" -lt ${#offers[@]} ]; then
+      account=${offers[$pick]}
     fi
   fi
 fi

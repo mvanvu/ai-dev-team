@@ -16,23 +16,25 @@ credential cannot be read (a keychain).
 usage: team-accounts.py <state> <shared global config> <command> [args]
   resolve <query>             print the id, exit 1 when none matches, 2 when the name or e-mail fits several
   list                        one line per account: id, name, e-mail, signed-in, default (separated by \x1f: a tab
-                              would fold an empty field away in a shell read)
+                              would fold an empty field away in a shell read); a folder of the shared login's Claude
+                              account is left out
   default                     print the id of the default account
   set-default <id>            make <id> the default account (`default`: the shared login) and the one started next
   last                        print the id of the account started when no --account is given: the last one run while
                               its folder is there and signed in, else the default one
   set-last <id>               record <id> as the account run last
-  start-offer <id>            at a fresh start: when a 5h or 7d window of <id> runs at NEAR or past it and another
-                              signed-in account has room, print <id>'s quota, the other's id, name and quota
-                              (\x1f-separated); nothing otherwise
+  start-offer <id>            at a fresh start: when a 5h or 7d window of <id> runs at NEAR or past it and other
+                              signed-in accounts have room, print <id>'s quota, then one line per such account, best
+                              first: id, name, quota (\x1f-separated); nothing otherwise
   name <id>                   print the name
   rename <query> <new name>   set the label (exit 1: no such account, 2: name taken or not allowed)
   new-id                      a free id for an account being signed in
   settle <id>                 after a sign-in: move the folder to an id made from the e-mail, or into the place of
-                              the folder that already holds that Claude account; print the final id
+                              the folder that already holds that Claude account; print the final id (`default`, the
+                              folder removed, when it is the shared login's Claude account)
   show                        the lines `ai-dev-team list` prints
-  extras                      folders to tidy away (another folder of the same Claude account, or never signed in):
-                              id, name, reason
+  extras                      folders to tidy away (another folder of the same Claude account, the shared login's
+                              included, or never signed in): id, name, reason
   remove <id>                 delete an account folder (links removed, never followed), its quota note and name
   copy-config <src> <dst>     write the global config without its sign-in
   merge-shared <folder> <shared Claude folder>
@@ -288,12 +290,18 @@ class Accounts:
         account = self.resolve(query)
         if not account:
             return 1, self.ambiguous(query) or f'no account {query}'
+        # a folder of the shared login's Claude account has no row of its own: the star row carries the name, and the
+        # folder's own label goes
+        asked, twins = account, self.shared_twins()
+        if account in twins:
+            account = 'default'
         new = ' '.join(new.split())
         if not new or len(new) > 40 or new.casefold() in RESERVED or any(ord(c) < 32 for c in new):
             return 2, f'"{new}" cannot be a name (1-40 characters, not a command word)'
-        if any(other != account for other in self.matches(new)):
+        if any(other not in (account, asked) and not (account == 'default' and other in twins) for other in self.matches(new)):
             return 2, f'"{new}" already names another account'
         labels = self.labels()
+        labels.pop(asked, None)
         labels[account] = new
         os.makedirs(self.state, exist_ok=True)
         tmp = self.names_path + '.tmp'
@@ -310,11 +318,13 @@ class Accounts:
         return f'account-{n}'
 
     # a folder signed in again to the Claude account another folder already holds takes that folder's place (its id,
-    # name and default), so one Claude account keeps one folder; prints the id it ends up with
+    # name and default), so one Claude account keeps one folder; the shared login's account keeps none: the folder goes
+    # and `default` is returned
     def settle(self, account):
-        email = self.email(account).lower()
-        twins = [other for other in self.ids() if other not in ('default', account) and email
-                 and self.email(other).lower() == email]
+        if self.same_login(account, 'default'):
+            self.remove(account)
+            return 'default'
+        twins = [other for other in self.ids() if other not in ('default', account) and self.same_login(other, account)]
         if twins:
             keep = self.keeper(twins)
             remove_folder(os.path.join(self.state, keep))
@@ -346,16 +356,41 @@ class Accounts:
                     not re.search(r'-\d+$', account), at if isinstance(at, (int, float)) else 0)
         return max(ids, key=rank)
 
-    # folders that only repeat another (same Claude account) or were never signed in: (id, reason)
+    # what tells one login from another: its account and organization when known, else its e-mail; '' when neither is
+    # (one e-mail can sign in to two organizations, each with its own quota)
+    def identity(self, account):
+        key = self.login_key(account)
+        if key:
+            return key
+        email = self.email(account).lower()
+        return f'mail:{email}' if email else ''
+
+    # whether two accounts hold the same login: by account and organization when both are known, else by e-mail
+    def same_login(self, a, b):
+        ka, kb = self.login_key(a), self.login_key(b)
+        if ka and kb:
+            return ka == kb
+        email = self.email(a).lower()
+        return bool(email) and email == self.email(b).lower()
+
+    # folders signed in to the login of the shared login: they only repeat it
+    def shared_twins(self):
+        return [account for account in self.ids()[1:] if self.same_login(account, 'default')]
+
+    # folders that only repeat another (same Claude account, the shared login's included) or were never signed in:
+    # (id, reason)
     def extras(self):
-        found, groups = [], {}
+        twins = self.shared_twins()
+        found, groups = [(account, 'same Claude account as the shared login') for account in twins], {}
         for account in self.ids()[1:]:
             email = self.email(account).lower()
+            if account in twins:
+                continue
             if not self.signed_in(account) and not email:
                 found.append((account, 'never signed in'))
             elif email:
-                groups.setdefault(email, []).append(account)
-        for email, ids in groups.items():
+                groups.setdefault(self.identity(account), []).append(account)
+        for ids in groups.values():
             if len(ids) > 1:
                 keep = self.keeper(ids)
                 found += [(other, f'same Claude account as {keep}') for other in ids if other != keep]
@@ -376,12 +411,13 @@ class Accounts:
             write_json(self.names_path, labels)
         return 0
 
-    # what `ai-dev-team list` shows: the id beside a name more than one account carries, and which folders sign in to
-    # the Claude account of the shared login
+    # what `ai-dev-team list` shows: the id beside a name more than one account carries; a folder of the shared login's
+    # Claude account is no row of its own, the star row names it
     def show(self):
-        ids = self.ids()
+        twins = self.shared_twins()
+        ids = [account for account in self.ids() if account not in twins]
         names = {account: self.name(account) for account in ids}
-        default, shared = self.default(), self.email('default').lower()
+        default = self.default()
         lines = []
         for account in ids:
             email = self.email(account)
@@ -392,13 +428,17 @@ class Accounts:
                 line += f' [{account}]'
             if account == 'default':
                 line += ' \u2b50, the shared login'
-            elif shared and email.lower() == shared:
-                line += ', same Claude account as \u2b50'
-            if account == default:
+                if twins:
+                    line += (f', also in folder {twins[0]} (ai-dev-team tidy removes it)' if len(twins) == 1
+                             else f', also in folders {", ".join(twins)} (ai-dev-team tidy removes them)')
+            if account == default or (account == 'default' and default in twins):
                 line += ', the default'
             if not self.signed_in(account):
                 line += ', not signed in'
-            line += quota_text(self.note(account), email, time.time() * 1000)
+            # the star row shows the newest note of the shared login and its folders: they share one quota
+            note = max((self.note(a) for a in ([account] + twins if account == 'default' else [account])),
+                       key=lambda n: n.get('at') if isinstance(n.get('at'), (int, float)) else 0)
+            line += quota_text(note, email, time.time() * 1000)
             lines.append(line)
         return lines
 
@@ -651,18 +691,22 @@ def pick(accounts, account, now):
     return best
 
 
-# the signed-in account to move to from <account>, or None: the same company's first, then one whose quota note is
-# current, then the one with the most quota left; skip(other) and a load at or past `limit` rule one out
-def best_other(accounts, account, now, skip=lambda other: False, limit=None):
-    best = None
-    # another folder signed in to the same Claude account shares its quota: moving there gains nothing
-    own = accounts.email(account).lower()
+# the signed-in accounts to move to from <account>, best first: the same company's first, then one whose quota note is
+# current, then the one with the most quota left; skip(other) and a load at or past `limit` rule one out, and of
+# several folders of one Claude account only the best ranked is kept (they share one quota)
+def ranked_others(accounts, account, now, skip=lambda other: False, limit=None):
+    found, seen = [], set()
+    # another folder signed in to the same login shares its quota: moving there gains nothing (one e-mail in another
+    # organization has a quota of its own)
     company = accounts.company(account)
+    twins = accounts.shared_twins()
     for other in accounts.ids():
         if other == account or not accounts.signed_in(other) or skip(other):
             continue
-        if own and accounts.email(other).lower() == own:
+        if accounts.same_login(other, account):
             continue
+        # the shared login and its folders are one login
+        identity = 'shared' if other == 'default' or other in twins else accounts.identity(other)
         load = spent(accounts, other, now)
         if load is None or (limit is not None and window_load(accounts, other, now) >= limit):
             continue
@@ -672,9 +716,20 @@ def best_other(accounts, account, now, skip=lambda other: False, limit=None):
         # an account of the same company comes first; another company's only when none of those can take over
         rank = (0 if company and accounts.company(other) == company else 1,
                 0 if isinstance(at, (int, float)) and now - at < FRESH_MS else 1, load)
-        if best is None or rank < best[1]:
-            best = (other, rank)
-    return best[0] if best else None
+        found.append((rank, other, identity))
+    ranked = []
+    for _, other, identity in sorted(found, key=lambda item: item[0]):
+        if identity and identity in seen:
+            continue
+        seen.add(identity)
+        ranked.append(other)
+    return ranked
+
+
+# the signed-in account to move to from <account>, or None (see ranked_others)
+def best_other(accounts, account, now, skip=lambda other: False, limit=None):
+    ranked = ranked_others(accounts, account, now, skip, limit)
+    return ranked[0] if ranked else None
 
 
 START_KINDS = ('five_hour', 'seven_day')  # the windows a fresh start weighs (the Fable one only matters on Fable)
@@ -699,16 +754,25 @@ def window_load(accounts, account, now):
     return worst
 
 
-# what a fresh start offers when the account it would run is nearly spent: (own quota, other id, other name, other
-# quota), or None when the account has room or no other one does
+# what a fresh start offers when the account it would run is nearly spent: (own quota, [(id, name, quota), ...] best
+# first), or None when the account has room or no other one does
 def start_offer(accounts, account, now):
     if window_load(accounts, account, now) < NEAR:
         return None
-    other = best_other(accounts, account, now, limit=NEAR)
-    if not other:
+    others = ranked_others(accounts, account, now, limit=NEAR)
+    if not others:
         return None
-    return (quota_text(accounts.note(account), accounts.email(account), now), other, accounts.name(other),
-            quota_text(accounts.note(other), accounts.email(other), now))
+    twins = accounts.shared_twins()
+    rows = []
+    for other in others:
+        if other == 'default' or other in twins:
+            # a folder of the shared login is offered as the shared login, with the newest note of the two
+            note = max((accounts.note(a) for a in ['default'] + twins),
+                       key=lambda n: n.get('at') if isinstance(n.get('at'), (int, float)) else 0)
+            rows.append(('default', accounts.name('default') + ' \u2b50', quota_text(note, accounts.email('default'), now)))
+        else:
+            rows.append((other, accounts.name(other), quota_text(accounts.note(other), accounts.email(other), now)))
+    return quota_text(accounts.note(account), accounts.email(account), now), rows
 
 
 # the conversation the launcher's Claude Code process runs: the session note of the first process started in cwd
@@ -889,8 +953,10 @@ def main(argv):
             return 2
         return 1
     if command == 'list':
-        default = accounts.default()
+        default, twins = accounts.default(), accounts.shared_twins()
         for account in accounts.ids():
+            if account in twins:
+                continue
             print('\x1f'.join((account, accounts.name(account), accounts.email(account),
                              'yes' if accounts.signed_in(account) else 'no', 'yes' if account == default else 'no')))
         return 0
@@ -907,7 +973,10 @@ def main(argv):
     if command == 'start-offer' and len(args) == 1:
         offer = start_offer(accounts, args[0], time.time() * 1000)
         if offer:
-            print('\x1f'.join(' '.join(str(part).split()) for part in offer))
+            flat = lambda part: ' '.join(str(part).split())
+            print(flat(offer[0]))
+            for row in offer[1]:
+                print('\x1f'.join(flat(part) for part in row))
         return 0
     if command == 'name' and args:
         print(accounts.name(args[0]))

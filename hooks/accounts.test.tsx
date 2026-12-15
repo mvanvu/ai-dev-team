@@ -240,7 +240,7 @@ test("the session's account goes by its live login, so another folder with the s
   expect(request.prompt).toContain('record where it stood')
 })
 
-test('the shared login carries a star, and an e-mail two accounts share switches by id only', async ($, on) => {
+test('the shared login carries a star and folds a folder of its Claude account, which switches by id only', async ($, on) => {
   const files: Record<string, string> = {
     '/h/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }),
     '/s/me/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com' } }),
@@ -271,9 +271,9 @@ test('the shared login carries a star, and an e-mail two accounts share switches
   for (let i = 0; i < 300; i++) await Promise.resolve()
 
   const listed = await $.command.run({ command: 'ai-dev-team:account', args: 'list' } as any)
-  expect(listed.text).toContain('● me@example.com ⭐ [default], the shared login')
-  expect(listed.text).toContain('○ me@example.com [me], same Claude account as ⭐')
-  expect(listed.text).not.toContain('ai-dev-team tidy')
+  expect(listed.text).toContain('● me@example.com ⭐, the shared login, also in folder me │')
+  expect(listed.text).not.toContain('○ me@example.com')
+  expect(listed.text).toContain('repeated accounts: ai-dev-team tidy')
   expect(listed.text).toContain('👤 me@example.com ⭐ ')
   const fits = await $.command.run({ command: 'ai-dev-team:account', args: 'me@example.com' } as any)
   expect(fits.text).toBe('"me@example.com" fits more than one account: default, me. Type the id.')
@@ -281,6 +281,43 @@ test('the shared login carries a star, and an e-mail two accounts share switches
   const moved = await $.command.run({ command: 'ai-dev-team:account', args: 'me' } as any)
   expect(moved.text).toContain('Switching to me@example.com')
   expect(JSON.parse(files['/s/.switch/1.json']!).account).toBe('me')
+})
+
+test('one e-mail in two organizations stays two accounts', async ($, on) => {
+  const files: Record<string, string> = {
+    '/h/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com', organizationUuid: 'personal' } }),
+    '/s/me/.claude.json': JSON.stringify({ oauthAccount: { emailAddress: 'me@example.com', organizationUuid: 'team' } }),
+    '/s/me/.team-signed-in': '',
+  }
+  const env: Record<string, string> = { HOME: '/h', AI_DEV_TEAM_ROOT: '/s', AI_DEV_TEAM_SWITCH: '/s/.switch/1.json' }
+  on('env.get', (_, e) => ({ value: env[e.name] }))
+  on('fs.read', (_, e) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }) as any)
+  on('fs.write', (_, e) => ((files[e.path] = e.text), { value: undefined }))
+  on('fs.exists', (_, e) => ({ value: e.path in files }))
+  on('fs.list', () => ({ value: [{ name: 'me', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }] }))
+  on('session.usage', () => ({ value: { rateLimits: [] } as any }))
+  on('session.model', () => ({ value: '' }))
+  on('session.id', () => ({ value: 'sid' }))
+  on('session.authorize', () => ({ value: { handle: 'h', kind: 'bearer' } }))
+  on('http.fetch', (_, e) => ({
+    value: {
+      status: 200, ok: true, headers: {},
+      text: /profile/.test((e as any).url) ? JSON.stringify({ account: { email: 'me@example.com' } }) : '{}',
+    },
+  }))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.start', (_, e) => ({ cwd: (e as any).cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  for (let i = 0; i < 300; i++) await Promise.resolve()
+
+  const listed = await $.command.run({ command: 'ai-dev-team:account', args: 'list' } as any)
+  expect(listed.text).toContain('● me@example.com ⭐ [default], the shared login │')
+  expect(listed.text).toContain('○ me@example.com [me]')
+  expect(listed.text).not.toContain('also in folder')
+  expect(listed.text).not.toContain('ai-dev-team tidy')
 })
 
 test('the plugin version shows under the quota line', async ($, on) => {
