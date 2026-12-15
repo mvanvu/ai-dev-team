@@ -1529,6 +1529,66 @@ with tempfile.TemporaryDirectory() as tmp:
     if subprocess.run(["bash", str(RULE_CHECKS), "clean-task", str(ws), "../T8"], capture_output=True).returncode != 64:
         problem(RULE_CHECKS, "clean-task must refuse a task id with a path in it")
 
+# COST-22 compact-board: finished work and superseded notes move to 02_tasks-log.md in order, nothing is lost, notes
+# naming an open task, the newest timeline entries and the newest resume / eta stay; a second run moves nothing
+with tempfile.TemporaryDirectory() as tmp:
+    ws = Path(tmp)
+    board = "\n".join([
+        "# Task board", "", "| ID | Title | Status | Rounds |", "|---|---|---|---|",
+        "| T1 | one | done | 0 |", "| T2 | two | in progress | 1 |", "| T10 | ten | done | 0 |", "",
+        "## Notes", "- phase0: paths ok", "- eta: ~14:00 (set 10:00)", "- 10:01 spawn T1", "  detail of T1",
+        "- resume: (10:30) old plan", "  1. old step", "- resume add: 2. old extra", "- 10:40 DONE gate T10",
+        "- 10:50 spawn T2 (fix round 1)", "- eta: ~15:00 (set 11:00)", "- resume: (11:05) new plan",
+        "- resume add: 3. new extra", "- 11:10 commit T1", "- held for user: logo", "",
+        "## Other", "kept"]) + "\n"
+    (ws / "02_tasks.md").write_text(board)
+    run = lambda: subprocess.run(["bash", str(RULE_CHECKS), "compact-board", str(ws), "1"], capture_output=True, text=True)
+    out = run()
+    kept, log = (ws / "02_tasks.md").read_text(), (ws / "02_tasks-log.md").read_text()
+    want_kept = ["- phase0: paths ok", "- 10:50 spawn T2 (fix round 1)", "- eta: ~15:00", "- resume: (11:05) new plan",
+                 "- resume add: 3. new extra", "- 11:10 commit T1", "- held for user: logo", "- log: 5 earlier notes",
+                 "## Other\nkept", "| T2 | two | in progress | 1 |"]
+    want_moved = ["- eta: ~14:00", "- 10:01 spawn T1\n  detail of T1", "- resume: (10:30) old plan\n  1. old step",
+                  "- resume add: 2. old extra", "- 10:40 DONE gate T10"]
+    lost = sorted(set(board.splitlines()) - set(kept.splitlines()) - set(log.splitlines()))
+    if out.returncode != 0 or any(w not in kept for w in want_kept) or any(w not in log for w in want_moved) \
+            or any(w in kept for w in want_moved) or lost or log.index("10:01") > log.index("10:40"):
+        problem(RULE_CHECKS, f"compact-board moves finished and superseded notes only, in order: {out.stdout!r} "
+                             f"{out.stderr!r} lost={lost}\n{kept}\n---\n{log}")
+    if "none to move" not in run().stdout or (ws / "02_tasks.md").read_text() != kept:
+        problem(RULE_CHECKS, "compact-board run twice must move nothing the second time")
+    if subprocess.run(["bash", str(RULE_CHECKS), "compact-board", str(ws / "none")], capture_output=True).returncode != 64:
+        problem(RULE_CHECKS, "compact-board must refuse a folder with no board")
+
+# compact-board on a hand-written board: an escaped pipe in a cell, a bold ID, a second table, timed pinned notes and a
+# plain `- log:` note; nothing of an open task, the run start or an open question leaves, and no note is lost
+with tempfile.TemporaryDirectory() as tmp:
+    ws = Path(tmp)
+    board = "\n".join([
+        "# Task board", "", "| ID | Title | Verify | Status |", "|---|---|---|---|",
+        "| T1 | one | go test \\| tee x | in progress |", "| **T2** | two | make | review |", "| T3 | three | make | done |",
+        "", "| Fix | Owner |", "|---|---|", "| F1 | be |", "",
+        "## Notes", "- 09:00 phase0: paths ok", "- 09:10 spawn T1", "- 09:20 spawn T2", "- 09:25 Needs your decision: logo",
+        "- log: qa log of T3 at qa-artifacts/T3", "  second line", "- 09:30 resume: old", "- 09:40 done T3",
+        "- 09:45 resume: new", "- 09:46 resume qc T2 at DONE", "- 09:47 running T1 fix round 1",
+        "- running: T3 qc", "- running: T1 qc", "- 09:50 commit T3", ""]) + "\n"
+    (ws / "02_tasks.md").write_text(board)
+    out = subprocess.run(["bash", str(RULE_CHECKS), "compact-board", str(ws), "1"], capture_output=True, text=True)
+    kept = (ws / "02_tasks.md").read_text()
+    log = (ws / "02_tasks-log.md").read_text() if (ws / "02_tasks-log.md").exists() else ""
+    lost = sorted(set(board.splitlines()) - set(kept.splitlines()) - set(log.splitlines()))
+    stay = ["- 09:00 phase0", "- 09:10 spawn T1", "- 09:20 spawn T2", "- 09:25 Needs your decision", "- log: qa log of T3",
+            "  second line", "- 09:45 resume: new", "- 09:46 resume qc T2", "- 09:47 running T1 fix",
+            "- running: T1 qc", "- 09:50 commit T3"]
+    go = ["- 09:30 resume: old", "- 09:40 done T3", "- running: T3 qc"]
+    if out.returncode != 0 or lost or any(x not in kept for x in stay) or any(x in kept or x not in log for x in go):
+        problem(RULE_CHECKS, f"compact-board keeps open tasks, pinned notes and plain log notes: {out.stdout!r} "
+                             f"{out.stderr!r} lost={lost}\n{kept}\n---\n{log}")
+    (ws / "02_tasks.md").write_text("## Notes\n- 09:00 a\n- 09:10 b\n- 09:20 c\n")
+    out = subprocess.run(["bash", str(RULE_CHECKS), "compact-board", str(ws), "1"], capture_output=True, text=True)
+    if "none to move" not in out.stdout:
+        problem(RULE_CHECKS, f"compact-board without a Status column must move no timeline entry: {out.stdout!r}")
+
 # COST-22 prune-archives: archives lose qa-artifacts/ and .task-base/, only the newest <keep> stay, the live workspace
 # and any folder holding a Claude config are left alone
 with tempfile.TemporaryDirectory() as tmp:

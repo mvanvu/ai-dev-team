@@ -47,6 +47,11 @@
 #   clean-task <TEAM_WS> <id>
 #                           COST-22   not a check: deletes the task's build output (target/, build/) under
 #                           qa-artifacts/<id> and <id>-r<n>; run by the leader the moment the task is done
+#   compact-board <TEAM_WS> [keep]
+#                           COST-22   not a check: moves the board's old notes to 02_tasks-log.md — timeline
+#                           entries (`- HH:MM` with their indented lines) but the newest [keep] (default 40) and those
+#                           naming a task whose row is not done, and all but the newest resume / eta / presence /
+#                           hand-off / running / TEAM_BIN note; clean-task runs it
 #   prune-archives <TEAM_STATE> [keep]
 #                           COST-22   not a check: in every archived workspace_*/, deletes qa-artifacts/ and
 #                           .task-base/; deletes whole archives beyond the newest <keep> (default 3); never touches
@@ -770,7 +775,7 @@ EOF_W
 # screenshots, logs and notes stay.
 clean_task() {
   local ws="${1:-}" id="${2:-}" dir out kb freed=0
-  if [ -z "$ws" ] || [ -z "$id" ] || [ ! -d "$ws/qa-artifacts" ] || ! printf '%s' "$id" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]*$'; then
+  if [ -z "$ws" ] || [ -z "$id" ] || [ ! -d "$ws" ] || ! printf '%s' "$id" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]*$'; then
     echo "usage: $0 clean-task <TEAM_WS> <task id>" >&2; return 64
   fi
   for dir in "$ws/qa-artifacts/$id" "$ws/qa-artifacts/$id"-r*; do
@@ -782,6 +787,123 @@ clean_task() {
     done
   done
   echo "COST-22 clean-task $id: $((freed / 1024)) MB freed"
+  if [ -f "$ws/02_tasks.md" ]; then compact_board "$ws"; fi
+}
+
+# compact_board <TEAM_WS> [keep]: COST-22 — the leader reads the board at every step, so its notes stay short:
+# notes of finished work and superseded notes move to 02_tasks-log.md, in order, and the board keeps one `- log:`
+# line pointing there.
+compact_board() {
+  local ws="${1:-}" keep="${2:-40}"
+  if [ -z "$ws" ] || [ ! -f "$ws/02_tasks.md" ] || ! printf '%s' "$keep" | grep -Eq '^[0-9]+$'; then
+    echo "usage: $0 compact-board <TEAM_WS> [keep]" >&2; return 64
+  fi
+  python3 - "$ws/02_tasks.md" "$ws/02_tasks-log.md" "$keep" <<'PY'
+import os, re, sys
+
+board, log, keep = sys.argv[1], sys.argv[2], int(sys.argv[3])
+text = open(board, encoding='utf-8').read()
+lines = text.split('\n')
+notes = next((i for i, l in enumerate(lines) if l.strip() == '## Notes'), None)
+if notes is None:
+    print('COST-22 compact-board: no `## Notes` section; nothing moved')
+    sys.exit(0)
+end = next((i for i in range(notes + 1, len(lines)) if lines[i].startswith('## ')), len(lines))
+
+# rows whose Status is not finished: notes naming them stay on the board
+header, open_ids, has_status = None, set(), False
+for l in lines[:notes]:
+    if not l.lstrip().startswith('|'):
+        header = None
+        continue
+    cells = [c.strip() for c in l.replace('\\|', '\x00').strip().strip('|').split('|')]
+    if header is None:
+        header = cells
+        has_status = has_status or ('ID' in header and 'Status' in header)
+        continue
+    if set(cells[0]) <= set('-: ') or 'ID' not in header:
+        continue
+    row_id = cells[0].strip('*` ')
+    done = ('Status' in header and len(cells) == len(header)
+            and re.match(r'(done|cancel|dropped|merged)', cells[header.index('Status')].strip('*` ').lower()))
+    if row_id and not done:
+        open_ids.add(row_id)
+
+TIMED = re.compile(r'- ([01]\d|2[0-3]):[0-5]\d\b')
+POINTER = re.compile(r'- log: (\d+) earlier notes in 02_tasks-log\.md')
+# notes whose newest copy replaces the older ones (a leading time allowed); `resume add` lines belong to the
+# `resume:` before them
+LATEST = ('eta', 'presence', 'hand-off', 'resume', 'running', 'TEAM_BIN')
+KEYED = re.compile(r'- (?:\d\d:\d\d )?(?:(resume add|eta|presence|hand-off|resume|running)(?: add)?:|(TEAM_BIN)=)')
+# notes that never leave the board: the run start (run-cost reads it) and open questions to the user
+PINNED = re.compile(r'- (?:\d\d:\d\d )?(phase0:|Needs your decision|waiting on user|held for user)', re.I)
+
+blocks = []  # (kind, key, lines): a note line with the indented lines under it
+i = notes + 1
+while i < end:
+    j = i + 1
+    while j < end and lines[j][:1] in (' ', '\t') and lines[j].strip():
+        j += 1
+    head = lines[i]
+    keyed = KEYED.match(head)
+    if POINTER.match(head):
+        pass
+    elif PINNED.match(head):
+        blocks.append(('pinned', None, lines[i:j]))
+    elif keyed:
+        blocks.append(('note', keyed.group(1) or keyed.group(2), lines[i:j]))
+    elif TIMED.match(head):
+        blocks.append(('timed', None, lines[i:j]))
+    else:
+        blocks.append(('note', None, lines[i:j]))
+    i = j
+
+ids = '|'.join(re.escape(x) for x in sorted(open_ids, key=len, reverse=True))
+names_open = re.compile(r'(?<![\w-])(' + ids + r')(?![\w-])') if ids else None
+timed = [n for n, b in enumerate(blocks) if b[0] == 'timed']
+recent = set(timed[len(timed) - keep:]) if keep else set()
+last = {b[1]: n for n, b in enumerate(blocks) if b[1] in LATEST}
+
+moved = []
+for n, (kind, key, body) in enumerate(blocks):
+    if kind == 'timed':
+        # without a readable Status column nothing tells finished work apart, so timeline entries stay
+        go = has_status and n not in recent and not (names_open and names_open.search('\n'.join(body)))
+    elif key == 'resume add':
+        go = n < last.get('resume', -1)
+    else:
+        go = key in last and n != last[key] and not (key == 'running' and names_open
+                                                     and names_open.search('\n'.join(body)))
+    if go:
+        moved.append(n)
+if not moved:
+    print(f'COST-22 compact-board: {len(blocks)} notes, none to move')
+    sys.exit(0)
+
+before = 0
+for l in lines[notes + 1:end]:
+    m = POINTER.match(l)
+    if m:
+        before = int(m.group(1))
+with open(log, 'a', encoding='utf-8') as fh:
+    if fh.tell() == 0:
+        fh.write('# Task board log — notes moved off the board (rule-checks.sh compact-board)\n\n')
+    for n in moved:
+        fh.write('\n'.join(blocks[n][2]) + '\n')
+
+gone = set(moved)
+body = [l for n, b in enumerate(blocks) if n not in gone for l in b[2]]
+pointer = (f'- log: {before + len(moved)} earlier notes in 02_tasks-log.md (finished work, superseded resume and '
+           'eta notes; read it only for the ETA basis or a question about past work)')
+first = next((x for x, l in enumerate(body) if TIMED.match(l)), len(body))
+body.insert(first, pointer)
+new = '\n'.join(lines[:notes + 1] + body + lines[end:])
+with open(board + '.tmp', 'w', encoding='utf-8') as fh:
+    fh.write(new)
+os.replace(board + '.tmp', board)
+print(f'COST-22 compact-board: moved {len(moved)} of {len(blocks)} notes to 02_tasks-log.md; '
+      f'board {len(text.encode()) // 1024} KB -> {len(new.encode()) // 1024} KB')
+PY
 }
 
 # holds_claude_config <dir>: true when <dir> is, holds or lies inside a Claude config folder; such a folder may be a
@@ -1074,6 +1196,7 @@ case "$check" in
   run-cost) run_cost ${@+"$@"} ;;
   disk) disk_check ${@+"$@"} ;;
   clean-task) clean_task ${@+"$@"} ;;
+  compact-board) compact_board ${@+"$@"} ;;
   prune-archives) prune_archives ${@+"$@"} ;;
   worktree-base) worktree_base ${@+"$@"} ;;
   worktree-team-files) worktree_team_files ${@+"$@"} ;;
