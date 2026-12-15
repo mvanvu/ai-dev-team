@@ -5,3 +5,7 @@ pub mod accounts;
 pub mod golden;
 pub mod guard;
 pub mod snippets;
+pub mod source_hash;
+
+/// The hash of the source this binary was built from (`source_hash` at build time).
+pub const SOURCE_HASH: &str = env!("AI_DEV_TEAM_SOURCE_HASH");

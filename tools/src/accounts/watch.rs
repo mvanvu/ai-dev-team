@@ -167,8 +167,8 @@ fn mtime(path: &Path) -> Option<SystemTime> {
 /// a plugin update brought a new binary: run it with the same arguments (same launch time), so a session the old code
 /// left stuck is read again from its launch and switched without the launcher restarting; on POSIX in this process,
 /// on Windows (where exec starts a process the launcher does not track) as a child this one waits for: the launcher
-/// stops this one's tree, and the child sees its parent gone
-fn rerun(exe: &Path, accounts: &Accounts, w: &Watch, cwd: &str) -> i32 {
+/// stops this one's tree, and the child sees its parent gone. None when it could not be started.
+fn rerun(exe: &Path, accounts: &Accounts, w: &Watch, cwd: &str) -> Option<i32> {
     let mut args: Vec<String> = vec![
         "accounts".into(),
         accounts.state.clone(),
@@ -190,11 +190,17 @@ fn rerun(exe: &Path, accounts: &Accounts, w: &Watch, cwd: &str) -> i32 {
         use std::os::unix::process::CommandExt;
         let error = command.exec();
         eprintln!("ai-dev-team: {error}");
-        1
+        None
     }
     #[cfg(not(unix))]
     {
-        command.status().ok().and_then(|s| s.code()).unwrap_or(1)
+        match command.status() {
+            Ok(status) => Some(status.code().unwrap_or(1)),
+            Err(error) => {
+                eprintln!("ai-dev-team: {error}");
+                None
+            }
+        }
     }
 }
 
@@ -226,7 +232,9 @@ pub fn watch_limit(accounts: &Accounts, w: Watch) -> i32 {
     let (mut last, mut judged) = ("", false);
     let parent = sys::parent_pid();
     let exe = std::env::current_exe().ok();
-    let code = exe.as_deref().and_then(mtime);
+    let mut code = exe.as_deref().and_then(mtime);
+    // a changed binary is run only once its mtime held for a poll: an update may still be writing it
+    let mut changed = None;
     while rounds.is_none_or(|r| r > 0) {
         if let Some(r) = rounds.as_mut() {
             *r -= 1;
@@ -239,9 +247,16 @@ pub fn watch_limit(accounts: &Accounts, w: Watch) -> i32 {
         {
             return 0;
         }
-        if let (Some(exe), Some(code)) = (exe.as_deref(), code) {
-            if mtime(exe).is_some_and(|now| now != code) {
-                return rerun(exe, accounts, &w, &cwd);
+        if let (Some(exe), Some(known)) = (exe.as_deref(), code) {
+            match mtime(exe) {
+                Some(now) if now != known && changed == Some(now) => {
+                    if let Some(status) = rerun(exe, accounts, &w, &cwd) {
+                        return status;
+                    }
+                    (code, changed) = (Some(now), None);
+                }
+                Some(now) if now != known => changed = Some(now),
+                _ => changed = None,
             }
         }
         let current = own_session(w.shared, &cwd, w.since);

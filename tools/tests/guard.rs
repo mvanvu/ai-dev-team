@@ -734,12 +734,12 @@ fn hooks_json_runs_the_guard() {
         "PermissionRequest",
     ] {
         let hook = &hooks["hooks"][event][0]["hooks"][0];
-        assert_eq!(hook["command"], "sh", "{event}");
         assert_eq!(
-            hook["args"],
-            json!(["${CLAUDE_PLUGIN_ROOT}/bin/run", "guard"]),
+            hook["command"], "sh \"${CLAUDE_PLUGIN_ROOT}/bin/run\" guard",
             "{event}"
         );
+        assert_eq!(hook["shell"], "bash", "{event}");
+        assert!(hook.get("args").is_none(), "{event}");
         assert_eq!(hook["timeout"], 10, "{event}");
     }
     let label = std::fs::read_to_string(concat!(
@@ -1923,4 +1923,43 @@ fn every_pattern_compiles() {
         broken.is_empty(),
         "patterns that do not compile: {broken:?}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// path rules in both styles
+
+#[test]
+fn windows_style_paths() {
+    use py::Style::{Posix, Windows};
+    assert!(py::isabs_in("C:/x", Windows) && py::isabs_in("/x", Windows));
+    assert!(!py::isabs_in("C:/x", Posix) && !py::isabs_in("x/C:", Windows));
+    assert_eq!(py::to_slashes(r"C:\a\b", Windows), "C:/a/b");
+    assert_eq!(py::to_slashes(r"a\b", Posix), r"a\b");
+    assert_eq!(py::normpath_in("C:/a/../b/./c/", Windows), "C:/b/c");
+    assert_eq!(py::normpath_in("C:/..", Windows), "C:/");
+    assert_eq!(py::normpath_in("C:/a/../b", Posix), "C:/b");
+    assert_eq!(py::normpath_in("//a/../b", Posix), "//b");
+    assert_eq!(py::abspath_in("x/../y", "C:/p", Windows), "C:/p/y");
+    assert_eq!(py::abspath_in("D:/q", "C:/p", Windows), "D:/q");
+    assert_eq!(py::abspath_in("D:/q", "/p", Posix), "/p/D:/q");
+    assert_eq!(py::join_in("C:/p", "D:/q", Windows), "D:/q");
+    assert_eq!(
+        py::relpath_abs_in("C:/p/a/b", "c:/p/x", Windows).unwrap(),
+        "../a/b"
+    );
+    assert!(py::relpath_abs_in("D:/p", "C:/p", Windows).is_err());
+    assert_eq!(py::relpath_abs_in("/p/a", "/p", Posix).unwrap(), "a");
+    let mut data = json!({
+        "cwd": r"C:\proj",
+        "transcript_path": r"C:\Users\u\t.jsonl",
+        "tool_input": {"file_path": r"C:\proj\src\a.rs", "command": r"echo a\b"}
+    });
+    let mut posix = data.clone();
+    guard::to_slashes(posix.as_object_mut().unwrap(), Posix);
+    assert_eq!(posix, data);
+    guard::to_slashes(data.as_object_mut().unwrap(), Windows);
+    assert_eq!(data["cwd"], "C:/proj");
+    assert_eq!(data["transcript_path"], "C:/Users/u/t.jsonl");
+    assert_eq!(data["tool_input"]["file_path"], "C:/proj/src/a.rs");
+    assert_eq!(data["tool_input"]["command"], r"echo a\b");
 }

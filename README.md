@@ -81,6 +81,8 @@ tools/                   Rust source of the prebuilt tool (bin/) and the check-p
 install.sh, install.ps1  installers
 ```
 
+The tool ships prebuilt in `bin/<target>/` for Linux (x86_64, aarch64), macOS (x86_64, arm64) and Windows (x64); `bin/run` picks the one for the machine. Before a push that bumps the version, maintainers run `scripts/build-tools.sh` (it needs `cargo-zigbuild`), which rebuilds every target and records the source hash in `bin/SOURCE_HASH`; check-plugin fails while `bin/` lags behind `tools/`.
+
 After a change run `cargo run --quiet --manifest-path tools/Cargo.toml --bin check-plugin`, `cargo test --manifest-path tools/Cargo.toml`, `claude plugin validate .` and `claude --plugin-dir . plugin details ai-dev-team`. The QR encoder `skills/project-profiling/references/qr.mjs` is adapted from Project Nayuki's QR Code generator (MIT), see `THIRD-PARTY-NOTICES.md`.
 
 ## License

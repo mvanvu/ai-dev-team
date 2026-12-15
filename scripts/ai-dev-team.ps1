@@ -26,6 +26,10 @@ $Tool = if ($env:AI_DEV_TEAM_TOOL) { $env:AI_DEV_TEAM_TOOL } else {
   Join-Path (Split-Path -Parent $PSScriptRoot) 'bin\x86_64-pc-windows-gnu\ai-dev-team-tool.exe'
 }
 if (-not (Test-Path -LiteralPath $Tool)) { [Console]::Error.WriteLine("ai-dev-team: the plugin's tool is missing: $Tool"); exit 1 }
+# the watchers' tool copies (ai-dev-team-tool-<launcher pid>-<ms>.exe) that a killed launcher left behind
+Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'ai-dev-team-tool-*-*.exe' -ErrorAction SilentlyContinue |
+  Where-Object { $_.Name -match '^ai-dev-team-tool-(\d+)-\d+\.exe$' -and -not (Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue) } |
+  ForEach-Object { Remove-Item -Force -LiteralPath $_.FullName -ErrorAction SilentlyContinue }
 # a native command run with its stderr dropped: Windows PowerShell 5.1 turns stderr lines into errors, which the Stop
 # preference above makes fatal
 function Invoke-Quiet([string]$Exe, [string[]]$Arguments) {

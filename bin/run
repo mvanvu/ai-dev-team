@@ -1,18 +1,30 @@
 #!/bin/sh
 # Runs the plugin's prebuilt tool for this machine: bin/run <command> [args...]. Claude Code on Windows runs hooks in
 # Git Bash, so this one shell script serves every platform. AI_DEV_TEAM_TOOL names a locally built tool instead
-# (tests, a checkout without bin/<target>/).
+# (tests, a checkout without bin/<target>/). With no tool for this machine the `guard` hook lets every call through
+# silently; other commands fail with exit 69.
 [ -n "${AI_DEV_TEAM_TOOL:-}" ] && exec "$AI_DEV_TEAM_TOOL" "$@"
 dir=$(dirname "$0")
+none() {
+  [ "${1:-}" = guard ] && exit 0
+  echo "ai-dev-team: no prebuilt tool for $2" >&2
+  exit 69
+}
 case "$(uname -s)" in
   Linux) os=unknown-linux-musl ;;
   Darwin) os=apple-darwin ;;
-  MINGW* | MSYS* | CYGWIN*) exec "$dir/x86_64-pc-windows-gnu/ai-dev-team-tool.exe" "$@" ;;
-  *) echo "ai-dev-team: no prebuilt tool for $(uname -s)" >&2; exit 69 ;;
+  MINGW* | MSYS* | CYGWIN*) os=windows ;;
+  *) none "${1:-}" "$(uname -s)" ;;
 esac
-case "$(uname -m)" in
-  x86_64 | amd64) arch=x86_64 ;;
-  aarch64 | arm64) arch=aarch64 ;;
-  *) echo "ai-dev-team: no prebuilt tool for $(uname -m)" >&2; exit 69 ;;
-esac
-exec "$dir/$arch-$os/ai-dev-team-tool" "$@"
+if [ "$os" = windows ]; then
+  exe=$dir/x86_64-pc-windows-gnu/ai-dev-team-tool.exe
+else
+  case "$(uname -m)" in
+    x86_64 | amd64) arch=x86_64 ;;
+    aarch64 | arm64) arch=aarch64 ;;
+    *) none "${1:-}" "$(uname -m)" ;;
+  esac
+  exe=$dir/$arch-$os/ai-dev-team-tool
+fi
+[ -f "$exe" ] || none "${1:-}" "this machine ($exe is missing)"
+exec "$exe" "$@"

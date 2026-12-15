@@ -537,21 +537,65 @@ pub fn obj(pairs: Vec<(&str, Value)>) -> Value {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// posixpath
+// posixpath. On Windows the event's paths are first turned to forward slashes (`to_slashes`), so the same rules
+// serve both, with `X:/` also counted as absolute; each helper has an `_in` form taking the style, for the tests.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Style {
+    Posix,
+    Windows,
+}
+
+pub const STYLE: Style = if cfg!(windows) {
+    Style::Windows
+} else {
+    Style::Posix
+};
+
+/// `path` with Windows separators turned to `/` (unchanged in the POSIX style).
+pub fn to_slashes(path: &str, style: Style) -> String {
+    match style {
+        Style::Posix => path.to_string(),
+        Style::Windows => path.replace('\\', "/"),
+    }
+}
+
+/// The length of a drive prefix (`C:`) the path starts with, in the Windows style.
+fn drive_len(path: &str, style: Style) -> usize {
+    let b = path.as_bytes();
+    if style == Style::Windows && b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        2
+    } else {
+        0
+    }
+}
+
+pub fn isabs_in(path: &str, style: Style) -> bool {
+    path[drive_len(path, style)..].starts_with('/')
+}
+
+pub fn isabs(path: &str) -> bool {
+    isabs_in(path, STYLE)
+}
 
 pub fn getcwd() -> R<String> {
     let dir = std::env::current_dir().map_err(|_| Fail)?;
-    dir.into_os_string().into_string().map_err(|_| Fail)
+    let dir = dir.into_os_string().into_string().map_err(|_| Fail)?;
+    Ok(to_slashes(&dir, STYLE))
 }
 
-pub fn join(a: &str, b: &str) -> String {
-    if b.starts_with('/') {
+pub fn join_in(a: &str, b: &str, style: Style) -> String {
+    if isabs_in(b, style) {
         b.to_string()
     } else if a.is_empty() || a.ends_with('/') {
         format!("{a}{b}")
     } else {
         format!("{a}/{b}")
     }
+}
+
+pub fn join(a: &str, b: &str) -> String {
+    join_in(a, b, STYLE)
 }
 
 pub fn join_all(parts: &[&str]) -> String {
@@ -562,11 +606,12 @@ pub fn join_all(parts: &[&str]) -> String {
     path
 }
 
-pub fn normpath(path: &str) -> String {
+pub fn normpath_in(path: &str, style: Style) -> String {
     if path.is_empty() {
         return ".".into();
     }
-    let initial = if path.starts_with("//") && !path.starts_with("///") {
+    let (drive, path) = path.split_at(drive_len(path, style));
+    let initial = if drive.is_empty() && path.starts_with("//") && !path.starts_with("///") {
         2
     } else if path.starts_with('/') {
         1
@@ -585,7 +630,7 @@ pub fn normpath(path: &str) -> String {
         }
     }
     let joined = comps.join("/");
-    let out = format!("{}{}", "/".repeat(initial), joined);
+    let out = format!("{drive}{}{}", "/".repeat(initial), joined);
     if out.is_empty() {
         ".".into()
     } else {
@@ -593,11 +638,23 @@ pub fn normpath(path: &str) -> String {
     }
 }
 
+pub fn normpath(path: &str) -> String {
+    normpath_in(path, STYLE)
+}
+
+pub fn abspath_in(path: &str, cwd: &str, style: Style) -> String {
+    if isabs_in(path, style) {
+        normpath_in(path, style)
+    } else {
+        normpath_in(&join_in(cwd, path, style), style)
+    }
+}
+
 pub fn abspath(path: &str) -> R<String> {
-    if path.starts_with('/') {
+    if isabs(path) {
         Ok(normpath(path))
     } else {
-        Ok(normpath(&join(&getcwd()?, path)))
+        Ok(abspath_in(path, &getcwd()?, STYLE))
     }
 }
 
@@ -618,14 +675,20 @@ pub fn basename(path: &str) -> &str {
     }
 }
 
-pub fn relpath(path: &str, start: &str) -> R<String> {
-    if path.is_empty() {
+/// `relpath` of two absolute paths; a path on another drive has none.
+pub fn relpath_abs_in(path_abs: &str, start_abs: &str, style: Style) -> R<String> {
+    let drive = |p: &'_ str| p[..drive_len(p, style)].to_ascii_uppercase();
+    if drive(path_abs) != drive(start_abs) {
         return Err(Fail);
     }
-    let start_abs = abspath(start)?;
-    let path_abs = abspath(path)?;
-    let start_list: Vec<&str> = start_abs.split('/').filter(|s| !s.is_empty()).collect();
-    let path_list: Vec<&str> = path_abs.split('/').filter(|s| !s.is_empty()).collect();
+    let start_list: Vec<&str> = start_abs[drive_len(start_abs, style)..]
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    let path_list: Vec<&str> = path_abs[drive_len(path_abs, style)..]
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
     let common = start_list
         .iter()
         .zip(path_list.iter())
@@ -636,8 +699,15 @@ pub fn relpath(path: &str, start: &str) -> R<String> {
     if rel.is_empty() {
         Ok(".".into())
     } else {
-        Ok(join_all(&rel))
+        Ok(rel.join("/"))
     }
+}
+
+pub fn relpath(path: &str, start: &str) -> R<String> {
+    if path.is_empty() {
+        return Err(Fail);
+    }
+    relpath_abs_in(&abspath(path)?, &abspath(start)?, STYLE)
 }
 
 /// The first part of `path.split('/', 1)`.

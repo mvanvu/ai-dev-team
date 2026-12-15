@@ -9,6 +9,11 @@ for t in "${targets[@]}"; do
   exe=ai-dev-team-tool
   case $t in *windows*) exe=ai-dev-team-tool.exe ;; esac
   mkdir -p "$root/bin/$t"
-  cp "$root/tools/target/$t/release/$exe" "$root/bin/$t/$exe"
+  # A running copy makes an in-place overwrite fail ("Text file busy") or, on macOS, kill the process.
+  cp "$root/tools/target/$t/release/$exe" "$root/bin/$t/$exe.tmp"
+  mv -f "$root/bin/$t/$exe.tmp" "$root/bin/$t/$exe"
   echo "built bin/$t/$exe ($(wc -c < "$root/bin/$t/$exe") bytes)"
 done
+# check-plugin compares this with the hash of tools/ now, so bin/ never ships behind its source
+cargo run --quiet --manifest-path "$root/tools/Cargo.toml" --bin ai-dev-team-tool -- source-hash > "$root/bin/SOURCE_HASH"
+echo "bin/SOURCE_HASH $(cat "$root/bin/SOURCE_HASH")"

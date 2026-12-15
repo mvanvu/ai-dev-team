@@ -62,7 +62,7 @@ pub mod shlex;
 
 use py::{Fail, R};
 use serde_json::Value;
-use std::io::Read;
+use std::io::{Read, Write};
 
 pub use rules::*;
 pub use session::*;
@@ -71,11 +71,19 @@ pub use session::*;
 #[derive(Default, Debug)]
 pub struct Out {
     pub lines: Vec<String>,
+    /// Print each line to stdout as it is emitted (the hook run), not only keep it.
+    pub live: bool,
 }
 
 impl Out {
     pub fn emit(&mut self, value: &Value) {
-        self.lines.push(py::dumps(value));
+        let line = py::dumps(value);
+        if self.live {
+            let mut stdout = std::io::stdout().lock();
+            let _ = writeln!(stdout, "{line}");
+            let _ = stdout.flush();
+        }
+        self.lines.push(line);
     }
 
     pub fn block(&mut self, reason: &str) {
@@ -102,17 +110,19 @@ impl Out {
 }
 
 /// The hook entry point: reads the event from stdin and prints the decision, if any. Exit code 0 always; any
-/// internal error lets the call through.
+/// internal error lets the call through. Release builds abort on a panic, so nothing can catch one: each decision is
+/// printed as soon as it is made, and the panic hook (which still runs before the abort) exits 0.
 pub fn run(_args: &[String]) -> i32 {
+    std::panic::set_hook(Box::new(|_| std::process::exit(0)));
     let mut input = Vec::new();
     if std::io::stdin().read_to_end(&mut input).is_err() {
         return 0;
     }
-    let mut out = Out::default();
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = handle_bytes(&input, &mut out);
-    }));
-    print!("{}", out.text());
+    let mut out = Out {
+        live: true,
+        ..Out::default()
+    };
+    let _ = handle_bytes(&input, &mut out);
     0
 }
 
@@ -125,10 +135,35 @@ pub fn handle_bytes(input: &[u8], out: &mut Out) -> R<()> {
         text.to_string()
     };
     let data: Value = serde_json::from_str(&text).map_err(|_| Fail)?;
-    let Value::Object(data) = data else {
+    let Value::Object(mut data) = data else {
         return Ok(());
     };
+    to_slashes(&mut data, py::STYLE);
     handle(&data, out)
+}
+
+/// Turns the event's path fields to forward slashes in the Windows style, so the guard's path rules see one form.
+pub fn to_slashes(data: &mut serde_json::Map<String, Value>, style: py::Style) {
+    if style == py::Style::Posix {
+        return;
+    }
+    let fix = |v: &mut Value| {
+        if let Value::String(s) = v {
+            *s = py::to_slashes(s, style);
+        }
+    };
+    for key in ["cwd", "transcript_path", "agent_transcript_path"] {
+        if let Some(v) = data.get_mut(key) {
+            fix(v);
+        }
+    }
+    if let Some(Value::Object(ti)) = data.get_mut("tool_input") {
+        for key in ["file_path", "notebook_path", "path"] {
+            if let Some(v) = ti.get_mut(key) {
+                fix(v);
+            }
+        }
+    }
 }
 
 /// Runs the hook on one event as a string, returning what it prints (for the tests).

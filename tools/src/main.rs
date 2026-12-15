@@ -1,6 +1,7 @@
 use std::process::exit;
 
-const USAGE: &str = "usage: ai-dev-team-tool <guard | accounts | golden-diff | snippet> [args...]";
+const USAGE: &str =
+    "usage: ai-dev-team-tool <guard | accounts | golden-diff | snippet | source-hash> [args...]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -13,6 +14,10 @@ fn main() {
         "accounts" => ai_dev_team_tool::accounts::run(rest),
         "golden-diff" => ai_dev_team_tool::golden::run(rest),
         "snippet" => ai_dev_team_tool::snippets::run(rest),
+        "source-hash" => {
+            println!("{}", ai_dev_team_tool::SOURCE_HASH);
+            0
+        }
         _ => {
             eprintln!("{USAGE}");
             64

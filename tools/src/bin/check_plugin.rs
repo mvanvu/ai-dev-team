@@ -174,6 +174,12 @@ pub fn which(name: &str) -> Option<PathBuf> {
 /// A folder under the system temp dir, removed on drop.
 pub struct TempDir(pub PathBuf);
 
+impl Default for TempDir {
+    fn default() -> TempDir {
+        TempDir::new()
+    }
+}
+
 impl TempDir {
     pub fn new() -> TempDir {
         use std::sync::atomic::{AtomicUsize, Ordering};

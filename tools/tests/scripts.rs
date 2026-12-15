@@ -769,6 +769,8 @@ fn fake_plugin(t: &Tmp) -> (PathBuf, PathBuf, PathBuf) {
     for f in ["plugin-update.sh", "tool"] {
         fs::copy(refs().join(f), refs_copy.join(f)).unwrap();
     }
+    fs::create_dir_all(folder.join("bin")).unwrap();
+    fs::copy(refs().join("../../../bin/run"), folder.join("bin/run")).unwrap();
     fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
     fs::write(
         folder.join(".claude-plugin/plugin.json"),
@@ -867,5 +869,154 @@ fn team_browser_without_a_browser_and_url_quoting() {
     assert_eq!(
         text(&quoted),
         "http://h:1/a%20b?x=%C3%A9&y=%5B1%5D%23top;~+,@%20\n"
+    );
+}
+
+#[test]
+fn end_clean_fix_deletes_ignored_build_output_and_big_qa_artifacts_only() {
+    let t = Tmp::new();
+    let repo = t.path().join("r");
+    for rel in [
+        "src/a.txt",
+        "target/debug/x",
+        "node_modules/m/y",
+        ".ai-dev-team/workspace/qa-artifacts/T1/home/z",
+    ] {
+        let path = repo.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "x".repeat(2048)).unwrap();
+    }
+    fs::write(
+        repo.join(".gitignore"),
+        "target/\nnode_modules/\n.ai-dev-team/workspace/qa-artifacts/\n",
+    )
+    .unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "src", ".gitignore"]);
+    let run = |fix: bool| {
+        let mut c = script("rule-checks.sh");
+        c.arg("end-clean").arg(&repo);
+        if fix {
+            c.arg("--fix");
+        }
+        c.env("AI_DEV_TEAM_DISK_MIN_MB", "0")
+            .env("AI_DEV_TEAM_LOCK", t.path().join("heavy.lock"))
+            .env("AI_DEV_TEAM_PROC_SCAN", "0")
+            .output()
+            .unwrap()
+    };
+    let dry = run(false);
+    assert_eq!(dry.status.code(), Some(1), "{}", text(&dry));
+    assert!(
+        repo.join("target/debug/x").exists(),
+        "a dry run deletes nothing"
+    );
+    let fix = run(true);
+    assert!(text(&fix).contains("end-clean: ok"), "{}", text(&fix));
+    for gone in ["target", ".ai-dev-team/workspace/qa-artifacts/T1/home"] {
+        assert!(!repo.join(gone).exists(), "{gone} is left");
+    }
+    for kept in ["src/a.txt", "node_modules/m/y"] {
+        assert!(repo.join(kept).exists(), "{kept} is lost");
+    }
+}
+
+/// A stand-in browser: a shell loop whose arguments carry the profile flag as Chrome's do, and, when it answers, a
+/// DevTools endpoint served by this test (port written to the profile's DevToolsActivePort as Chrome writes it).
+fn fake_browser(tools: &Path, key: &str, answering: bool) -> std::process::Child {
+    let prof = tools.join("chrome-profiles").join(key);
+    fs::create_dir_all(&prof).unwrap();
+    if answering {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut conn in listener.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let _ = conn.read(&mut buf);
+                let _ = conn
+                    .write_all(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]");
+            }
+        });
+        fs::write(
+            prof.join("DevToolsActivePort"),
+            format!("{port}\n/devtools/browser/x\n"),
+        )
+        .unwrap();
+    }
+    // a loop, not one command: a shell would exec a lone `sleep` and drop the flag from the process's arguments
+    Command::new("sh")
+        .args(["-c", "while :; do sleep 1; done", "fake-chrome"])
+        .arg(format!("--user-data-dir={}", prof.display()))
+        .arg("x")
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn team_browser_watch_stops_only_this_profiles_idle_or_hung_browser() {
+    let t = Tmp::new();
+    let watch = |key: &str, idle_s: Option<&str>| {
+        let mut c = script("team-browser.sh");
+        c.arg("watch")
+            .env("TEAM_TOOLS", t.path())
+            .env("AI_DEV_TEAM_BROWSER_KEY", key)
+            .env("AI_DEV_TEAM_BROWSER_POLL_S", "1")
+            .env("AI_DEV_TEAM_BROWSER_HANG_POLLS", "2")
+            .env_remove("AI_DEV_TEAM_CDP_PORT");
+        if let Some(s) = idle_s {
+            c.env("AI_DEV_TEAM_BROWSER_IDLE_S", s);
+        }
+        c.output().unwrap()
+    };
+    // bystanders: another project's browser, and one whose profile path only starts like the idle one's
+    let mut bystanders = [
+        fake_browser(t.path(), "other", true),
+        fake_browser(t.path(), "idle2", true),
+    ];
+    let mut idle_one = fake_browser(t.path(), "idle", true);
+    let mut hung_one = fake_browser(t.path(), "hung", false);
+    let idle_out = watch("idle", Some("2"));
+    let hung_out = watch("hung", None);
+    let stopped = |child: &mut std::process::Child| {
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(10) {
+            if child.try_wait().unwrap().is_some() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        false
+    };
+    let gone = [stopped(&mut idle_one), stopped(&mut hung_one)];
+    let still: Vec<bool> = bystanders
+        .iter_mut()
+        .map(|b| b.try_wait().unwrap().is_none())
+        .collect();
+    let running = script("team-browser.sh")
+        .arg("running")
+        .env("TEAM_TOOLS", t.path())
+        .env("AI_DEV_TEAM_BROWSER_KEY", "other")
+        .output()
+        .unwrap();
+    for child in bystanders.iter_mut().chain([&mut idle_one, &mut hung_one]) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let (idle_err, hung_err) = (
+        String::from_utf8_lossy(&idle_out.stderr),
+        String::from_utf8_lossy(&hung_out.stderr),
+    );
+    assert_eq!(gone, [true, true], "{idle_err} {hung_err}");
+    assert_eq!(still, [true, true], "bystanders must stay");
+    assert!(idle_err.contains("no use for 2 s"), "{idle_err}");
+    assert!(
+        hung_err.contains("has not answered for 2 polls"),
+        "{hung_err}"
+    );
+    assert_eq!(running.status.code(), Some(0));
+    assert!(
+        !t.path().join("chrome-profiles/other.used").exists(),
+        "running records no use"
     );
 }

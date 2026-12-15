@@ -286,7 +286,7 @@ pub fn find_run_root(data: &Data) -> R<Option<String>> {
     let mut candidates = vec![py::str_or(py::get(ti, "file_path")?, "")?.to_string()];
     candidates.extend(ABS_PATH.findall1(py::str_or(py::get(ti, "command")?, "")?)?);
     for path in candidates {
-        if path.starts_with('/') {
+        if py::isabs(&path) {
             let mut start = path.clone();
             while !start.is_empty() && !py::isdir(&start) {
                 start = py::dirname(&start);

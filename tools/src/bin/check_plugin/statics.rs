@@ -70,6 +70,32 @@ pub fn check(c: &mut Checker) {
         }
     }
 
+    // the prebuilt tool matches its source: scripts/build-tools.sh records the hash it was built from
+    let recorded = root.join("bin").join("SOURCE_HASH");
+    let source = ai_dev_team_tool::source_hash::source_hash(&root.join("tools"));
+    let built = std::fs::read_to_string(&recorded).unwrap_or_default();
+    match source {
+        Ok(hash) if built.trim() != hash => c.problem(
+            &recorded,
+            format!(
+                "bin/ was built from other source ({} vs tools/ {hash}): run scripts/build-tools.sh",
+                built.trim()
+            ),
+        ),
+        Ok(hash) if cfg!(all(target_os = "linux", target_arch = "x86_64")) => {
+            let exe = root.join("bin/x86_64-unknown-linux-musl/ai-dev-team-tool");
+            let out = crate::output(std::process::Command::new(&exe).arg("source-hash"));
+            if out.stdout.trim() != hash {
+                c.problem(
+                    &exe,
+                    format!("its source-hash is {:?}, not bin/SOURCE_HASH {hash}", out.stdout.trim()),
+                );
+            }
+        }
+        Ok(_) => {}
+        Err(e) => c.problem(&root.join("tools"), format!("could not hash the tool source: {e}")),
+    }
+
     // the hooks: one module, and a guard matcher that reaches Read, Grep and Glob
     let hooks_json = hooks.join("hooks.json");
     let entry = hooks.join("register.tsx");

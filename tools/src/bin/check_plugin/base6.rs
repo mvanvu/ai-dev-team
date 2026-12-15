@@ -34,7 +34,7 @@ fn is_code(root: &Path, rel: &str) -> bool {
 /// A hit inside a string literal of a file that quotes the pattern words (`path:line: text`).
 fn quoted(hit: &str) -> bool {
     let path = hit.split(':').next().unwrap_or("");
-    let text = hit.splitn(2, ": ").nth(1).unwrap_or("");
+    let text = hit.split_once(": ").map_or("", |x| x.1);
     let (code, quotes): (&str, &[char]) = if path.ends_with(".rs") {
         (text.split("//").next().unwrap_or(""), &['"'])
     } else {
