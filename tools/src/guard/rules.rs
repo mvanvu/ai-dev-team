@@ -142,14 +142,14 @@ py_re!(GLOB_ARG, r"[*?]");
 
 fn plugin_root() -> String {
     if let Some(argv0) = std::env::args().next() {
-        if let Ok(exe) = py::abspath(&argv0) {
+        if let Ok(exe) = py::abspath(&py::to_slashes(&argv0, py::STYLE)) {
             let bin = py::dirname(&py::dirname(&exe));
             if py::basename(&bin) == "bin" {
                 return py::dirname(&bin);
             }
         }
     }
-    if let Ok(root) = std::env::var("CLAUDE_PLUGIN_ROOT") {
+    if let Some(root) = py::env_path("CLAUDE_PLUGIN_ROOT") {
         if !root.is_empty() {
             if let Ok(root) = py::abspath(&root) {
                 return root;
@@ -159,8 +159,10 @@ fn plugin_root() -> String {
     std::env::current_exe()
         .ok()
         .and_then(|p| {
-            p.to_str()
-                .map(|s| py::dirname(&py::dirname(&py::dirname(s))))
+            p.to_str().map(|s| {
+                let s = py::to_slashes(s, py::STYLE);
+                py::dirname(&py::dirname(&py::dirname(&s)))
+            })
         })
         .unwrap_or_default()
 }

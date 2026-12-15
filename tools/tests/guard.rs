@@ -1935,6 +1935,11 @@ fn windows_style_paths() {
     assert!(!py::isabs_in("C:/x", Posix) && !py::isabs_in("x/C:", Windows));
     assert_eq!(py::to_slashes(r"C:\a\b", Windows), "C:/a/b");
     assert_eq!(py::to_slashes(r"a\b", Posix), r"a\b");
+    let temp = py::to_slashes(r"c:\Users\u\AppData\Local\Temp", Windows);
+    assert_eq!(temp, "C:/Users/u/AppData/Local/Temp");
+    assert!(py::isabs_in(&temp, Windows));
+    assert_eq!(py::abspath_in(&temp, "D:/proj", Windows), temp);
+    assert_eq!(py::to_slashes(r"c:\x", Posix), r"c:\x");
     assert_eq!(py::normpath_in("C:/a/../b/./c/", Windows), "C:/b/c");
     assert_eq!(py::normpath_in("C:/..", Windows), "C:/");
     assert_eq!(py::normpath_in("C:/a/../b", Posix), "C:/b");

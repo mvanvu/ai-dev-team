@@ -556,8 +556,20 @@ pub const STYLE: Style = if cfg!(windows) {
 pub fn to_slashes(path: &str, style: Style) -> String {
     match style {
         Style::Posix => path.to_string(),
-        Style::Windows => path.replace('\\', "/"),
+        Style::Windows => {
+            let mut path = path.replace('\\', "/");
+            // a drive letter's case varies by source, and the guard compares paths as strings
+            if drive_len(&path, style) == 2 {
+                path[..1].make_ascii_uppercase();
+            }
+            path
+        }
     }
+}
+
+/// An environment variable holding a path, with Windows separators turned to `/`.
+pub fn env_path(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|v| to_slashes(&v, STYLE))
 }
 
 /// The length of a drive prefix (`C:`) the path starts with, in the Windows style.
@@ -750,7 +762,7 @@ pub fn getsize(path: &str) -> R<u64> {
 }
 
 pub fn home_dir() -> Option<String> {
-    if let Ok(home) = std::env::var("HOME") {
+    if let Some(home) = env_path("HOME") {
         return Some(home);
     }
     user_home(None)
@@ -798,7 +810,7 @@ fn user_home(name: Option<&str>) -> Option<String> {
 #[cfg(not(unix))]
 fn user_home(name: Option<&str>) -> Option<String> {
     match name {
-        None => std::env::var("USERPROFILE").ok(),
+        None => env_path("USERPROFILE"),
         Some(_) => None,
     }
 }
@@ -809,9 +821,9 @@ pub fn expanduser(path: &str) -> String {
     }
     let i = path[1..].find('/').map(|i| i + 1).unwrap_or(path.len());
     let home = if i == 1 {
-        match std::env::var("HOME") {
-            Ok(home) => home,
-            Err(_) => match user_home(None) {
+        match env_path("HOME") {
+            Some(home) => home,
+            None => match user_home(None) {
                 Some(home) => home,
                 None => return path.to_string(),
             },
@@ -897,16 +909,21 @@ pub fn gettempdir() -> R<String> {
 fn find_tempdir() -> Option<String> {
     let mut dirs: Vec<String> = Vec::new();
     for name in ["TMPDIR", "TEMP", "TMP"] {
-        if let Ok(dir) = std::env::var(name) {
+        if let Some(dir) = env_path(name) {
             if !dir.is_empty() {
                 dirs.push(dir);
             }
         }
     }
     dirs.extend(["/tmp", "/var/tmp", "/usr/tmp"].map(String::from));
-    dirs.push(getcwd().unwrap_or_else(|_| ".".into()));
+    // Python ends with the cwd, which would put the guard's markers in the project
+    if let Some(dir) = std::env::temp_dir().to_str() {
+        dirs.push(to_slashes(dir, STYLE));
+    }
     for dir in dirs {
-        let dir = if dir == "." { dir } else { abspath(&dir).ok()? };
+        let Ok(dir) = abspath(&dir) else {
+            continue;
+        };
         let probe = join(&dir, &format!(".ai-dev-team-probe-{}", std::process::id()));
         let created = fs::OpenOptions::new()
             .write(true)
