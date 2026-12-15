@@ -13,4 +13,4 @@ When a rule can be checked mechanically and the user asks for it to be strict (o
 - Rewrite the existing rule first ([[rewrite-never-stack]] in CLAUDE.md), and say in it that the hook enforces it.
 - Deny only in team sessions, only new content (lines already in the file pass), with high-precision patterns. The deny text names the rule ID, the matched fragment and the allowed fix.
 - Add a `rule-checks.sh` counterpart for what the hook cannot see (Bash edits, a task's whole diff).
-- Add `check-plugin.py` cases that are both allowed and denied, and update the hook docstring and the hooks sentence in CLAUDE.md.
+- Add guard cases (`tools/tests/guard.rs`) that are both allowed and denied, and update the hook docstring and the hooks sentence in CLAUDE.md.
