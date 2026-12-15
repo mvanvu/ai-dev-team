@@ -200,7 +200,7 @@ async function emailOf($: any, id: string): Promise<string> {
   return typeof email === 'string' ? email : ''
 }
 
-// every account with its name: the label set with rename, else its Claude e-mail, else its id (scripts/team-accounts.py)
+// every account with its name: the label set with rename, else its Claude e-mail, else its id (tools/src/accounts)
 async function accounts($: any): Promise<Account[]> {
   const labels = await readJson<Record<string, string>>($, `${root}/.names.json`, {})
   const ids = ['default']
@@ -233,7 +233,7 @@ async function orgOf($: any, id: string): Promise<string> {
 }
 
 // folders signed in to the login of the shared login: the same e-mail, and the same organization when both are known
-// (one e-mail can sign in to two organizations, each with its own quota), as scripts/team-accounts.py tells them apart
+// (one e-mail can sign in to two organizations, each with its own quota), as tools/src/accounts tells them apart
 async function sharedTwins($: any, list: Account[]): Promise<string[]> {
   const shared = list.find(a => a.id === 'default')
   if (!shared?.email) return []
@@ -494,7 +494,7 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
     }
     if (verb === 'auto') {
       if (arg !== 'on' && arg !== 'off') return { text: 'Usage: /ai-dev-team:account auto on|off' }
-      // only the flag changes: what team-accounts.py pick() keeps there (tried, switches) is read just before the write
+      // only the flag changes: what the accounts tool's pick() keeps there (tried, switches) is read just before the write
       const path = `${root}/.auto.json`
       const auto = await readJson<Record<string, unknown>>($, path, {})
       await $.fs.write(path, JSON.stringify({ ...auto, enabled: arg === 'on' }))
