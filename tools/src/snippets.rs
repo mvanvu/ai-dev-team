@@ -1,6 +1,44 @@
-//! Ported from the Python original; see the module brief.
+//! Helpers the team's shell scripts call: `ai-dev-team-tool snippet <name> [args...]`.
 
-pub fn run(_args: &[String]) -> i32 {
-    eprintln!("ai-dev-team-tool: not implemented yet");
-    2
+mod board;
+mod lint;
+mod plugin;
+mod procs;
+pub(crate) mod py;
+mod sessions;
+
+pub use lint::HISTORY_COMMENT;
+
+const USAGE: &str = "usage: ai-dev-team-tool snippet <e2e-lint | comments | agent-context | run-cost | end-clean-procs | \
+compact-board | marketplace | repo-url | installed-version | url-quote> [args...]";
+
+pub fn run(args: &[String]) -> i32 {
+    let Some((name, rest)) = args.split_first() else {
+        eprintln!("{USAGE}");
+        return 64;
+    };
+    match name.as_str() {
+        "e2e-lint" => lint::e2e_lint(),
+        "comments" => lint::comments(),
+        "agent-context" => sessions::agent_context(rest),
+        "run-cost" => sessions::run_cost(rest),
+        "end-clean-procs" => procs::end_clean_procs(rest),
+        "compact-board" => board::compact_board(rest),
+        "marketplace" => plugin::marketplace(rest),
+        "repo-url" => plugin::repo_url(rest),
+        "installed-version" => plugin::installed_version(rest),
+        "url-quote" => plugin::url_quote(rest),
+        _ => {
+            eprintln!("{USAGE}");
+            64
+        }
+    }
+}
+
+/// The argument at `i`, or a usage error naming the snippet.
+fn arg<'a>(args: &'a [String], i: usize, usage: &str) -> Result<&'a str, i32> {
+    args.get(i).map(String::as_str).ok_or_else(|| {
+        eprintln!("usage: ai-dev-team-tool snippet {usage}");
+        64
+    })
 }

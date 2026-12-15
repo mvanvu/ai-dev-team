@@ -173,34 +173,11 @@ check_arch() {
 }
 
 # E2E-7: fixed waits, focused tests, forced actions, XPath and .nth( in added lines of e2e spec files, drafts under
-# .ai-dev-team/**/qa-artifacts/ included. Keep the patterns up to `force` in step with E2E_LINT in hooks/leader-guard.py.
+# .ai-dev-team/**/qa-artifacts/ included. The patterns live in the tool (tools/src/snippets/lint.rs).
 check_e2e_lint() {
   local diff
   diff=$(added_diff e2e-lint ${@+"$@"}) || return 64
-  report E2E-7 "$(printf '%s\n' "$diff" | python3 -c '
-import re, sys
-SPEC = re.compile(r"(^|/)(e2e|playwright|cypress|integration_test)(/|$)|[._-](spec|test|e2e|cy)\.[cm]?[jt]sx?$|_test\.dart$")
-BAD = re.compile(r"\bwaitForTimeout\s*\(|\bpage\.waitFor\s*\(\s*\d|\bcy\.wait\s*\(\s*\d"
-                 r"|\b(test|it|describe|context|suite)\.only\s*\(|(^|[^\w.])f(it|describe)\s*\(|\bsolo\s*:\s*true"
-                 r"|\.(click|dblclick|check|uncheck|fill|tap|hover|selectOption|press)\s*\([^)\n]*\bforce\s*:\s*true"
-                 r"|\bsleep\s*\(|Future\.delayed\s*\(|setTimeout\s*\(\s*\w+\s*,\s*\d|\.pump\s*\(\s*(const\s+)?Duration\("
-                 r"|xpath=|locator\(\s*[\x27\x22`]//|\.nth\s*\(")
-path, line = None, 0
-for raw in sys.stdin.read().splitlines():
-    if raw.startswith("+++ "):
-        name = raw[4:].strip()
-        path = None if name == "/dev/null" else re.sub(r"^[ab]/", "", name)
-        if path and ((".ai-dev-team/" in path and "/qa-artifacts/" not in path) or not SPEC.search(path)):
-            path = None
-    elif raw.startswith("@@"):
-        m = re.search(r"\+(\d+)", raw)
-        line = int(m.group(1)) if m else 0
-    elif raw.startswith("+") and path:
-        text = raw[1:]
-        if not re.match(r"\s*(//|\*|/\*|#)", text) and BAD.search(text):
-            print(f"{path}:{line}: {text.strip()[:160]}")
-        line += 1
-')"
+  report E2E-7 "$(printf '%s\n' "$diff" | "$(dirname "$0")/tool" snippet e2e-lint)"
 }
 
 check_list_storage() {
@@ -454,122 +431,12 @@ task_base() {
 
 agent_context() {
   local dir="${1:-$PWD}" minutes="${2:-30}"
-  python3 - "$dir" "$minutes" <<'PY'
-import json, os, re, sys, time, glob
-d, minutes = os.path.abspath(sys.argv[1]), float(sys.argv[2])
-base = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude"))
-# Claude Code names a project's folder after its path with every character but a letter or digit turned into "-".
-proj = os.path.join(base, "projects", re.sub(r"[^A-Za-z0-9]", "-", d))
-sessions = sorted(glob.glob(proj + "/*.jsonl"), key=os.path.getmtime)
-if not sessions:
-    print(f"agent-context: no sessions under {proj}"); sys.exit(64)
-# the newest leader session: the newest one that spawned agents (a later session without agents is not the run)
-leaders = [s for s in sessions if os.path.isdir(s[:-6] + "/subagents")] or sessions
-sub = os.path.join(leaders[-1][:-6], "subagents")
-now, rows = time.time(), 0
-for f in sorted(glob.glob(sub + "/agent-*.jsonl"), key=os.path.getmtime):
-    if now - os.path.getmtime(f) > minutes * 60:
-        continue
-    ctx = turns = 0; desc = ""
-    meta = f[:-6] + ".meta.json"
-    if os.path.exists(meta):
-        try: desc = json.load(open(meta)).get("description", "")
-        except Exception: pass
-    for line in open(f):
-        try: m = json.loads(line).get("message") or {}
-        except Exception: continue
-        if isinstance(m, dict) and m.get("role") == "assistant" and m.get("usage"):
-            u = m["usage"]; turns += 1
-            ctx = u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
-    flag = " HANDOVER" if ctx >= 250000 else " NOTES" if ctx >= 200000 else ""
-    age = int((now - os.path.getmtime(f)) / 60)
-    print(f"agent-context {os.path.basename(f)[6:-6]} {ctx // 1000}k turns={turns} idle={age}m {desc}{flag}")
-    rows += 1
-print(f"agent-context summary: {rows} agent(s) active in the last {int(minutes)} min")
-PY
+  "$(dirname "$0")/tool" snippet agent-context "$dir" "$minutes"
 }
 
 run_cost() {
   local dir="${1:-$PWD}" since="${2:-}"
-  python3 - "$dir" "$since" <<'PY'
-import json, os, sys, glob, re
-from datetime import datetime, timezone
-d, since = os.path.abspath(sys.argv[1]), sys.argv[2]
-base = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude"))
-proj = os.path.join(base, "projects", re.sub(r"[^A-Za-z0-9]", "-", d))
-sessions = sorted(glob.glob(proj + "/*.jsonl"), key=os.path.getmtime)
-if not sessions:
-    print(f"run-cost: no sessions under {proj}"); sys.exit(64)
-t0 = None
-if since:
-    try:
-        t0 = datetime.fromisoformat(since)
-        t0 = t0.astimezone(timezone.utc) if t0.tzinfo else t0.astimezone().astimezone(timezone.utc)
-    except ValueError:
-        print(f"run-cost: since must be an ISO date-time, got {since!r}"); sys.exit(64)
-    sessions = [s for s in sessions if datetime.fromtimestamp(os.path.getmtime(s), timezone.utc) >= t0]
-else:
-    sessions = ([s for s in sessions if os.path.isdir(s[:-6] + "/subagents")] or sessions)[-1:]
-FIELDS = ("in", "cw", "cr", "out", "turns")
-def empty(): return {"in": 0, "cw": 0, "cr": 0, "out": 0, "turns": 0, "models": set(), "first": None, "last": None}
-def stamp(o):
-    try: return datetime.fromisoformat(o.get("timestamp", "").replace("Z", "+00:00"))
-    except ValueError: return None
-def tally(path):
-    # Streamed replies repeat one message id per content block with the same usage: count each id once.
-    seen, r = {}, empty()
-    for line in open(path, errors="replace"):
-        try: o = json.loads(line)
-        except ValueError: continue
-        m = o.get("message")
-        if not (isinstance(m, dict) and m.get("role") == "assistant" and m.get("usage")) or m.get("model") == "<synthetic>":
-            continue
-        ts = stamp(o)
-        if t0 and ts and ts < t0:
-            continue
-        seen[m.get("id") or o.get("uuid")] = (m, ts)
-    for m, ts in seen.values():
-        u = m["usage"]
-        r["in"] += u.get("input_tokens") or 0; r["cw"] += u.get("cache_creation_input_tokens") or 0
-        r["cr"] += u.get("cache_read_input_tokens") or 0; r["out"] += u.get("output_tokens") or 0
-        r["turns"] += 1; r["models"].add(m.get("model", "?"))
-        if ts:
-            r["first"] = min(r["first"] or ts, ts); r["last"] = max(r["last"] or ts, ts)
-    return r
-def add(acc, r):
-    for f in FIELDS: acc[f] += r[f]
-    acc["models"] |= r["models"]
-    for f, pick in (("first", min), ("last", max)):
-        if r[f]: acc[f] = pick(acc[f] or r[f], r[f])
-def k(n): return f"{n / 1000:.0f}k" if n < 10_000_000 else f"{n / 1_000_000:.1f}M"
-def row(label, r):
-    wall = int((r["last"] - r["first"]).total_seconds() // 60) if r["first"] else 0
-    return (f"{label:<48} in={k(r['in'])} cache_w={k(r['cw'])} cache_r={k(r['cr'])} out={k(r['out'])}"
-            f" turns={r['turns']} wall={wall}m")
-per_task, per_model, total = {}, {}, empty()
-for s in sessions:
-    r = tally(s)
-    if r["turns"]:
-        print(row(f"run-cost leader {os.path.basename(s)[:8]}", r))
-        add(total, r); add(per_model.setdefault(",".join(sorted(r["models"])), empty()), r)
-    for f in sorted(glob.glob(s[:-6] + "/subagents/agent-*.jsonl"), key=os.path.getmtime):
-        r = tally(f)
-        if not r["turns"]:
-            continue
-        meta, desc, kind = f[:-6] + ".meta.json", "", "agent"
-        if os.path.exists(meta):
-            try:
-                mj = json.load(open(meta)); desc = mj.get("description", ""); kind = mj.get("agentType", kind).split(":")[-1]
-            except ValueError: pass
-        hit = re.search(r"\b([A-Z]{1,4}-\d+[a-z]?|[A-Z]?T\d+[a-z]?)\b", desc)
-        task = hit.group(1) if hit else "-"
-        print(row(f"run-cost agent {kind} {task} {desc[:20]}", r))
-        add(total, r); add(per_task.setdefault(task, empty()), r)
-        add(per_model.setdefault(",".join(sorted(r["models"])), empty()), r)
-for t, r in sorted(per_task.items()): print(row(f"run-cost task {t}", r))
-for mdl, r in sorted(per_model.items()): print(row(f"run-cost model {mdl}", r))
-print(row(f"run-cost total ({len(sessions)} session(s))", total))
-PY
+  "$(dirname "$0")/tool" snippet run-cost "$dir" "$since"
 }
 
 task_diff() {
@@ -597,39 +464,11 @@ added_diff() {
   printf '%s\n' "$diff"
 }
 
-# Keep in step with HISTORY_COMMENT and COMMENT_LINE in hooks/leader-guard.py; COMMENT also takes an inline ` # ` comment.
+# BASE-6: history comments in added lines; the pattern is the guard's HISTORY_COMMENT (tools/src/snippets/lint.rs).
 check_comments() {
   local diff
   diff=$(added_diff comments ${@+"$@"}) || return 64
-  report BASE-6 "$(printf '%s\n' "$diff" | python3 -c '
-import re, sys
-HISTORY = re.compile(
-    r"\b(previously|used to|no longer|anymore|bug ?fix(es)?|hotfix|workaround for (the )?(old|previous)"
-    r"|fixed (a |the |this )?(bug|issue|crash|regression)"
-    r"|was (changed|renamed|moved|removed|replaced|broken|wrong)"
-    r"|(changed|switched|migrated|renamed|moved) from"
-    r"|now (uses|returns|calls|handles|checks|supports|reads|writes)"
-    r"|(old|earlier|previous) (code|version|implementation|behaviou?r|logic)"
-    r"|(fix |review |qc )?round \d+|quick pass|T\d{1,3})\b", re.I)
-COMMENT = re.compile(r"^\s*(//|#(?![!\[{]|include\b|define\b|if|endif|else|pragma\b)|/\*|\*\s|--|<!--)|\s(//|#|--)\s")
-PROSE = (".md", ".mdx", ".txt", ".rst", ".json", ".lock", ".csv", ".svg", ".snap", ".golden", ".log", ".patch", ".diff")
-path, line = None, 0
-for raw in sys.stdin.read().splitlines():
-    if raw.startswith("+++ "):
-        name = raw[4:].strip()
-        path = None if name == "/dev/null" else re.sub(r"^[ab]/", "", name)
-        if path and (path.lower().endswith(PROSE) or path.startswith(".ai-dev-team/")):
-            path = None
-    elif raw.startswith("@@"):
-        m = re.search(r"\+(\d+)", raw)
-        line = int(m.group(1)) if m else 0
-    elif raw.startswith("+") and path:
-        text = raw[1:]
-        mark = COMMENT.search(text)
-        if mark and HISTORY.search(text[mark.start():]):
-            print(f"{path}:{line}: {text.strip()[:160]}")
-        line += 1
-')"
+  report BASE-6 "$(printf '%s\n' "$diff" | "$(dirname "$0")/tool" snippet comments)"
 }
 
 related_tests() {
@@ -873,116 +712,7 @@ end_clean_rm() {
 # AI_DEV_TEAM_PROC_SCAN=0 skips the scan, AI_DEV_TEAM_SSH_AGENTS=0 the ssh-agent part (tests).
 end_clean_procs() {
   [ "${AI_DEV_TEAM_PROC_SCAN:-1}" = 0 ] && return 0
-  python3 -I - "$1" "$2" "${CLAUDE_PID:-}" "${AI_DEV_TEAM_SSH_AGENTS:-1}" <<'PY'
-import glob, os, signal, sys, time
-
-repo, fix, session, ssh_agents = os.path.realpath(sys.argv[1]), sys.argv[2] == '1', sys.argv[3], sys.argv[4] != '0'
-if not os.path.isdir('/proc/self'):
-    print('COST-39 end-clean: no /proc here; leaked processes are not checked')
-    sys.exit(0)
-uid = os.getuid()
-
-
-def stat(pid):
-    return open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()
-
-
-def owner(pid):
-    # a process that hides itself (ssh-agent) has a root-owned /proc folder; its real uid is in status
-    for line in open(f'/proc/{pid}/status'):
-        if line.startswith('Uid:'):
-            return int(line.split()[1])
-    return -1
-
-
-def started(pid):
-    return int(stat(pid)[19])
-
-
-def in_repo(text):
-    return text == repo or (repo + '/') in text or text.endswith(repo)
-
-
-mine, pid = set(), os.getpid()
-while pid > 1:
-    mine.add(pid)
-    try:
-        pid = int(stat(pid)[1])
-    except (OSError, ValueError, IndexError):
-        break
-roots = {1}
-for p in filter(str.isdigit, os.listdir('/proc')):
-    try:
-        if owner(p) == uid and open(f'/proc/{p}/comm').read().strip() == 'systemd':
-            roots.add(int(p))
-    except OSError:
-        pass
-try:
-    session_start = started(session) if session.isdigit() else None
-except (OSError, ValueError, IndexError):
-    session_start = None
-leaked, socks, agents = [], set(), []
-for p in filter(str.isdigit, os.listdir('/proc')):
-    if int(p) in mine:
-        continue
-    try:
-        if owner(p) != uid:
-            continue
-        fields = stat(p)
-        try:
-            env = open(f'/proc/{p}/environ', 'rb').read().split(b'\0')
-        except PermissionError:
-            if not int(fields[4]) and int(fields[1]) in roots and open(f'/proc/{p}/comm').read().strip() == 'ssh-agent':
-                agents.append(int(p))
-            continue
-        socks.update(e[len(b'SSH_AUTH_SOCK='):].decode('utf-8', 'replace') for e in env
-                     if e.startswith(b'SSH_AUTH_SOCK='))
-        cmd = open(f'/proc/{p}/cmdline', 'rb').read().replace(b'\0', b' ').decode('utf-8', 'replace').strip()
-        cwd = os.readlink(f'/proc/{p}/cwd')
-    except (OSError, ValueError, IndexError):
-        continue
-    if int(fields[4]) or int(fields[1]) not in roots or b'CLAUDECODE=1' not in env \
-            or b'AI_DEV_TEAM_KEEP_CHILDREN=1' in env:
-        continue
-    owner_pid = next((e[len(b'CLAUDE_PID='):].decode() for e in env if e.startswith(b'CLAUDE_PID=')), '')
-    if owner_pid and owner_pid != session and os.path.exists(f'/proc/{owner_pid}'):
-        continue
-    texts = [cwd, cmd] + [e.decode('utf-8', 'replace').partition('=')[2] for e in env]
-    if any(in_repo(t) for t in texts):
-        leaked.append((int(p), cmd[:120] or '?'))
-# `ssh-agent -s` names its socket after the process that ran it and forks once, so the agent's pid is that one plus
-# one; one started during this session whose launcher is gone and whose socket no process holds is unreachable
-for pid in agents if ssh_agents and session_start is not None else []:
-    try:
-        if started(pid) < session_start:
-            continue
-        found = [d for d in glob.glob(f'/tmp/ssh-*/agent.{pid - 1}') if os.stat(d).st_uid == uid]
-    except (OSError, ValueError, IndexError):
-        continue
-    if found and not os.path.exists(f'/proc/{pid - 1}') and not socks.intersection(found):
-        leaked.append((pid, f'ssh-agent -s (socket {found[0]}, launcher gone, unused)'))
-for pid, cmd in leaked:
-    print(f'COST-39 leaked process {pid}: {cmd}' + ('' if fix else ' — stop it (end-clean --fix)'))
-if not fix or not leaked:
-    sys.exit(1 if leaked else 0)
-for pid, _ in leaked:
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except OSError:
-        pass
-time.sleep(3)
-left = 0
-for pid, _ in leaked:
-    try:
-        os.kill(pid, signal.SIGKILL)
-        time.sleep(0.2)
-        os.kill(pid, 0)
-        left += 1
-    except OSError:
-        pass
-print(f'COST-39 end-clean: stopped {len(leaked) - left} leaked process(es)' + (f', {left} still running' if left else ''))
-sys.exit(1 if left else 0)
-PY
+  "$(dirname "$0")/tool" snippet end-clean-procs "$1" "$2" "${CLAUDE_PID:-}" "${AI_DEV_TEAM_SSH_AGENTS:-1}"
 }
 
 prune_caches() {
@@ -1033,112 +763,7 @@ compact_board() {
   if [ -z "$ws" ] || [ ! -f "$ws/02_tasks.md" ] || ! printf '%s' "$keep" | grep -Eq '^[0-9]+$'; then
     echo "usage: $0 compact-board <TEAM_WS> [keep]" >&2; return 64
   fi
-  python3 - "$ws/02_tasks.md" "$ws/02_tasks-log.md" "$keep" <<'PY'
-import os, re, sys
-
-board, log, keep = sys.argv[1], sys.argv[2], int(sys.argv[3])
-text = open(board, encoding='utf-8').read()
-lines = text.split('\n')
-notes = next((i for i, l in enumerate(lines) if l.strip() == '## Notes'), None)
-if notes is None:
-    print('COST-22 compact-board: no `## Notes` section; nothing moved')
-    sys.exit(0)
-end = next((i for i in range(notes + 1, len(lines)) if lines[i].startswith('## ')), len(lines))
-
-# rows whose Status is not finished: notes naming them stay on the board
-header, open_ids, has_status = None, set(), False
-for l in lines[:notes]:
-    if not l.lstrip().startswith('|'):
-        header = None
-        continue
-    cells = [c.strip() for c in l.replace('\\|', '\x00').strip().strip('|').split('|')]
-    if header is None:
-        header = cells
-        has_status = has_status or ('ID' in header and 'Status' in header)
-        continue
-    if set(cells[0]) <= set('-: ') or 'ID' not in header:
-        continue
-    row_id = cells[0].strip('*` ')
-    done = ('Status' in header and len(cells) == len(header)
-            and re.match(r'(done|cancel|dropped|merged)', cells[header.index('Status')].strip('*` ').lower()))
-    if row_id and not done:
-        open_ids.add(row_id)
-
-TIMED = re.compile(r'- ([01]\d|2[0-3]):[0-5]\d\b')
-POINTER = re.compile(r'- log: (\d+) earlier notes in 02_tasks-log\.md')
-# notes whose newest copy replaces the older ones (a leading time allowed); `resume add` lines belong to the
-# `resume:` before them
-LATEST = ('eta', 'presence', 'hand-off', 'resume', 'running', 'TEAM_BIN')
-KEYED = re.compile(r'- (?:\d\d:\d\d )?(?:(resume add|eta|presence|hand-off|resume|running)(?: add)?:|(TEAM_BIN)=)')
-# notes that never leave the board: the run start (run-cost reads it) and open questions to the user
-PINNED = re.compile(r'- (?:\d\d:\d\d )?(phase0:|Needs your decision|waiting on user|held for user)', re.I)
-
-blocks = []  # (kind, key, lines): a note line with the indented lines under it
-i = notes + 1
-while i < end:
-    j = i + 1
-    while j < end and lines[j][:1] in (' ', '\t') and lines[j].strip():
-        j += 1
-    head = lines[i]
-    keyed = KEYED.match(head)
-    if POINTER.match(head):
-        pass
-    elif PINNED.match(head):
-        blocks.append(('pinned', None, lines[i:j]))
-    elif keyed:
-        blocks.append(('note', keyed.group(1) or keyed.group(2), lines[i:j]))
-    elif TIMED.match(head):
-        blocks.append(('timed', None, lines[i:j]))
-    else:
-        blocks.append(('note', None, lines[i:j]))
-    i = j
-
-ids = '|'.join(re.escape(x) for x in sorted(open_ids, key=len, reverse=True))
-names_open = re.compile(r'(?<![\w-])(' + ids + r')(?![\w-])') if ids else None
-timed = [n for n, b in enumerate(blocks) if b[0] == 'timed']
-recent = set(timed[len(timed) - keep:]) if keep else set()
-last = {b[1]: n for n, b in enumerate(blocks) if b[1] in LATEST}
-
-moved = []
-for n, (kind, key, body) in enumerate(blocks):
-    if kind == 'timed':
-        # without a readable Status column nothing tells finished work apart, so timeline entries stay
-        go = has_status and n not in recent and not (names_open and names_open.search('\n'.join(body)))
-    elif key == 'resume add':
-        go = n < last.get('resume', -1)
-    else:
-        go = key in last and n != last[key] and not (key == 'running' and names_open
-                                                     and names_open.search('\n'.join(body)))
-    if go:
-        moved.append(n)
-if not moved:
-    print(f'COST-22 compact-board: {len(blocks)} notes, none to move')
-    sys.exit(0)
-
-before = 0
-for l in lines[notes + 1:end]:
-    m = POINTER.match(l)
-    if m:
-        before = int(m.group(1))
-with open(log, 'a', encoding='utf-8') as fh:
-    if fh.tell() == 0:
-        fh.write('# Task board log — notes moved off the board (rule-checks.sh compact-board)\n\n')
-    for n in moved:
-        fh.write('\n'.join(blocks[n][2]) + '\n')
-
-gone = set(moved)
-body = [l for n, b in enumerate(blocks) if n not in gone for l in b[2]]
-pointer = (f'- log: {before + len(moved)} earlier notes in 02_tasks-log.md (finished work, superseded resume and '
-           'eta notes; read it only for the ETA basis or a question about past work)')
-first = next((x for x, l in enumerate(body) if TIMED.match(l)), len(body))
-body.insert(first, pointer)
-new = '\n'.join(lines[:notes + 1] + body + lines[end:])
-with open(board + '.tmp', 'w', encoding='utf-8') as fh:
-    fh.write(new)
-os.replace(board + '.tmp', board)
-print(f'COST-22 compact-board: moved {len(moved)} of {len(blocks)} notes to 02_tasks-log.md; '
-      f'board {len(text.encode()) // 1024} KB -> {len(new.encode()) // 1024} KB')
-PY
+  "$(dirname "$0")/tool" snippet compact-board "$ws/02_tasks.md" "$ws/02_tasks-log.md" "$keep"
 }
 
 # holds_claude_config <dir>: true when <dir> is, holds or lies inside a Claude config folder; such a folder may be a

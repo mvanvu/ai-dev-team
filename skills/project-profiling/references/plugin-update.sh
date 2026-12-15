@@ -20,24 +20,12 @@ version_of() { sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | he
 marketplace() {  # the marketplace name this installed plugin came from (cache/<marketplace>/ai-dev-team/<version>)
   case "$plugin_root" in */plugins/cache/*/ai-dev-team/*) basename "$(dirname "$(dirname "$plugin_root")")"; return ;; esac
   # a folder marketplace is not copied: the plugin is then read from the marketplace's install location
-  python3 -I -c 'import json, os, sys
-try:
-    for name, m in json.load(open(sys.argv[1])).items():
-        if os.path.realpath(m.get("installLocation", "")) == os.path.realpath(sys.argv[2]):
-            print(name); break
-except Exception:
-    pass' "$cfg/plugins/known_marketplaces.json" "$plugin_root"
+  "$(dirname "$0")/tool" snippet marketplace "$cfg/plugins/known_marketplaces.json" "$plugin_root"
 }
 
 repo_url() {  # clone URL of the marketplace this plugin was installed from
   m="$(marketplace)"; [ -n "$m" ] || return 1
-  python3 - "$cfg/plugins/known_marketplaces.json" "$m" <<'EOF'
-import json, sys
-s = json.load(open(sys.argv[1])).get(sys.argv[2], {}).get("source", {})
-if s.get("source") == "github": print(f"https://github.com/{s['repo']}.git")
-elif s.get("url"): print(s["url"])
-elif s.get("path"): print(s["path"])
-EOF
+  "$(dirname "$0")/tool" snippet repo-url "$cfg/plugins/known_marketplaces.json" "$m"
 }
 
 run_update() {  # $1 marketplace
@@ -46,12 +34,7 @@ run_update() {  # $1 marketplace
 
 installed_version() {  # version recorded for ai-dev-team@<marketplace> in installed_plugins.json: the install of this
   # project (project or local scope) when there is one, else the user-scope one, which `plugin update` updates
-  python3 -I -c 'import json, os, sys
-entries = json.load(open(sys.argv[1]))["plugins"][sys.argv[2]]
-here = os.path.realpath(sys.argv[3])
-pick = [e for e in entries if e.get("projectPath") and os.path.realpath(e["projectPath"]) == here] \
-    or [e for e in entries if e.get("scope") == "user"] or entries
-print(pick[0]["version"])' "$cfg/plugins/installed_plugins.json" "ai-dev-team@$1" \
+  "$(dirname "$0")/tool" snippet installed-version "$cfg/plugins/installed_plugins.json" "ai-dev-team@$1" \
     "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" 2>/dev/null
 }
 

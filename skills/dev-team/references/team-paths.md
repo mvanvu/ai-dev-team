@@ -12,7 +12,7 @@ The team keeps its state inside the project repository, in one folder, `.ai-dev-
 ## 1. The four paths
 | Name | What | Value |
 |---|---|---|
-| `TEAM_BIN` | every team script the skills name (`run-heavy.sh`, `rule-checks.sh`, `overflow-check.mjs`, `golden-diff.py`, `device-preview.mjs`, `plugin-update.sh`, `pause.sh`, `team-browser.sh`, …) | the installed plugin's `skills/project-profiling/references/` |
+| `TEAM_BIN` | every team script the skills name (`run-heavy.sh`, `rule-checks.sh`, `overflow-check.mjs`, `device-preview.mjs`, `plugin-update.sh`, `pause.sh`, `team-browser.sh`, …) and `tool`, the plugin's own binary (`$TEAM_BIN/tool golden-diff …`; the scripts call its helpers through it) | the installed plugin's `skills/project-profiling/references/` |
 | `TEAM_STATE` | this project's state, kept across runs: `project-profile.md`, `local.md` (this machine's values, git-ignored), `seed/`, `flows/`, `test-plans/` (reviewed e2e test plans), archived workspaces `workspace_<YYYYMMDD-HHMM>/` | `<repo root>/.ai-dev-team` |
 | `TEAM_WS` | the current run: spec, plan, UI spec, threat model, task board, task notes, QC report, `qa-artifacts/`, ledgers | `$TEAM_STATE/workspace` |
 | `TEAM_TOOLS` | QA tools shared by all projects on this machine (a Playwright install when the project has none; `chrome-profiles/`, one team Chrome profile per project with its sign-ins) | `${XDG_STATE_HOME:-~/.local/state}/ai-dev-team/qa-tools` |

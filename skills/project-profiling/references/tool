@@ -1,0 +1,5 @@
+#!/bin/sh
+# Runs the plugin's tool: $TEAM_BIN/tool <command> [args...]. AI_DEV_TEAM_TOOL names another build of it (tests, a
+# checkout whose bin/ is not built).
+if [ -n "${AI_DEV_TEAM_TOOL:-}" ]; then exec "$AI_DEV_TEAM_TOOL" "$@"; fi
+exec "$(dirname "$0")/../../../bin/run" "$@"
