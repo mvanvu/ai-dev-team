@@ -1,0 +1,32 @@
+[package]
+name = "ai-dev-team-tool"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "ai-dev-team-tool"
+path = "src/main.rs"
+
+[[bin]]
+name = "check-plugin"
+path = "src/bin/check_plugin.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+fancy-regex = "0.14"
+sha1_smol = "1"
+miniz_oxide = "0.8"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

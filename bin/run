@@ -1,0 +1,16 @@
+#!/bin/sh
+# Runs the plugin's prebuilt tool for this machine: bin/run <command> [args...]. Claude Code on Windows runs hooks in
+# Git Bash, so this one shell script serves every platform.
+dir=$(dirname "$0")
+case "$(uname -s)" in
+  Linux) os=unknown-linux-musl ;;
+  Darwin) os=apple-darwin ;;
+  MINGW* | MSYS* | CYGWIN*) exec "$dir/x86_64-pc-windows-gnu/ai-dev-team-tool.exe" "$@" ;;
+  *) echo "ai-dev-team: no prebuilt tool for $(uname -s)" >&2; exit 69 ;;
+esac
+case "$(uname -m)" in
+  x86_64 | amd64) arch=x86_64 ;;
+  aarch64 | arm64) arch=aarch64 ;;
+  *) echo "ai-dev-team: no prebuilt tool for $(uname -m)" >&2; exit 69 ;;
+esac
+exec "$dir/$arch-$os/ai-dev-team-tool" "$@"

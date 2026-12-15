@@ -3,3 +3,4 @@ _workspace_*/
 __pycache__/
 # written by Claude Code when it loads the hooks module (extends .claude-plugin/types)
 /tsconfig.json
+/tools/target/
