@@ -13,7 +13,8 @@ leading time is ahead of the clock is denied (note times come from `date`). Agen
 A team agent whose context passed ~250k tokens has its next call refused once, so it writes its notes and hands over (COST-16);
 a leader past ~250k with no agent running has one turn end sent back, to hand off (dev-team Phase 0 step 7): in a
 launcher session its `🔄` message makes the guard ask the launcher for a fresh session, and the hang-up state moves along.
-Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed. Any error lets the call through.
+Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed, and a final report (`🏁`)
+while this project's team Chrome still runs (COST-5). Any error lets the call through.
 
 Team sessions only: repositories without a team workspace, and every session that is not a team session, are left
 alone - nothing is denied and no note is added. A team session is the leader that loaded the dev-team skill (a Skill
@@ -1546,6 +1547,28 @@ def spawn_denied(data):
     return kind.startswith('ai-dev-team:') and not tool_input.get('model')
 
 
+TEAM_CHROME_REASON = (
+    "ai-dev-team leader guard (COST-5, dev-team final report): this project's team Chrome still runs at the final "
+    "report. Close it first: `$TEAM_BIN/team-browser.sh stop` (with TEAM_STATE exported; the profile keeps its "
+    "sign-ins and the next check starts it again), then send the report.")
+
+
+def team_chrome_running(root):
+    """True when the team Chrome whose profile the run's state names (written by team-browser.sh start) runs: its main
+    process is matched by the profile path, never by a pid file, so a reused pid is never taken for it."""
+    try:
+        with open(os.path.join(root, '.ai-dev-team', 'team-chrome'), encoding='utf-8') as fh:
+            profile = fh.read().strip()
+    except OSError:
+        return False
+    if not profile:
+        return False
+    import subprocess
+    out = subprocess.run(['ps', '-ww', '-eo', 'args='], capture_output=True, text=True, timeout=5).stdout
+    flag = f'--user-data-dir={profile} '
+    return any(flag in line + ' ' and '--type=' not in line for line in out.splitlines())
+
+
 CHECKPOINT_REASON = (
     "ai-dev-team leader guard (dev-team SKILL, Unattended runs, Watchdog): agents of this session are still "
     "running and no checkpoint is armed, so nothing wakes you if one hangs. Before ending the turn arm one "
@@ -2115,6 +2138,11 @@ def stop_check(data):
     metas = []
     agents = running_agents(transcript, metas)
     if not agents:
+        text = str(data.get('last_assistant_message') or '') or last_assistant_text(transcript)
+        # the final report closes the run: the team Chrome must not outlive it (COST-5)
+        if text.lstrip().startswith('🏁') and team_chrome_running(root):
+            print(json.dumps({'decision': 'block', 'reason': TEAM_CHROME_REASON}))
+            return
         handoff_nudge(data, transcript)
         return
     reasons = []

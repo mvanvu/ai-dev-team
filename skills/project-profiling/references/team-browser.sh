@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# The team's own Chrome for browser checks that need a real, signed-in desktop browser. One browser per project:
+# The team's own Chrome, the first engine for browser checks (headless criteria after Lightpanda). One browser per project:
 # its own profile under $TEAM_TOOLS/chrome-profiles/ and its own DevTools (CDP) port on 127.0.0.1, detached
 # from Claude Code, so it keeps running and keeps its sign-ins across an account switch, a restart or a new
 # session, and one project's run never stops or signs in another project's browser. Agents connect to it with
-# Playwright `chromium.connectOverCDP(<endpoint>)` instead of a browser extension.
+# Playwright `chromium.connectOverCDP(<endpoint>)` and open each scenario in a context of its own. It starts with no
+# window; each context opens one.
+# A watcher started with it stops it after AI_DEV_TEAM_BROWSER_IDLE_MIN minutes (default 30) with no use (a status,
+# start or open call, or a tab opened or closed), and kills it when its DevTools port stops answering for about
+# four minutes (hung); it only ever stops the browser of this profile.
 #
 # Usage: $TEAM_BIN/team-browser.sh start [url...]   start this project's browser (or reuse it), open the urls in
 #                                                     new tabs, print `endpoint: http://127.0.0.1:<port>`
@@ -11,11 +15,14 @@
 #                                                     `not running` (exit 1)
 #        $TEAM_BIN/team-browser.sh open <url...>     open urls in new tabs, for a page the user signs in on;
 #                                                     exit 4 when the browser has no window to sign in on
+#        $TEAM_BIN/team-browser.sh running           exit 0 when this project's browser runs, 1 otherwise; counts as no
+#                                                     use (the idle watcher is not reset)
 #        $TEAM_BIN/team-browser.sh stop              close this project's browser; its profile and sign-ins stay
 # Env:   AI_DEV_TEAM_CHROME     browser binary (default: the first of google-chrome, google-chrome-stable,
 #                               chromium, chromium-browser on the PATH, or Google Chrome.app on macOS)
 #        AI_DEV_TEAM_CDP_PORT   fixed DevTools port (default: a free port Chrome picks, recorded in the profile)
-#        AI_DEV_TEAM_HEADLESS=1 start without a window (default: a window when a display is present)
+#        AI_DEV_TEAM_HEADLESS=1 start headless (default: windowed when a display is present)
+#        AI_DEV_TEAM_BROWSER_IDLE_MIN  minutes without use before the watcher stops it (default 30)
 #        AI_DEV_TEAM_BROWSER_KEY  the project key (default: from $TEAM_STATE's repository, else the git top
 #                               level of the working directory, else the working directory)
 #        TEAM_TOOLS             shared QA tools folder (default ~/.local/state/ai-dev-team/qa-tools)
@@ -43,8 +50,11 @@ profile="$tools/chrome-profiles/$key"
 pidfile="$profile.pid"
 lock="$profile.lock.d"
 log="$profile.log"
+used="$profile.used"      # touched on every use; the watcher stops the browser after a long idle
+watchpid="$profile.watch.pid"
 
-command -v curl >/dev/null 2>&1 || { echo "team-browser: curl is required" >&2; exit 2; }
+[ "${1:-}" = running ] || command -v curl >/dev/null 2>&1 \
+  || { echo "team-browser: curl is required" >&2; exit 2; }
 
 port() {
   if [ -n "${AI_DEV_TEAM_CDP_PORT:-}" ]; then echo "$AI_DEV_TEAM_CDP_PORT"; return; fi
@@ -60,13 +70,13 @@ answers() {  # this project's browser answers on its port (on a fixed port, only
 }
 
 browser_pid() {  # the main browser process started with this profile (not a renderer or helper)
-  ps -eo pid=,args= 2>/dev/null | grep -F -- "--user-data-dir=$profile " | grep -v -- '--type=' \
+  ps -ww -eo pid=,args= 2>/dev/null | grep -F -- "--user-data-dir=$profile " | grep -v -- '--type=' \
     | grep -v grep | awk '{print $1; exit}'
 }
 
 headless() {
   local pid; pid=$(browser_pid)
-  [ -n "$pid" ] && ps -p "$pid" -o args= 2>/dev/null | grep -q -- '--headless'
+  [ -n "$pid" ] && ps -ww -p "$pid" -o args= 2>/dev/null | grep -q -- '--headless'
 }
 
 open_tabs() {
@@ -99,13 +109,56 @@ stop_pid() {
 
 mode() { if headless; then echo headless; else echo window; fi; }
 
+touch_used() { : >>"$used" 2>/dev/null && touch "$used" 2>/dev/null; }
+
+# the run's state names the profile, so the leader guard can tell whether this project's browser still runs
+record_profile() {
+  [ -n "${TEAM_STATE:-}" ] && [ -d "$TEAM_STATE" ] && printf '%s\n' "$profile" >"$TEAM_STATE/team-chrome" 2>/dev/null
+  return 0
+}
+
+watcher_alive() {
+  local w; w=$(cat "$watchpid" 2>/dev/null) || return 1
+  [ -n "$w" ] && ps -ww -p "$w" -o args= 2>/dev/null | grep -qF -- "team-browser.sh watch"
+}
+
+start_watcher() {
+  watcher_alive && return 0
+  if command -v setsid >/dev/null 2>&1; then
+    setsid bash "$0" watch </dev/null >>"$log" 2>&1 &
+  else
+    nohup bash "$0" watch </dev/null >>"$log" 2>&1 &
+  fi
+  echo $! >"$watchpid"
+}
+
+# every process of this profile: the main one and its helpers (matched by the profile path, never by name, so no
+# other browser is touched)
+kill_profile() {
+  local pid; pid=$(browser_pid)
+  [ -n "$pid" ] && stop_pid "$pid"
+  # the exact flag as one argument, so a profile whose path only starts the same is never matched
+  # (args split on spaces: with a space in TEAM_TOOLS only the main process, stopped above, goes)
+  ps -ww -eo pid=,args= 2>/dev/null | awk -v flag="--user-data-dir=$profile" \
+    '{ for (i = 2; i <= NF; i++) if ($i == flag) { print $1; next } }' \
+    | while read -r p; do kill -9 "$p" 2>/dev/null; done
+}
+
+targets() {  # the ids of this browser's tabs, one line; '' when it does not answer
+  curl -fsS --max-time 10 "http://127.0.0.1:$(port)/json/list" 2>/dev/null | grep -o '"id": *"[^"]*"' | tr -d '\n'
+}
+
 case "${1:-}" in
+  running)
+    [ -n "$(browser_pid)" ] && exit 0
+    exit 1 ;;
   status)
-    if answers; then echo "endpoint: http://127.0.0.1:$(port)"; echo "mode: $(mode)"; exit 0; fi
+    if answers; then touch_used; echo "endpoint: http://127.0.0.1:$(port)"; echo "mode: $(mode)"; exit 0; fi
     echo "not running"; exit 1 ;;
   open)
     shift
     answers || { echo "not running: run start first" >&2; exit 1; }
+    touch_used
     if headless; then
       echo "team-browser: this project's browser runs headless, so there is no window to sign in on; stop it and" \
            "start it again from a session with a display (or report the check as needing the user)" >&2
@@ -143,6 +196,7 @@ case "${1:-}" in
       answers || { echo "team-browser: another start of this project's browser did not finish; run status" >&2; exit 75; }
     fi
     if answers; then
+      touch_used; record_profile; start_watcher
       open_tabs "$@"
       echo "endpoint: http://127.0.0.1:$(port) (already running, $(mode))"
       exit 0
@@ -168,7 +222,12 @@ case "${1:-}" in
     rm -f "$profile/DevToolsActivePort"
     flags=(--user-data-dir="$profile" --remote-debugging-port="${AI_DEV_TEAM_CDP_PORT:-0}"
            --remote-debugging-address=127.0.0.1 --no-first-run --no-default-browser-check
-           --disable-background-networking)
+           --disable-background-networking
+           # a window behind the user's work keeps full-speed timers and rendering, so checks do not flake
+           --disable-backgrounding-occluded-windows --disable-renderer-backgrounding
+           --disable-background-timer-throttling)
+    # no window at start: each context a check opens brings its own (urls given open one now)
+    [ $# -gt 0 ] || flags+=(--no-startup-window)
     if [ "${AI_DEV_TEAM_HEADLESS:-0}" = "1" ] \
        || { [ "$(uname)" != "Darwin" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; }; then
       flags+=(--headless=new)
@@ -182,7 +241,10 @@ case "${1:-}" in
     started=$!
     echo "$started" >"$pidfile"
     for _ in $(seq 1 30); do
-      if answers; then echo "endpoint: http://127.0.0.1:$(port)"; echo "mode: $(mode)"; exit 0; fi
+      if answers; then
+        touch_used; record_profile; start_watcher
+        echo "endpoint: http://127.0.0.1:$(port)"; echo "mode: $(mode)"; exit 0
+      fi
       sleep 0.5
     done
     # the process this call started (setsid and nohup exec the browser in place), and a browser of this profile that
@@ -192,10 +254,44 @@ case "${1:-}" in
     echo "team-browser: started but it did not answer in 15 s; stopped it; log: $log" >&2
     exit 3 ;;
   stop)
+    if watcher_alive; then kill "$(cat "$watchpid")" 2>/dev/null; fi
+    rm -f "$watchpid"
     pid=$(browser_pid)
     rm -f "$pidfile"
-    if [ -n "$pid" ]; then stop_pid "$pid"; echo "stopped"; exit 0; fi
+    if [ -n "$pid" ]; then kill_profile; echo "stopped"; exit 0; fi
     echo "not running"; exit 1 ;;
+  watch)  # started by start, detached: stops this profile's browser when idle or hung, then exits
+    poll="${AI_DEV_TEAM_BROWSER_POLL_S:-30}"
+    idle=$(( ${AI_DEV_TEAM_BROWSER_IDLE_MIN:-30} * 60 ))
+    [ -z "${AI_DEV_TEAM_BROWSER_IDLE_S:-}" ] || idle="$AI_DEV_TEAM_BROWSER_IDLE_S"
+    # one watcher per profile: a second start that raced this one leaves
+    if watcher_alive && [ "$(cat "$watchpid" 2>/dev/null)" != "$$" ]; then exit 0; fi
+    echo $$ >"$watchpid"
+    fails=0 last="" seen=$(date +%s)
+    while [ -n "$(browser_pid)" ]; do
+      now=$(date +%s)
+      if answers 10; then
+        fails=0
+        list=$(targets)
+        if [ "$list" != "$last" ]; then last=$list; seen=$now; fi
+        mtime=$(stat -c %Y "$used" 2>/dev/null || stat -f %m "$used" 2>/dev/null || echo 0)
+        [ "$mtime" -le "$seen" ] || seen=$mtime
+        if [ $((now - seen)) -ge "$idle" ]; then
+          echo "team-browser: no use for ${idle} s; stopping this project's browser" >&2
+          kill_profile; break
+        fi
+      else
+        fails=$((fails + 1))
+        # several misses in a row, each with a long timeout: a loaded machine is not taken for a hang
+        if [ "$fails" -ge "${AI_DEV_TEAM_BROWSER_HANG_POLLS:-6}" ]; then
+          echo "team-browser: the DevTools port has not answered for $fails polls; killing this project's browser" >&2
+          kill_profile; break
+        fi
+      fi
+      sleep "$poll"
+    done
+    [ "$(cat "$watchpid" 2>/dev/null)" != "$$" ] || rm -f "$watchpid"
+    exit 0 ;;
   *)
     sed -n '2,/^set -u$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
     exit 64 ;;

@@ -639,6 +639,44 @@ finally:
     with contextlib.suppress(OSError):
         os.remove(os.path.join(tempfile.gettempdir(), f"{guard.CONTEXT_PREFIX}{lead_ctx['session_id']}-leader"))
 
+# 9c5: the final report (🏁) is sent back while this project's team Chrome runs (COST-5), matched by its profile path
+chrome_sid = f"check-plugin-chrome-{os.getpid()}"
+with tempfile.TemporaryDirectory() as tmp:
+    run_root = Path(tmp) / "repo"
+    (run_root / ".ai-dev-team" / "workspace").mkdir(parents=True)
+    (run_root / ".ai-dev-team" / "workspace" / "02_tasks.md").write_text("")
+    profile = Path(tmp) / "chrome-profiles" / "repo-1"
+    (run_root / ".ai-dev-team" / "team-chrome").write_text(f"{profile}\n")
+    tr = Path(tmp) / "lead.jsonl"
+    tr.write_text(SKILL_LOAD_LINE)
+    stop = {"session_id": chrome_sid, "cwd": str(run_root), "transcript_path": str(tr), "hook_event_name": "Stop"}
+    guard.team_prompt(dict(stop, prompt="/ai-dev-team:on"))
+    def chrome_stop(text, **extra):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            guard.stop_check(dict(stop, last_assistant_message=text, **extra))
+        return out.getvalue()
+    sleeper = lambda *args: subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args])
+    # a helper process of that profile, and another profile whose path starts the same, never count
+    procs = [sleeper(f"--user-data-dir={profile}", "--type=renderer"), sleeper(f"--user-data-dir={profile}-2", "x")]
+    try:
+        cases = [chrome_stop("🏁 Run done")]
+        procs.append(sleeper(f"--user-data-dir={profile}", "x"))
+        time.sleep(0.3)
+        cases += [chrome_stop("🏁 Run done"), chrome_stop("T3 merged, starting T4"),
+                  chrome_stop("🏁 Run done", stop_hook_active=True)]
+        procs[-1].kill()
+        procs[-1].wait()
+        cases.append(chrome_stop("🏁 Run done"))
+    finally:
+        for proc in procs:
+            proc.kill()
+            proc.wait()
+        with contextlib.suppress(OSError, TypeError):
+            os.remove(guard.team_marker({"session_id": chrome_sid}))
+    if cases[0] or "COST-5" not in cases[1] or "team-browser.sh stop" not in cases[1] or any(cases[2:]):
+        problem(GUARD, f"team Chrome at the final report: only a 🏁 with this profile's main process running is sent back: {cases}")
+
 # 9d: accounts — no tool call reads or changes the launcher's account folders; the launcher keeps logins apart
 for inp, want in [
     ({"command": "cat ~/.local/state/ai-dev-team/accounts/work/.credentials.json"}, True),
@@ -1838,6 +1876,50 @@ with tempfile.TemporaryDirectory() as tmp:
         problem(TEAM_BROWSER, f"team-browser.sh start with a missing binary must fail with exit 2: {started.returncode} {started.stderr!r}")
     if run_tb("bogus").returncode != 64 or "Usage" not in run_tb("bogus").stdout:
         problem(TEAM_BROWSER, "team-browser.sh with an unknown action must print its usage, exit 64")
+# the watcher stops this profile's browser after the idle limit, and kills one whose DevTools port stopped answering;
+# another profile's browser is never touched (a fake browser: a small HTTP server carrying the profile flag)
+FAKE_BROWSER = '''import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b'[]')
+    def log_message(self, *a): pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1] + "/DevToolsActivePort", "w").write(f"{srv.server_address[1]}\\n/devtools/browser/x\\n")
+srv.serve_forever()'''
+with tempfile.TemporaryDirectory() as tmp:
+    wenv = dict(os.environ, TEAM_TOOLS=tmp, AI_DEV_TEAM_BROWSER_POLL_S="1", AI_DEV_TEAM_BROWSER_HANG_POLLS="2")
+    wenv.pop("AI_DEV_TEAM_CDP_PORT", None)
+    def fake(key, answering):
+        prof = Path(tmp) / "chrome-profiles" / key
+        prof.mkdir(parents=True, exist_ok=True)
+        code = FAKE_BROWSER if answering else "import time; time.sleep(60)"
+        proc = subprocess.Popen([sys.executable, "-c", code, str(prof), f"--user-data-dir={prof}", "x"])
+        for _ in range(50):
+            if not answering or (prof / "DevToolsActivePort").exists():
+                break
+            time.sleep(0.1)
+        return proc
+    def watch(key, **extra):
+        return subprocess.run(["bash", str(TEAM_BROWSER), "watch"], env=dict(wenv, AI_DEV_TEAM_BROWSER_KEY=key, **extra),
+                              capture_output=True, text=True, timeout=60)
+    # bystanders: another project's browser, and one whose profile path only starts like the idle one's
+    bystanders = [fake("other", True), fake("idle2", True)]
+    idle_one, hung_one = fake("idle", True), fake("hung", False)
+    try:
+        idle_out = watch("idle", AI_DEV_TEAM_BROWSER_IDLE_S="2")
+        hung_out = watch("hung")
+        gone = [idle_one.wait(timeout=10) is not None, hung_one.wait(timeout=10) is not None]
+        if not all(gone) or "no use for 2 s" not in idle_out.stderr or "has not answered for 2 polls" not in hung_out.stderr \
+                or any(b.poll() is not None for b in bystanders):
+            problem(TEAM_BROWSER, f"team-browser.sh watch: idle and hung browsers of the profile stop, others stay: {gone} "
+                                  f"{idle_out.stderr!r} {hung_out.stderr!r} {[b.poll() for b in bystanders]}")
+        running = subprocess.run(["bash", str(TEAM_BROWSER), "running"], env=dict(wenv, AI_DEV_TEAM_BROWSER_KEY="other"))
+        if running.returncode != 0 or (Path(tmp) / "chrome-profiles" / "other.used").exists():
+            problem(TEAM_BROWSER, "team-browser.sh running: exit 0 for a running browser, and no use recorded")
+    finally:
+        for proc in (*bystanders, idle_one, hung_one):
+            proc.kill()
+            proc.wait()
 
 # pause.sh: a pause pushes the work as it is without touching the checkout, refuses a secret file, and a restore in
 # another clone (on a branch that moved on) puts the work and the worktree back

@@ -34,6 +34,9 @@
 //                      <dir>/build-id.txt from `rule-checks.sh build-id` beside this script
 //   --sheet            with --shots: also write <dir>/<url>-sheet.png, every width x theme of that url on one image
 //   --storage <file>   Playwright storage state (logged-in session)
+//   --cdp <endpoint>   connect to the team Chrome (`team-browser.sh status` prints the endpoint) instead of
+//                      launching a browser; each width still gets a context of its own, closed after it, and the
+//                      browser keeps running
 //   --init <file>      script run in every page before the app loads (Playwright addInitScript), e.g. to seed
 //                      localStorage with worst-case content; the profile's ui_seed names it (repeatable)
 //   --verbose          one line per offender per cell; by default offenders are grouped across cells
@@ -49,7 +52,7 @@
 // wider than the viewport. A vertical scroller (fixed-shell page body) is checked like the page:
 // what sticks out of it is reported, and it is reported itself when it scrolls horizontally.
 //
-// Other engines (Playwright MCP, Claude in Chrome): evaluate the body of `findOverflow`
+// Other engines (Playwright MCP): evaluate the body of `findOverflow`
 // in the page at each width; an empty `offenders` array and `pageScroll: false` pass.
 import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
@@ -466,6 +469,7 @@ function parseArgs(argv) {
     else if (arg === '--contrast') options.contrast = true
     else if (arg === '--shots') options.shots = argv[++i]
     else if (arg === '--storage') options.storage = argv[++i]
+    else if (arg === '--cdp') options.cdp = argv[++i]
     else if (arg === '--init') options.init.push(argv[++i])
     else if (arg === '--verbose') options.verbose = true
     else if (arg === '--wait') options.wait = Number(argv[++i])
@@ -543,7 +547,7 @@ function writeBuildId(dir) {
 async function main() {
   const options = parseArgs(process.argv.slice(2))
   if (!options) {
-    console.error('usage: overflow-check.mjs [--widths list] [--themes list] [--theme-set js] [--scale n] [--allow selector] [--touch px] [--empty px] [--scrollbars] [--contrast] [--shots dir [--sheet]] [--storage file] [--init file] [--wait ms] [--ready selector] [--verbose] <url>...')
+    console.error('usage: overflow-check.mjs [--widths list] [--themes list] [--theme-set js] [--scale n] [--allow selector] [--touch px] [--empty px] [--scrollbars] [--contrast] [--shots dir [--sheet]] [--storage file] [--cdp endpoint] [--init file] [--wait ms] [--ready selector] [--verbose] <url>...')
     process.exit(64)
   }
   const chromium = loadChromium()
@@ -556,7 +560,8 @@ async function main() {
   const names = shotNames(options.urls)
   const shotName = (url) => names.get(url)
   const sheetCells = new Map()
-  const browser = await chromium.launch()
+  // over CDP, close() only disconnects: the team Chrome stays up for the run
+  const browser = options.cdp ? await chromium.connectOverCDP(options.cdp) : await chromium.launch()
   let failures = 0
   // Grouped report: the same offender in many cells is one line listing the cells.
   const groups = new Map()
@@ -573,82 +578,89 @@ async function main() {
         viewport: viewportFor(width), isMobile: phone, hasTouch: phone, deviceScaleFactor: phone ? 2 : 1,
         ...(options.storage ? { storageState: options.storage } : {}),
       })
-      for (const file of options.init) await context.addInitScript({ path: file })
-      const page = await context.newPage()
-      for (const url of options.urls) {
-        for (const theme of options.themes) {
-          await page.emulateMedia({ colorScheme: theme === 'dark' ? 'dark' : 'light' })
-          // 'load', not 'networkidle': pages that poll or stream never go idle.
-          await page.goto(url, { waitUntil: 'load' })
-          if (options.ready) {
-            try {
-              await page.waitForSelector(options.ready, { timeout: 15000 })
-            } catch {
-              console.log(`warning ${url} @ ${width}px ${theme}: --ready ${options.ready} not found after 15 s, checking anyway`)
-            }
-          }
-          if (options.themeSet) {
-            await page.evaluate(({ body, theme }) => new Function('theme', body)(theme), { body: options.themeSet, theme })
-          }
-          for (const scale of phone ? fontScales : [1]) {
-            // Approximates the OS font scale for rem-based layouts.
-            await page.evaluate((s) => { document.documentElement.style.fontSize = s === 1 ? '' : `${16 * s}px` }, scale)
-            await page.waitForTimeout(options.wait)
-            const result = await page.evaluate(findOverflow, { allow: options.allow, touch: phone ? options.touch : 0, empty: options.empty, scrollbars: options.scrollbars, contrast: options.contrast })
-            const label = `${url} @ ${width}px ${theme} scale ${scale}`
-            touchSkipped += result.touchSkipped || 0
-            if (options.verbose && result.touchSkipped) console.log(`COMPACT-9 ${label}: ${result.touchSkipped} control(s) not probed (could not be scrolled fully on screen)`)
-            const cell = `${width} ${theme}${scale === 1 ? '' : ` x${scale}`}`
-            if (options.shots) {
-              const file = path.join(options.shots, `${shotName(url)}-${width}-${theme}-x${scale}.png`)
-              // Contrast offenders get a dashed outline in the shot (and so in the sheet), removed right after.
-              const outline = options.contrast && result.offenders.some((o) => o.rule === 'WCAG-1.4.11')
-              if (outline) {
-                await page.evaluate(() => {
-                  const style = document.createElement('style')
-                  style.id = '__oc_contrast_outline'
-                  style.textContent = '[data-oc-contrast]{outline:3px dashed #f0f !important;outline-offset:2px !important}'
-                  document.head.append(style)
-                })
-              }
-              await page.screenshot({ path: file, fullPage: true })
-              if (outline) await page.evaluate(() => document.getElementById('__oc_contrast_outline')?.remove())
-              if (scale === 1) {
-                if (!sheetCells.has(url)) sheetCells.set(url, [])
-                sheetCells.get(url).push({ width, theme, file, ok: !result.pageScroll && !result.offenders.length })
+      // closed even when a cell fails: over CDP the team Chrome outlives this script
+      try {
+        for (const file of options.init) await context.addInitScript({ path: file })
+        const page = await context.newPage()
+        for (const url of options.urls) {
+          for (const theme of options.themes) {
+            await page.emulateMedia({ colorScheme: theme === 'dark' ? 'dark' : 'light' })
+            // 'load', not 'networkidle': pages that poll or stream never go idle.
+            await page.goto(url, { waitUntil: 'load' })
+            if (options.ready) {
+              try {
+                await page.waitForSelector(options.ready, { timeout: 15000 })
+              } catch {
+                console.log(`warning ${url} @ ${width}px ${theme}: --ready ${options.ready} not found after 15 s, checking anyway`)
               }
             }
-            if (result.pageScroll) {
-              failures++
-              if (options.verbose) console.log(`COMPACT-1 ${label}: page scrolls horizontally (scrollWidth ${result.scrollWidth} > ${result.viewport})`)
-              else report(`COMPACT-1 ${url}: page scrolls horizontally`, cell)
+            if (options.themeSet) {
+              await page.evaluate(({ body, theme }) => new Function('theme', body)(theme), { body: options.themeSet, theme })
             }
-            for (const offender of result.offenders) {
-              failures++
-              if (options.verbose) console.log(`${offender.rule} ${label}: ${offender.kind} ${offender.el}`)
-              else report(`${offender.rule} ${url}: ${offender.kind} ${offender.el}`, cell)
-            }
-            if (!result.pageScroll && !result.offenders.length) {
-              clean++
-              if (options.verbose) console.log(`COMPACT-1 COMPACT-2 COMPACT-7 ok ${label}`)
+            for (const scale of phone ? fontScales : [1]) {
+              // Approximates the OS font scale for rem-based layouts.
+              await page.evaluate((s) => { document.documentElement.style.fontSize = s === 1 ? '' : `${16 * s}px` }, scale)
+              await page.waitForTimeout(options.wait)
+              const result = await page.evaluate(findOverflow, { allow: options.allow, touch: phone ? options.touch : 0, empty: options.empty, scrollbars: options.scrollbars, contrast: options.contrast })
+              const label = `${url} @ ${width}px ${theme} scale ${scale}`
+              touchSkipped += result.touchSkipped || 0
+              if (options.verbose && result.touchSkipped) console.log(`COMPACT-9 ${label}: ${result.touchSkipped} control(s) not probed (could not be scrolled fully on screen)`)
+              const cell = `${width} ${theme}${scale === 1 ? '' : ` x${scale}`}`
+              if (options.shots) {
+                const file = path.join(options.shots, `${shotName(url)}-${width}-${theme}-x${scale}.png`)
+                // Contrast offenders get a dashed outline in the shot (and so in the sheet), removed right after.
+                const outline = options.contrast && result.offenders.some((o) => o.rule === 'WCAG-1.4.11')
+                if (outline) {
+                  await page.evaluate(() => {
+                    const style = document.createElement('style')
+                    style.id = '__oc_contrast_outline'
+                    style.textContent = '[data-oc-contrast]{outline:3px dashed #f0f !important;outline-offset:2px !important}'
+                    document.head.append(style)
+                  })
+                }
+                await page.screenshot({ path: file, fullPage: true })
+                if (outline) await page.evaluate(() => document.getElementById('__oc_contrast_outline')?.remove())
+                if (scale === 1) {
+                  if (!sheetCells.has(url)) sheetCells.set(url, [])
+                  sheetCells.get(url).push({ width, theme, file, ok: !result.pageScroll && !result.offenders.length })
+                }
+              }
+              if (result.pageScroll) {
+                failures++
+                if (options.verbose) console.log(`COMPACT-1 ${label}: page scrolls horizontally (scrollWidth ${result.scrollWidth} > ${result.viewport})`)
+                else report(`COMPACT-1 ${url}: page scrolls horizontally`, cell)
+              }
+              for (const offender of result.offenders) {
+                failures++
+                if (options.verbose) console.log(`${offender.rule} ${label}: ${offender.kind} ${offender.el}`)
+                else report(`${offender.rule} ${url}: ${offender.kind} ${offender.el}`, cell)
+              }
+              if (!result.pageScroll && !result.offenders.length) {
+                clean++
+                if (options.verbose) console.log(`COMPACT-1 COMPACT-2 COMPACT-7 ok ${label}`)
+              }
             }
           }
         }
+      } finally {
+        await context.close().catch(() => {})
       }
-      await context.close()
     }
     if (options.sheet) {
       // One image per url, one block per theme: phone widths at 1:1 CSS pixels so text stays
       // readable, wider ones at half size; a red frame marks a cell with offenders.
       const sheetContext = await browser.newContext({ viewport: { width: 2000, height: 1000 } })
-      const sheetPage = await sheetContext.newPage()
-      for (const [url, cells] of sheetCells) {
-        const blocks = options.themes.map((theme) => `<h2>${theme}</h2><div class="row">${cells.filter((c) => c.theme === theme).map((c) =>
-          `<figure class="${c.ok ? '' : 'bad'}"><figcaption>${c.width}px${c.ok ? '' : ' — offenders'}</figcaption><img style="width:${c.width <= PHONE_MAX ? c.width : Math.round(c.width / 2)}px" src="data:image/png;base64,${readFileSync(c.file).toString('base64')}"></figure>`).join('')}</div>`).join('')
-        await sheetPage.setContent(`<style>body{margin:8px;font:14px sans-serif;background:#888}h2{margin:8px 0 4px;font-size:16px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start}figure{margin:0;background:#fff;padding:4px}figure.bad{outline:4px solid red}img{display:block}</style><p>${url}</p>${blocks}`)
-        await sheetPage.screenshot({ path: path.join(options.shots, `${shotName(url)}-sheet.png`), fullPage: true })
+      try {
+        const sheetPage = await sheetContext.newPage()
+        for (const [url, cells] of sheetCells) {
+          const blocks = options.themes.map((theme) => `<h2>${theme}</h2><div class="row">${cells.filter((c) => c.theme === theme).map((c) =>
+            `<figure class="${c.ok ? '' : 'bad'}"><figcaption>${c.width}px${c.ok ? '' : ' — offenders'}</figcaption><img style="width:${c.width <= PHONE_MAX ? c.width : Math.round(c.width / 2)}px" src="data:image/png;base64,${readFileSync(c.file).toString('base64')}"></figure>`).join('')}</div>`).join('')
+          await sheetPage.setContent(`<style>body{margin:8px;font:14px sans-serif;background:#888}h2{margin:8px 0 4px;font-size:16px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start}figure{margin:0;background:#fff;padding:4px}figure.bad{outline:4px solid red}img{display:block}</style><p>${url}</p>${blocks}`)
+          await sheetPage.screenshot({ path: path.join(options.shots, `${shotName(url)}-sheet.png`), fullPage: true })
+        }
+      } finally {
+        await sheetContext.close().catch(() => {})
       }
-      await sheetContext.close()
     }
   } finally {
     await browser.close()

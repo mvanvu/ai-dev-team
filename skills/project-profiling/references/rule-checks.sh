@@ -25,6 +25,7 @@
 #                           key names, never values
 #   build-id                not a check: prints one id of the working tree (HEAD + uncommitted changes +
 #                           untracked files), equal for every agent on the same tree; screenshots record it
+#   team-chrome             COST-5: fails while this project's team Chrome runs (close it before the final report)
 #   stray-team-files        not a check: team or third-party skill files left outside .ai-dev-team/ (.superpowers/,
 #                           _workspace*/, .claude/team/, design drafts in the source tree); move them to $TEAM_WS
 #   task-base <id>          not a check: records the tree as it is now (tracked + untracked, ignored files and
@@ -377,6 +378,15 @@ env_drift() {
   [ -n "$differs" ] && printf '%s\n' "$differs" | sed "s|^|env-drift value differs from $example (may be a local choice): |"
   [ -n "$missing" ] && return 1
   return 0
+}
+
+# COST-5: the final report waits until this project's team Chrome is closed (the guard checks it in leader sessions)
+team_chrome() {
+  if bash "$(dirname "$0")/team-browser.sh" running; then
+    echo "COST-5 team-chrome: this project's team Chrome still runs: \$TEAM_BIN/team-browser.sh stop"
+    return 1
+  fi
+  echo "COST-5 team-chrome ok"
 }
 
 stray_team_files() {
@@ -1057,6 +1067,7 @@ case "$check" in
   env-drift) env_drift ${@+"$@"} ;;
   build-id) build_id ;;
   stray-team-files) stray_team_files ;;
+  team-chrome) team_chrome ;;
   task-base) task_base ${@+"$@"} ;;
   task-diff) task_diff ${@+"$@"} ;;
   agent-context) agent_context ${@+"$@"} ;;

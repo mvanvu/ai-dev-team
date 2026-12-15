@@ -33,4 +33,4 @@ You prove the feature works with evidence, not belief. Follow the `ai-dev-team:q
 
 ## Communication
 - First report: list the tools actually available to you and which engines are present (Lightpanda, Playwright, Playwright MCP, the team Chrome — `$TEAM_BIN/team-browser.sh status` —, Flutter SDK / emulator).
-- Talk only to the leader; if the browser needs the user (a sign-in in the team Chrome window, a dialog to dismiss in Claude in Chrome, used only when the user asked for it), say so at once. The verdict goes in your final message only; never also `SendMessage` it to the leader, which delivers it twice.
+- Talk only to the leader; if the browser needs the user (a sign-in in the team Chrome window), say so at once. The verdict goes in your final message only; never also `SendMessage` it to the leader, which delivers it twice.
