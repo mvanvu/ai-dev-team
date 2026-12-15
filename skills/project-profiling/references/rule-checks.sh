@@ -85,6 +85,16 @@
 #                           deletes them only for a worktree merged back with --no-ff (not reverted) whose output no
 #                           build touched for 20 minutes, the build output of archived tasks, and below <min GB> the
 #                           main tree's compiler incremental caches while no heavy command runs
+#   end-clean <repo> [--fix]
+#                           COST-22 / COST-39   end of a run (no agent and no heavy command running), whatever the free
+#                           space: the main tree's git-ignored build output (target, build, dist, out, .next, .nuxt,
+#                           .svelte-kit, .turbo, coverage), every entry over 100 MB under the team's qa-artifacts, the
+#                           ignored output of merged worktrees, and the run's leaked processes (Linux: no terminal,
+#                           orphaned, started from this Claude Code session or an ended one, never another live one,
+#                           and whose folder, command or environment names the repository, never one started with
+#                           AI_DEV_TEAM_KEEP_CHILDREN=1; plus an orphaned `ssh-agent -s` started during this session
+#                           whose launcher is gone and whose socket no process uses); read only without
+#                           --fix, `--fix` deletes and stops them (TERM, then KILL after 3 s); fails when any is left
 #   verdict-gate developer|reviewer|qc <file>
 #                           BASE / COST-26 / COST-31: the machine-checkable items of the DONE and verdict gates — a
 #                           developer's notes have ## Rule compliance, ## Failure cases and ## Self-review and run no whole suite; a
@@ -815,6 +825,166 @@ EOF_W
   return "$status"
 }
 
+# end_clean <repo> [--fix]: COST-22 / COST-39, a deleting mode with --fix — what a finished run leaves on the machine.
+end_clean() {
+  local fix=0 a repo="" status=0 d kb out
+  for a in ${@+"$@"}; do
+    if [ "$a" = "--fix" ]; then fix=1; else repo="$a"; fi
+  done
+  [ -n "$repo" ] && git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 ||
+    { echo "usage: $0 end-clean <repo> [--fix]" >&2; return 64; }
+  repo=$(git -C "$repo" rev-parse --show-toplevel)
+  local min_mb="${AI_DEV_TEAM_DISK_MIN_MB:-100}"
+  printf '%s' "$min_mb" | grep -Eq '^[0-9]+$' || min_mb=100
+  local min_kb=$((min_mb * 1024))
+  if "$(dirname "$0")/run-heavy.sh" --status 2>/dev/null | grep -E '^slot [0-9]+/[0-9]+: ' | grep -Evq ': free$'; then
+    echo "COST-22 end-clean: a heavy command is running; run it again once run-heavy.sh --status shows every slot free"
+    return 1
+  fi
+  while IFS= read -r d; do
+    d="${d%/}"
+    case "$d" in target|build|dist|out|.next|.nuxt|.svelte-kit|.turbo|coverage) out="$repo/$d" ;; *) continue ;; esac
+    kb=$(du -sk "$out" 2>/dev/null | awk '{ print $1 }')
+    [ -n "$kb" ] && [ "$kb" -ge "$min_kb" ] && { end_clean_rm "$fix" "$out" "$kb" || status=1; }
+  done <<EOF_M
+$(git -C "$repo" ls-files -o -i --exclude-standard --directory 2>/dev/null | grep -E '^[^/]+/$')
+EOF_M
+  for out in "$repo"/.ai-dev-team/workspace*/qa-artifacts/*/*; do
+    [ -e "$out" ] || continue
+    kb=$(du -sk "$out" 2>/dev/null | awk '{ print $1 }')
+    [ -n "$kb" ] && [ "$kb" -ge "$min_kb" ] && { end_clean_rm "$fix" "$out" "$kb" || status=1; }
+  done
+  if [ "$fix" -eq 1 ]; then disk_check "$repo" 0 --fix | grep -v ' free' || true
+  else disk_check "$repo" 0 | grep -v ' free' && status=1; fi
+  end_clean_procs "$repo" "$fix" || status=1
+  [ "$status" -eq 0 ] && echo "COST-22 end-clean: ok"
+  return "$status"
+}
+
+end_clean_rm() {
+  if [ "$1" -eq 0 ]; then echo "COST-22 end-clean: $2 $(($3 / 1024)) MB — delete it (end-clean --fix)"; return 1; fi
+  if [ -L "$2" ]; then echo "COST-22 kept $2: a symlink"; return 1; fi
+  if rm -rf -- "$2" 2>/dev/null; then echo "COST-22 removed $2 $(($3 / 1024)) MB"; return 0; fi
+  echo "COST-22 failed to remove $2 $(($3 / 1024)) MB (permissions or a file in use)"; return 1
+}
+
+# end_clean_procs <repo> <fix>: COST-39 — orphaned processes with no terminal started from this Claude Code session (its
+# CLAUDE_PID) or from one that has ended, that point into the repository; another live session's are left alone.
+# AI_DEV_TEAM_PROC_SCAN=0 skips the scan, AI_DEV_TEAM_SSH_AGENTS=0 the ssh-agent part (tests).
+end_clean_procs() {
+  [ "${AI_DEV_TEAM_PROC_SCAN:-1}" = 0 ] && return 0
+  python3 -I - "$1" "$2" "${CLAUDE_PID:-}" "${AI_DEV_TEAM_SSH_AGENTS:-1}" <<'PY'
+import glob, os, signal, sys, time
+
+repo, fix, session, ssh_agents = os.path.realpath(sys.argv[1]), sys.argv[2] == '1', sys.argv[3], sys.argv[4] != '0'
+if not os.path.isdir('/proc/self'):
+    print('COST-39 end-clean: no /proc here; leaked processes are not checked')
+    sys.exit(0)
+uid = os.getuid()
+
+
+def stat(pid):
+    return open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()
+
+
+def owner(pid):
+    # a process that hides itself (ssh-agent) has a root-owned /proc folder; its real uid is in status
+    for line in open(f'/proc/{pid}/status'):
+        if line.startswith('Uid:'):
+            return int(line.split()[1])
+    return -1
+
+
+def started(pid):
+    return int(stat(pid)[19])
+
+
+def in_repo(text):
+    return text == repo or (repo + '/') in text or text.endswith(repo)
+
+
+mine, pid = set(), os.getpid()
+while pid > 1:
+    mine.add(pid)
+    try:
+        pid = int(stat(pid)[1])
+    except (OSError, ValueError, IndexError):
+        break
+roots = {1}
+for p in filter(str.isdigit, os.listdir('/proc')):
+    try:
+        if owner(p) == uid and open(f'/proc/{p}/comm').read().strip() == 'systemd':
+            roots.add(int(p))
+    except OSError:
+        pass
+try:
+    session_start = started(session) if session.isdigit() else None
+except (OSError, ValueError, IndexError):
+    session_start = None
+leaked, socks, agents = [], set(), []
+for p in filter(str.isdigit, os.listdir('/proc')):
+    if int(p) in mine:
+        continue
+    try:
+        if owner(p) != uid:
+            continue
+        fields = stat(p)
+        try:
+            env = open(f'/proc/{p}/environ', 'rb').read().split(b'\0')
+        except PermissionError:
+            if not int(fields[4]) and int(fields[1]) in roots and open(f'/proc/{p}/comm').read().strip() == 'ssh-agent':
+                agents.append(int(p))
+            continue
+        socks.update(e[len(b'SSH_AUTH_SOCK='):].decode('utf-8', 'replace') for e in env
+                     if e.startswith(b'SSH_AUTH_SOCK='))
+        cmd = open(f'/proc/{p}/cmdline', 'rb').read().replace(b'\0', b' ').decode('utf-8', 'replace').strip()
+        cwd = os.readlink(f'/proc/{p}/cwd')
+    except (OSError, ValueError, IndexError):
+        continue
+    if int(fields[4]) or int(fields[1]) not in roots or b'CLAUDECODE=1' not in env \
+            or b'AI_DEV_TEAM_KEEP_CHILDREN=1' in env:
+        continue
+    owner_pid = next((e[len(b'CLAUDE_PID='):].decode() for e in env if e.startswith(b'CLAUDE_PID=')), '')
+    if owner_pid and owner_pid != session and os.path.exists(f'/proc/{owner_pid}'):
+        continue
+    texts = [cwd, cmd] + [e.decode('utf-8', 'replace').partition('=')[2] for e in env]
+    if any(in_repo(t) for t in texts):
+        leaked.append((int(p), cmd[:120] or '?'))
+# `ssh-agent -s` names its socket after the process that ran it and forks once, so the agent's pid is that one plus
+# one; one started during this session whose launcher is gone and whose socket no process holds is unreachable
+for pid in agents if ssh_agents and session_start is not None else []:
+    try:
+        if started(pid) < session_start:
+            continue
+        found = [d for d in glob.glob(f'/tmp/ssh-*/agent.{pid - 1}') if os.stat(d).st_uid == uid]
+    except (OSError, ValueError, IndexError):
+        continue
+    if found and not os.path.exists(f'/proc/{pid - 1}') and not socks.intersection(found):
+        leaked.append((pid, f'ssh-agent -s (socket {found[0]}, launcher gone, unused)'))
+for pid, cmd in leaked:
+    print(f'COST-39 leaked process {pid}: {cmd}' + ('' if fix else ' — stop it (end-clean --fix)'))
+if not fix or not leaked:
+    sys.exit(1 if leaked else 0)
+for pid, _ in leaked:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+time.sleep(3)
+left = 0
+for pid, _ in leaked:
+    try:
+        os.kill(pid, signal.SIGKILL)
+        time.sleep(0.2)
+        os.kill(pid, 0)
+        left += 1
+    except OSError:
+        pass
+print(f'COST-39 end-clean: stopped {len(leaked) - left} leaked process(es)' + (f', {left} still running' if left else ''))
+sys.exit(1 if left else 0)
+PY
+}
+
 prune_caches() {
   local where="${1:-$HOME}" before after heavy tool status=0
   heavy=$("$(dirname "$0")/run-heavy.sh" --status 2>/dev/null | grep -E '^slot [0-9]+/[0-9]+: ' | grep -Ev ': free$' || true)
@@ -1285,6 +1455,7 @@ case "$check" in
   run-cost) run_cost ${@+"$@"} ;;
   disk) disk_check ${@+"$@"} ;;
   clean-task) clean_task ${@+"$@"} ;;
+  end-clean) end_clean ${@+"$@"} ;;
   compact-board) compact_board ${@+"$@"} ;;
   prune-caches) prune_caches ${@+"$@"} ;;
   prune-archives) prune_archives ${@+"$@"} ;;

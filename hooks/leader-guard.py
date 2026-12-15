@@ -10,10 +10,13 @@ several files (COST-8). A qc agent may not write project files while a reviewer 
 comment line telling history (previously, fixed, now uses, task or round IDs) to a code file is denied (BASE-6), as is one that adds a fixed
 wait, focused test or forced action to an e2e spec (E2E-7). A leader note line in the board or decisions whose
 leading time is ahead of the clock is denied (note times come from `date`). Agents may not add a third browser script to a task's `qa-artifacts/` folder within 90 minutes.
+A developer spawn for a task whose notes file exists must name it, so the task resumes where it stopped.
 A team agent whose context passed ~250k tokens has its next call refused once, so it writes its notes and hands over (COST-16);
-a leader past ~250k with no agent running has one turn end sent back, to hand off (dev-team Phase 0 step 7): in a
+a leader past ~250k with no agent running has one turn end sent back, to hand off, and past ~320k spawns no new agent
+so the running ones drain (dev-team Phase 0 step 7): in a
 launcher session its `🔄` message makes the guard ask the launcher for a fresh session, and the hang-up state moves along.
-Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed, and a final report (`🏁`)
+Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed, a final report (`🏁`) sent
+without the end-of-run `rule-checks.sh end-clean --fix` since the previous one (COST-22), and a final report (`🏁`)
 while this project's team Chrome still runs (COST-5). Any error lets the call through.
 
 Team sessions only: repositories without a team workspace, and every session that is not a team session, are left
@@ -36,13 +39,15 @@ marker); `hotfix off` / `hotfix done` / `end hotfix`, a typed `/ai-dev-team:on`,
 Hang-up mode (UserPromptSubmit, Stop, PermissionRequest, PreToolUse): the user's typed `/hangs-up` starts a hand-off for
 the session, the leader's message opening with `✅` turns the mode on, and only a typed `/iam-back` ends it. While on, it
 applies to the session whether or not a run is open: AskUserQuestion and plan-mode dialogs are denied, a turn that ends
-with a question or idle is sent back once, and permission prompts are answered — project scope allowed, outward steps
-refused with a hold note. No tool call may touch the state file. The user sees the state as a label at the right
+with a question or idle is sent back once, a `🏁` report that leaves in-project work for the user to pick is sent
+back up to three times, and permission prompts are answered — project scope allowed, outward steps refused with a
+hold note. No tool call may touch the state file. The user sees the state as a label at the right
 of the prompt footer, drawn by the hooks module (`register.tsx` → `hang-up-mode.tsx`) from the same state file.
 
 Turned off for one machine by the user with `leader_guard: off` in `.ai-dev-team/local.md`.
 """
 import calendar
+import hashlib
 import json
 import mmap
 import os
@@ -261,7 +266,7 @@ TEAM_NOTE_ON = (
     "`ai-dev-team:on` skill (load `ai-dev-team:dev-team` with the Skill tool and lead the team)." + LEADER_HABITS)
 TEAM_NOTE_CONTINUE = (
     "ai-dev-team: the user typed /ai-dev-team:continue, so this session is a dev-team session from now on: follow the "
-    "`ai-dev-team:continue` skill (restore the paused work, then load `ai-dev-team:dev-team` and lead the team)."
+    "`ai-dev-team:continue` skill (load `ai-dev-team:dev-team` and go on where the pause stopped)."
     + LEADER_HABITS)
 TEAM_NOTE_AUTO = (
     "ai-dev-team: this session was started with the `ai-dev-team` launcher, so the team is on, as if the user had typed "
@@ -534,6 +539,9 @@ def _leader_transcript(data):
 
 
 CONTEXT_LIMIT = 250_000
+# past CONTEXT_LIMIT the leader hands off at the first turn end with no agent running; only past DRAIN_LIMIT do spawns stop
+# so the running agents drain before the automatic summary near ~365k
+DRAIN_LIMIT = 320_000
 CONTEXT_PREFIX = 'ai-dev-team-context-'
 CONTEXT_REASON = (
     "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~250k, and every further turn re-reads all of it. "
@@ -1540,6 +1548,36 @@ MODEL_REASON = (
     "table (dev-team SKILL); an omitted model inherits the session's model instead of the task's.")
 
 
+RESUME_REASON = (
+    "ai-dev-team leader guard (dev-team Phase 4, COST-16): task {task} already has developer notes at {notes}, so this "
+    "developer continues where the last one stopped, never from the start. Put the notes path in the brief with the "
+    "step to resume from (the notes' last done step, the `resume:` note of the board), then spawn again.")
+
+
+def resume_denied(data, root):
+    """A developer spawn whose description names a task with non-empty notes in the run's workspace and whose prompt
+    does not name that notes file. Returns (task, notes path) or None."""
+    tool_input = data.get('tool_input') or {}
+    if str(tool_input.get('subagent_type') or '') != 'ai-dev-team:developer' or not root:
+        return None
+    ws = os.path.join(root, '.ai-dev-team', 'workspace')
+    prompt = str(tool_input.get('prompt') or '')
+    for word in re.findall(r'[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*', str(tool_input.get('description') or '')):
+        parts = word.split('-')
+        # the longest leading part that has a notes file names the task; a suffix such as `-resume` is not part of it
+        for n in range(len(parts), 0, -1):
+            task = '-'.join(parts[:n])
+            notes = os.path.join(ws, f'04_dev_{task}.md')
+            try:
+                size = os.path.getsize(notes)
+            except OSError:
+                continue
+            if size > 0 and f'04_dev_{task}.md' not in prompt:
+                return task, notes
+            break
+    return None
+
+
 def spawn_denied(data):
     """A leader Agent call for an ai-dev-team agent without an explicit model."""
     tool_input = data.get('tool_input') or {}
@@ -1667,7 +1705,9 @@ HANGUP_NOTE_STILL = (
     "decisions.md, and never answer with a question or a wait for the user.")
 HANGUP_NOTE_OFF = (
     "ai-dev-team: the user typed /iam-back — hang-up mode is OFF. Follow the `ai-dev-team:iam-back` skill: the "
-    "return message in the user's language (board line, decisions taken while away, held items) before anything else.")
+    "return message in the user's language (board line, decisions taken while away, held items) before anything else. "
+    "Ask only the held items (`held for user:` and `blocked: needs user`); never ask whether to continue or which "
+    "follow-up to do — run it.")
 HANGUP_ASK_REASON = (
     "ai-dev-team hang-up: the user is away and no question may reach them until /iam-back. Take the Recommended "
     "option yourself, log it in decisions.md (`confirm-on-return` when it narrows access or is hard to undo) and go on; "
@@ -1686,6 +1726,15 @@ HANGUP_STOP_HANDOFF = (
 HANGUP_STOP_IDLE = (
     "ai-dev-team hang-up: the turn ends with nothing running and no checkpoint armed. Start the next ready task, or arm "
     "a checkpoint (ScheduleWakeup) while agents work; end idle only with the final report, which opens with `🏁`.")
+HANGUP_STOP_LEFTOVERS = (
+    "ai-dev-team hang-up (`ai-dev-team:hangs-up` → Keep working): this 🏁 report leaves proposals, not-done work or an "
+    "offer of more work for the user to pick, but they are away until "
+    "/iam-back and the session would sit idle. Open every follow-up that stays inside the project and can be undone "
+    "(leftover findings, defects found, polish, test or guard fixes, cleanup of the run's build output and leftover "
+    "processes) as a task with the Recommended option, log it in `decisions.md` and run it; only steps that "
+    "`references/hang-up.md` item 5 never decides while away go under `held for user`. A new decision takes the "
+    "Recommended option, never waits for the user's return. Held steps and blocked tasks go on lines that say "
+    "`held for user` or `blocked: needs user`. This check repeats until the 🏁 report leaves nothing to pick.")
 HANGUP_HOLD = (
     "ai-dev-team hang-up: an outward or out-of-project step is never approved for the user while they are away. "
     "Add it once to `held for user:` on the board and continue with other work.")
@@ -1792,11 +1841,56 @@ def last_assistant_text(transcript):
 ASKS_USER = re.compile(r'\?\s*(?:\*+|`+|\)+)?\s*$|^\s*(?:\*\*)?(?:needs your decision|cần (?:anh|bạn|chị|em) (?:quyết|chọn|xác nhận|trả lời))',
                        re.I | re.M)
 
+LEFT_HEADING = re.compile(
+    r'^[\s#>*\-\d.]*(?:\*\*)?(?:(?:open |follow-up )?proposals?|suggestions?|recommendations?|next steps?|follow-?ups?'
+    r'|remaining(?: items| work)?+|open items?|deferred|not done|đề xuất|gợi ý(?: tiếp theo)?|(?:việc )?còn lại'
+    r'|(?:việc |các mục )?chưa làm)\b(?![\s\d]*(?:applied|done|run|đã)\b)(?![\s*:—-]*[(_]?(?:none|nothing|n/a|0|không có|không còn)(?![^\W_]))', re.I)
+LEFT_PHRASE = re.compile(
+    r'\b\d+ (?:mục|việc) chưa làm|\b(?:left )?for you to (?:decide|choose|pick)\b'
+    r'|\bwhen you(?:\'re| are)? back,? (?:please )?(?:decide|choose|pick)\b'
+    r'|\b(?:để|chờ) (?:anh|bạn|chị|em) (?:quyết|chọn)|\bquay lại,? (?:hãy )?chọn\b'
+    r'|\b(?:want me to|shall (?:i|we)|should (?:i|we)|do you want|would you like|if you(?:\'d| would)? (?:like|want),? i can'
+    r'|let me know if)\b'
+    r'|\b(?:có muốn|muốn tôi|có cần tôi|nếu (?:anh|bạn|chị|em) muốn)\b|\blàm tiếp\b[^\n]*\?', re.I)
+LEFT_EXEMPT = re.compile(r'\b(?:held|blocked|needs user)\b|giữ (?:lại|chờ)|bị chặn|đã (?:làm|chạy|xong|sửa)', re.I)
+LEFT_MAX_BLOCKS = 3
+
+
+def left_for_user(text):
+    """The first line of a 🏁 report that leaves in-project work or an offer of more work for the away user (a closing
+    question included), or ''."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    for line in lines:
+        if LEFT_EXEMPT.search(line):
+            continue
+        if LEFT_HEADING.match(line) or LEFT_PHRASE.search(line):
+            return line.strip()[:160]
+    if len(lines) > 1 and re.search(r'\?[\s*`)]*$', lines[-1]) and not LEFT_EXEMPT.search(lines[-1]):
+        return lines[-1].strip()[:160]
+    return ''
+
+
+def _left_block_count(data, text):
+    """Counts the sends-back of this same 🏁 text in the hang-up state; a reworded report starts again at 1."""
+    marker = hangup_marker(data)
+    digest = hashlib.sha1(text.encode('utf-8', 'ignore')).hexdigest()[:16]
+    try:
+        with open(marker, encoding='utf-8') as fh:
+            state = json.load(fh)
+    except (OSError, TypeError, ValueError):
+        return LEFT_MAX_BLOCKS + 1
+    seen = state.get('left_blocks') if state.get('left_hash') == digest else 0
+    state.update(left_hash=digest, left_blocks=(seen if isinstance(seen, int) else 0) + 1)
+    with open(marker, 'w', encoding='utf-8') as fh:
+        json.dump(state, fh)
+    return state['left_blocks']
+
 
 def hangup_stop(data):
     """Stop hook in hang-up mode. Hand-off: a final message opening with ✅ switches the mode on; one that neither does
     that nor waits on the user (a question, a ⏳ not-ready message) is sent back once. Active: a turn that ends with a
-    question, or idle with nothing running and no checkpoint, is sent back once."""
+    question or idle with nothing running and no checkpoint is sent back once; a 🏁 report that leaves work for the user
+    to pick is sent back up to LEFT_MAX_BLOCKS times for the same text, also on a stop the hook already sent back."""
     state = hangup_state(data)
     transcript = data.get('transcript_path') or ''
     if not state or not transcript.endswith('.jsonl'):
@@ -1810,6 +1904,11 @@ def hangup_stop(data):
         if data.get('stop_hook_active') or text.lstrip().startswith('⏳') or (tail and ASKS_USER.search(tail)):
             return False
         print(json.dumps({'decision': 'block', 'reason': HANGUP_STOP_HANDOFF}))
+        return True
+    left = left_for_user(text) if text.lstrip().startswith('🏁') else ''
+    # before the stop_hook_active test, so a report sent back once is checked again; the count per text ends a loop
+    if left and _left_block_count(data, text) <= LEFT_MAX_BLOCKS:
+        print(json.dumps({'decision': 'block', 'reason': HANGUP_STOP_LEFTOVERS + f' Matched line: "{left}"'}))
         return True
     if data.get('stop_hook_active'):
         return False
@@ -1949,6 +2048,44 @@ def hangup_marker_touched(data):
 
 
 
+END_CLEAN_REASON = (
+    "ai-dev-team leader guard (COST-22, COST-39, dev-team Phase 6): the final report goes out without the end-of-run "
+    "cleanup. Run `$TEAM_BIN/rule-checks.sh end-clean <repo> --fix` now (the run's build output and leaked processes "
+    "go, however much disk is free); what it could not remove goes through `disk --fix` or `clean-task`, never a "
+    "hand-written `rm` or a step for the user. Then send the 🏁 report with the space it freed.")
+END_CLEAN_CALL = re.compile(r'rule-checks\.sh["\']?\s+end-clean\b[^\n]*--fix')
+
+
+def end_clean_ran(transcript):
+    """True when a Bash call ran `rule-checks.sh end-clean … --fix` after the previous 🏁 report (the one being sent
+    now is not counted as previous)."""
+    events = []
+    try:
+        with open(transcript, encoding='utf-8', errors='ignore') as fh:
+            for line in fh:
+                if '"assistant"' not in line or not ('end-clean' in line or '🏁' in line or '\\ud83c\\udfc1' in line):
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if entry.get('type') != 'assistant' or entry.get('isSidechain'):
+                    continue
+                for block in (entry.get('message') or {}).get('content') or []:
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get('type') == 'text' and str(block.get('text') or '').lstrip().startswith('🏁'):
+                        events.append('final')
+                    elif block.get('type') == 'tool_use' and block.get('name') == 'Bash' \
+                            and END_CLEAN_CALL.search(str((block.get('input') or {}).get('command') or '')):
+                        events.append('clean')
+    except OSError:
+        return True
+    if events and events[-1] == 'final':
+        events.pop()
+    return 'clean' in events[len(events) - events[::-1].index('final'):] if 'final' in events else 'clean' in events
+
+
 def checkpoint_armed(transcript):
     """True when a ScheduleWakeup or cron armed by this session has not fired or expired yet."""
     now = time.time()
@@ -2063,14 +2200,14 @@ def handoff_nudge(data, transcript):
 
 
 DRAIN_REASON = (
-    "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~250k, so the run drains "
+    "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~320k, so the run drains "
     "for a hand-off: no new agent is spawned. Let the running agents finish (answer them with SendMessage, record "
     "their results on the board); once none runs, the turn end brings the hand-off. The task you meant to start "
     "goes on the board for the next session.")
 
 
 def drain_denied(data):
-    """A leader past CONTEXT_LIMIT spawns no new agent, so the running ones drain and the hand-off can come. Not when
+    """A leader past DRAIN_LIMIT spawns no new agent, so the running ones drain and the hand-off can come. Not when
     no hand-off can follow (hang-up without the launcher), nor once the Stop reminder was
     given (the leader then said why the work goes on). Returns the size in k, or None."""
     if not launcher_switch() and hangup_state(data) in ('active', 'handoff'):
@@ -2078,7 +2215,7 @@ def drain_denied(data):
     if os.path.exists(os.path.join(tempfile.gettempdir(), f"{CONTEXT_PREFIX}{_session(data)}-leader")):
         return None
     size = transcript_context(str(data.get('transcript_path') or ''))
-    return size // 1000 if size >= CONTEXT_LIMIT else None
+    return size // 1000 if size >= DRAIN_LIMIT else None
 
 
 HANDOFF_WAIT = (
@@ -2127,10 +2264,51 @@ def hangup_carry(data):
         pass
 
 
+FINAL_MAX_BLOCKS = 3
+
+
+def _final_block_count(data, text, check):
+    """Counts the sends-back of this 🏁 text by `check` in a per-session temp file; a new text starts again at 1."""
+    path = os.path.join(tempfile.gettempdir(), f"ai-dev-team-final-{_session(data)}-{check}")
+    digest = hashlib.sha1(text.encode('utf-8', 'ignore')).hexdigest()[:16]
+    try:
+        with open(path, encoding='utf-8') as fh:
+            seen, count = fh.read().split()
+            count = int(count) if seen == digest else 0
+    except (OSError, ValueError):
+        count = 0
+    try:
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(f'{digest} {count + 1}')
+    except OSError:
+        return FINAL_MAX_BLOCKS + 1
+    return count + 1
+
+
+def final_checks(data, root, transcript):
+    """The 🏁 report checks (team Chrome closed, end-clean run). They also run on a stop the hook already sent back,
+    since a hang-up send-back keeps stop_hook_active on for the rest of the work; each text is sent back at most
+    FINAL_MAX_BLOCKS times per check. Returns True when sent back."""
+    text = str(data.get('last_assistant_message') or '') or last_assistant_text(transcript)
+    if not text.lstrip().startswith('🏁'):
+        return False
+    for check, failed, reason in (('chrome', lambda: team_chrome_running(root), TEAM_CHROME_REASON),
+                                  ('clean', lambda: not end_clean_ran(transcript), END_CLEAN_REASON)):
+        if failed() and _final_block_count(data, text, check) <= FINAL_MAX_BLOCKS:
+            print(json.dumps({'decision': 'block', 'reason': reason}))
+            return True
+    return False
+
+
 def stop_check(data):
     """Stop hook: the leader may not end a turn with agents running and no checkpoint armed."""
     transcript = data.get('transcript_path') or ''
-    if data.get('stop_hook_active') or not transcript.endswith('.jsonl') or not leading_run(data):
+    if not transcript.endswith('.jsonl') or not leading_run(data):
+        return
+    if data.get('stop_hook_active'):
+        root = find_run_root(data)
+        if root and not guard_off(root) and not hotfix_active(data) and not running_agents(transcript):
+            final_checks(data, root, transcript)
         return
     root = find_run_root(data)  # the same lookup as PreToolUse
     if not root or guard_off(root) or hotfix_active(data):
@@ -2138,10 +2316,7 @@ def stop_check(data):
     metas = []
     agents = running_agents(transcript, metas)
     if not agents:
-        text = str(data.get('last_assistant_message') or '') or last_assistant_text(transcript)
-        # the final report closes the run: the team Chrome must not outlive it (COST-5)
-        if text.lstrip().startswith('🏁') and team_chrome_running(root):
-            print(json.dumps({'decision': 'block', 'reason': TEAM_CHROME_REASON}))
+        if final_checks(data, root, transcript):
             return
         handoff_nudge(data, transcript)
         return
@@ -2259,6 +2434,10 @@ def main():
     if tool == 'Agent':
         if spawn_denied(data):
             deny(MODEL_REASON)
+            return
+        resumed = resume_denied(data, find_run_root(data))
+        if resumed:
+            deny(RESUME_REASON.format(task=resumed[0], notes=resumed[1]))
             return
         size = drain_denied(data)
         if size:

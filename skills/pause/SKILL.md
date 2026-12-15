@@ -1,14 +1,14 @@
 ---
 name: pause
-description: "Pauses the run: records where it stands, snapshots all unfinished work to a pause branch and pushes it, so /ai-dev-team:continue goes on in a later session; `--current` commits it on the branch itself. Typed by the user only."
+description: "Pauses the run here, locally: agents stop and the board records where each task stands; `--commit` also commits the unfinished work on the branches in use, `--push` commits and pushes them. /ai-dev-team:continue goes on from there. Typed by the user only."
 disable-model-invocation: true
 ---
 
-# /pause — stop here, go on later from the pause branch
+# /pause — stop here, go on later
 
-The user typed `/ai-dev-team:pause` (text after it is a note to keep with the pause; a `--current` in it is the
-flag below, not part of the note). The work stops now and must be
-taken up later by `/ai-dev-team:continue`, maybe on another machine or account. Reply in the user's language.
+The user typed `/ai-dev-team:pause` (text after it is a note to keep with the pause; `--commit` or `--push` in it is
+the flag below, not part of the note). The work stops now and `/ai-dev-team:continue` takes it up later. Reply in the
+user's language.
 
 1. **Stop the work.** Start no new task, spawn or checkpoint. Tell every running agent of this session (`SendMessage`)
    to stop at once and answer with one line: what it finished, what is half done, the next step. Wait at most
@@ -19,16 +19,14 @@ taken up later by `/ai-dev-team:continue`, maybe on another machine or account. 
      the user's note, what is uncommitted and which worktrees hold work;
    - `decisions.md` gets one line: `<time> paused by the user`.
    Without a run, skip this step.
-3. **Snapshot and push**: run `$TEAM_BIN/pause.sh save` from the repository (outside a run, `TEAM_BIN` is this
-   plugin's `skills/project-profiling/references`). It commits the main checkout and every worktree exactly as they
-   are on `ai-dev-team/pause/<branch>/…` branches and pushes them; the branch in use, its index and the files stay
-   as they were, so nothing is lost here either. Exit 1: nothing to pause (every checkout clean and pushed). Exit 2
-   names files that look like secrets, or git has no user identity: tell the user, change nothing, and pause again
-   once they are git-ignored or gone (or the identity is set). Exit 4 (push failed) is reported with the error;
-   the snapshot is not kept elsewhere.
-   With `--current`, run `$TEAM_BIN/pause.sh save --current` instead: the user chose it, on any branch. Each
-   checkout's work becomes one `ai-dev-team pause:` commit on its own branch, pushed there (no force); the files stay
-   as they are. All branches go in one atomic push: a rejected one (the branch moved on) leaves everything as it
-   was: report it and wait.
-4. **Report** in a few lines: the pause branches pushed, the tasks and their state, and how to go on:
-   `/ai-dev-team:continue` in a session on this repository (any machine that can fetch it). Then wait.
+3. **Git, only as the flag says** (`TEAM_BIN` outside a run is this plugin's `skills/project-profiling/references`):
+   - no flag: nothing in git changes; the work stays in the checkouts as it is.
+   - `--commit`: run `$TEAM_BIN/pause.sh commit` from the repository: each checkout with uncommitted work (worktrees
+     included) gets one `ai-dev-team pause:` commit on its own branch; nothing is pushed.
+   - `--push`: run `$TEAM_BIN/pause.sh push`: the same commits, then the current branch is pushed (no force; worktree
+     branches stay local; a rejected push commits nothing: report it and wait).
+   Pre-run changes the board lists go into the pause commit too; the report names them.
+   Exit 1: nothing to commit (or push). Exit 2 names files that look like secrets, or git has no user identity (or no
+   remote for `--push`): tell the user and change nothing. Exit 4 is reported with the error.
+4. **Report** in a few lines: the tasks and their state, what was committed or pushed, and that
+   `/ai-dev-team:continue` goes on from here. Then wait.

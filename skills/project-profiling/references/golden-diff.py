@@ -56,6 +56,8 @@ def read_png(data):
     pos, idat, plte, trns = 8, [], None, None
     width = height = depth = ctype = interlace = None
     while pos < len(data):
+        if pos + 8 > len(data):
+            raise ValueError('truncated PNG')
         length, kind = struct.unpack('>I4s', data[pos:pos + 8])
         chunk = data[pos + 8:pos + 8 + length]
         pos += 12 + length

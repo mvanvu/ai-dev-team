@@ -336,8 +336,29 @@ try:
         problem(GUARD, "hang-up: a turn ending with a question should be sent back")
     if hang_stop("Which option?", stop_hook_active=True):
         problem(GUARD, "hang-up: a second stop in a row must pass (no loop)")
-    if hang_stop("🏁 Run complete. Anything else?"):
+    if hang_stop("🏁 Run complete. All tasks done and pushed."):
         problem(GUARD, "hang-up: the final 🏁 report may end the turn")
+    left = ["🏁 Done.\n\n**Proposals, not done:**\n1. Drop the retry loop.",
+            "🏁 Xong.\n\n**Việc chưa làm, để bạn quyết:**\n- umask 077",
+            "🏁 Xong. Các đề xuất ở báo cáo trước tôi để chờ bạn chọn.",
+            "🏁 Done. When you're back, pick the items to do next.", "🏁 Done. Left for you to decide: A, B.",
+            "🏁 Done. Want me to fix the 3 minors too?", "🏁 Xong. Bạn có muốn tôi làm tiếp 3 mục còn lại không?",
+            "🏁 Xong.\n**Next steps:**\n- add e2e", "🏁 Xong. Còn 2 mục chưa làm: A, B.",
+            "🏁 Done. Want me to apply the recommended fixes?", "🏁 Done.\n**Proposals (recommended first):**\n- a",
+            "🏁 Done.\nLet me know if you want the minors fixed.", "🏁 Done.\nShall we continue with the polish?",
+            "🏁 Xong.\nMuốn tôi làm nốt không?", "🏁 Xong.\nTất cả đã merge.\nCòn gì nữa không?"]
+    kept = ["🏁 Done.\n\n**Proposals:** none.", "🏁 Xong.\n\n**Held for user:** push to origin (outward step).",
+            "🏁 Done.\n- Proposal 2 run with the Recommended option", "🏁 Xong.\n**Held for user:** release v2 — có đẩy lên không?",
+            "🏁 Xong.\n\nĐề xuất: không còn.", "🏁 Done.\n**Suggestions:** _none_", "🏁 Done.\nNot done: 0",
+            "🏁 Done.\n**Proposals applied:** 3 of 3", "🏁 Xong.\n- Đề xuất bỏ vòng retry: đã làm theo Recommended",
+            "🏁 Done.\n**Blocked: needs user:** delete old rows", "🏁 23:44 · đã xong 14/14 task · sửa lỗi 2/2"]
+    if not all('"block"' in hang_stop(t) for t in left) or any(hang_stop(t) for t in kept):
+        problem(GUARD, "hang-up: a 🏁 report leaving proposals or an offer of more work for the away user is sent back; "
+                       "held steps, blocked tasks, done work and 'none' pass")
+    repeats = [hang_stop(left[0], stop_hook_active=True) for _ in range(guard.LEFT_MAX_BLOCKS + 1)]
+    if not all('"block"' in r for r in repeats[:-1]) or repeats[-1] or '"block"' not in hang_stop(left[1]):
+        problem(GUARD, "hang-up: the same 🏁 leftover report is sent back LEFT_MAX_BLOCKS times, also on a stop already "
+                       "sent back, then passes; a different text counts again")
     for tool, inp, want in [
         ("AskUserQuestion", {}, "deny"),
         ("Bash", {"command": "npm test -- --run src/x.test.ts"}, "allow"),
@@ -535,9 +556,40 @@ def drain(size):
         return guard.drain_denied(dict(lead_ctx, tool_name="Agent", transcript_path=str(tr)))
 launcher_env = {k: os.environ.pop(k) for k in ("AI_DEV_TEAM_LAUNCHER", "AI_DEV_TEAM_SWITCH") if k in os.environ}
 try:
-    # a leader past ~250k spawns no new agent until the hand-off reminder came, so the running ones drain
-    if drain(180) or drain(270) != 270:
-        problem(GUARD, "leader drain: past ~250k a new spawn is refused, under it never")
+    def turns(*items):
+        with tempfile.TemporaryDirectory() as tmp:
+            tr = Path(tmp) / "t.jsonl"
+            rows = []
+            for kind, value in items:
+                block = ({"type": "text", "text": value} if kind == "text" else
+                         {"type": "tool_use", "name": "Bash", "input": {"command": value}})
+                rows.append(json.dumps({"type": "assistant", "message": {"content": [block]}}))
+            tr.write_text("\n".join(rows) + "\n")
+            return guard.end_clean_ran(str(tr))
+    clean = ("bash", "$TEAM_BIN/rule-checks.sh end-clean /r --fix")
+    if not turns(clean, ("text", "🏁 Done")) or turns(("text", "🏁 Done")) \
+            or turns(clean, ("text", "🏁 First"), ("text", "status"), ("text", "🏁 Second")) \
+            or turns(("bash", "$TEAM_BIN/rule-checks.sh end-clean /r"), ("text", "🏁 Done")) \
+            or not turns(("text", "🏁 First"), clean, ("text", "🏁 Second")):
+        problem(GUARD, "end-clean before 🏁: only an end-clean --fix since the previous 🏁 report counts")
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp) / ".ai-dev-team" / "workspace"
+        ws.mkdir(parents=True)
+        (ws / "04_dev_FR-FLAKE2.md").write_text("## Steps\n- red proof done\n")
+        (ws / "04_dev_U3.md").write_text("")
+        (ws / "04_dev_POLISH-ui.md").write_text("x")
+        (ws / "04_dev_T3.md").write_text("x")
+        spawn = lambda desc, prompt, kind="ai-dev-team:developer": guard.resume_denied(
+            {"tool_input": {"subagent_type": kind, "description": desc, "prompt": prompt}}, tmp)
+        if not spawn("Build FR-FLAKE2", "Implement the task.") or spawn("Build FR-FLAKE2", "Resume from 04_dev_FR-FLAKE2.md") \
+                or spawn("Build U3", "x") or spawn("Build T9", "x") or spawn("QC FR-FLAKE2", "x", "ai-dev-team:qc") \
+                or not spawn("Polish POLISH-ui", "x") or not spawn("Build T3-resume", "x") \
+                or spawn("Build T3-resume", "go on from 04_dev_T3.md"):
+            problem(GUARD, "resume: a developer spawn for a task with notes must name them; empty notes, new tasks "
+                           "and other roles pass")
+    # spawns go on past ~250k (the hand-off waits for a turn end with no agent); past ~320k the running ones drain
+    if drain(180) or drain(270) or drain(330) != 330:
+        problem(GUARD, "leader drain: past ~320k a new spawn is refused, under it never")
     if handoff_out(180):
         problem(GUARD, "leader hand-off: a leader under ~250k is not sent back")
     if "/clear" not in handoff_out(270):
@@ -648,7 +700,8 @@ with tempfile.TemporaryDirectory() as tmp:
     profile = Path(tmp) / "chrome-profiles" / "repo-1"
     (run_root / ".ai-dev-team" / "team-chrome").write_text(f"{profile}\n")
     tr = Path(tmp) / "lead.jsonl"
-    tr.write_text(SKILL_LOAD_LINE)
+    tr.write_text(SKILL_LOAD_LINE + json.dumps({"type": "assistant", "message": {"content": [{
+        "type": "tool_use", "name": "Bash", "input": {"command": "$TEAM_BIN/rule-checks.sh end-clean /r --fix"}}]}}) + "\n")
     stop = {"session_id": chrome_sid, "cwd": str(run_root), "transcript_path": str(tr), "hook_event_name": "Stop"}
     guard.team_prompt(dict(stop, prompt="/ai-dev-team:on"))
     def chrome_stop(text, **extra):
@@ -674,8 +727,10 @@ with tempfile.TemporaryDirectory() as tmp:
             proc.wait()
         with contextlib.suppress(OSError, TypeError):
             os.remove(guard.team_marker({"session_id": chrome_sid}))
-    if cases[0] or "COST-5" not in cases[1] or "team-browser.sh stop" not in cases[1] or any(cases[2:]):
-        problem(GUARD, f"team Chrome at the final report: only a 🏁 with this profile's main process running is sent back: {cases}")
+    if cases[0] or "COST-5" not in cases[1] or "team-browser.sh stop" not in cases[1] or cases[2] \
+            or "COST-5" not in cases[3] or cases[4]:
+        problem(GUARD, f"team Chrome at the final report: only a 🏁 with this profile's main process running is sent "
+                       f"back, also on a stop already sent back: {cases}")
 
 # 9d: accounts — no tool call reads or changes the launcher's account folders; the launcher keeps logins apart
 for inp, want in [
@@ -1516,6 +1571,62 @@ with tempfile.TemporaryDirectory() as tmp:
         if code != expected:
             problem(RULE_CHECKS, f"verdict-gate reviewer case {n} should exit {expected}, got {code}")
 
+# COST-22 end-clean: read only without --fix; --fix deletes the main tree's ignored build output and large qa-artifacts
+# entries, keeps dependency folders and tracked files
+with tempfile.TemporaryDirectory() as tmp:
+    repo = Path(tmp) / "r"
+    for rel in ("src/a.txt", "target/debug/x", "node_modules/m/y", ".ai-dev-team/workspace/qa-artifacts/T1/home/z"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("x" * 2048)
+    (repo / ".gitignore").write_text("target/\nnode_modules/\n.ai-dev-team/workspace/qa-artifacts/\n")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "src", ".gitignore"], check=True)
+    env = dict(os.environ, AI_DEV_TEAM_DISK_MIN_MB="0", AI_DEV_TEAM_LOCK=str(Path(tmp) / "heavy.lock"),
+               AI_DEV_TEAM_PROC_SCAN="0")
+    dry = subprocess.run(["bash", str(RULE_CHECKS), "end-clean", str(repo)], capture_output=True, env=env)
+    fix = subprocess.run(["bash", str(RULE_CHECKS), "end-clean", str(repo), "--fix"], capture_output=True, text=True, env=env)
+    gone = [rel for rel in ("target", ".ai-dev-team/workspace/qa-artifacts/T1/home") if (repo / rel).exists()]
+    kept = [rel for rel in ("src/a.txt", "node_modules/m/y") if not (repo / rel).exists()]
+    if dry.returncode != 1 or gone or kept or "end-clean: ok" not in fix.stdout:
+        problem(RULE_CHECKS, f"end-clean: dry run exit {dry.returncode} (want 1), left {gone}, lost {kept}, --fix said "
+                             f"{fix.stdout[-200:]!r}")
+
+# COST-39 end-clean process scan: an orphan of this session pointing into the repository is stopped; one of a sibling
+# folder, one of another live session and one with AI_DEV_TEAM_KEEP_CHILDREN=1 stay
+if os.path.isdir("/proc/self") and shutil.which("setsid"):
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, sib = Path(tmp) / "proj", Path(tmp) / "proj-api"
+        for d in (repo, sib):
+            d.mkdir()
+            subprocess.run(["git", "init", "-q", str(d)], check=True)
+        other = subprocess.Popen(["sleep", "60"])
+        base = dict(os.environ, CLAUDECODE="1", CLAUDE_PID=str(os.getpid()))
+        def orphan(cwd, **extra):
+            # no pipes: the orphan would hold them open and the run would wait for it
+            subprocess.run(["setsid", "-f", "sh", "-c", "echo $$ > pid; exec sleep 60"], cwd=cwd,
+                           env=dict(base, **extra), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(50):
+                if (Path(cwd) / "pid").exists() and (Path(cwd) / "pid").read_text().strip():
+                    break
+                time.sleep(0.05)
+            pid = int((Path(cwd) / "pid").read_text())
+            (Path(cwd) / "pid").unlink()
+            return pid
+        pids = {"own": orphan(repo), "sibling": orphan(sib), "kept": orphan(repo, AI_DEV_TEAM_KEEP_CHILDREN="1"),
+                "other session": orphan(repo, CLAUDE_PID=str(other.pid))}
+        env = dict(os.environ, AI_DEV_TEAM_SSH_AGENTS="0", CLAUDE_PID=str(os.getpid()),
+                   AI_DEV_TEAM_LOCK=str(Path(tmp) / "heavy.lock"))
+        run = subprocess.run(["bash", str(RULE_CHECKS), "end-clean", str(repo), "--fix"], capture_output=True, text=True,
+                             env=env)
+        alive = {k: Path(f"/proc/{v}").exists() and "Z" not in Path(f"/proc/{v}/stat").read_text().split(")")[1][:3]
+                 for k, v in pids.items()}
+        for v in pids.values():
+            with contextlib.suppress(OSError):
+                os.kill(v, 9)
+        other.kill()
+        if alive != {"own": False, "sibling": True, "kept": True, "other session": True}:
+            problem(RULE_CHECKS, f"end-clean process scan stopped the wrong processes: {alive} {run.stdout[-300:]!r}")
+
 # COST-22 clean-task: deletes only the task's target/ and build/ (round folders too), keeps the rest, refuses bad ids
 with tempfile.TemporaryDirectory() as tmp:
     ws = Path(tmp)
@@ -2067,8 +2178,9 @@ with tempfile.TemporaryDirectory() as tmp:
             proc.kill()
             proc.wait()
 
-# pause.sh: a pause pushes the work as it is without touching the checkout, refuses a secret file, and a restore in
-# another clone (on a branch that moved on) puts the work and the worktree back
+# pause.sh: `commit` commits each checkout's work on its own branch and pushes nothing; `push` commits and pushes the
+# current branch only (its unpushed commits too); a secret file is refused; nothing to do exits 1; a nested
+# worktree or repository is never committed as a submodule link
 PAUSE = SKILLS / "project-profiling" / "references" / "pause.sh"
 with tempfile.TemporaryDirectory() as tmp:
     genv = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -2076,90 +2188,42 @@ with tempfile.TemporaryDirectory() as tmp:
                 GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     sh = lambda cmd, cwd: subprocess.run(cmd, shell=True, cwd=cwd, env=genv, capture_output=True, text=True)
     t = Path(tmp)
-    sh("git init -q --bare remote.git && git clone -q remote.git a && mkdir x && git clone -q remote.git x/c", t)
-    a, c = t / "a", t / "x" / "c"
-    sh("git checkout -q -b dev && echo one > f.txt && echo gone > d.txt && git add f.txt d.txt && git commit -qm init "
-       "&& git push -q -u origin dev && git worktree add -q -b task-1 ../wt-a/t1 && echo w > ../wt-a/t1/n.txt "
-       "&& echo two >> f.txt && git add f.txt && rm d.txt && echo u > u.txt", a)
-    before = sh("git status --porcelain", a).stdout
+    sh("git init -q --bare remote.git && git clone -q remote.git a", t)
+    a = t / "a"
+    sh("git checkout -q -b dev && echo one > f.txt && git add f.txt && git commit -qm init && git push -q -u origin dev "
+       "&& git worktree add -q -b task-1 ../wt/t1 && echo w > ../wt/t1/n.txt && echo two >> f.txt && echo u > u.txt", a)
+    sh("git worktree add -q -b t2 ../wt/t2 && rm -rf ../wt/t2", a)
     sh("echo K=1 > .env", a)
-    secret = sh(f"bash {PAUSE} save", a)
+    secret = sh(f"bash {PAUSE} commit", a)
     sh("rm .env", a)
-    saved = sh(f"bash {PAUSE} save", a)
-    sh("git fetch -q && git checkout -q dev && echo o > o.txt && git add o.txt && git commit -qm later", c)
-    restored = sh(f"bash {PAUSE} restore", c)
-    after = sh("git status --porcelain", c).stdout
+    remote_before = sh("git ls-remote --heads origin", a).stdout
+    committed = sh(f"bash {PAUSE} commit", a)
     if secret.returncode != 2 or ".env" not in secret.stderr:
-        problem(PAUSE, f"pause.sh save must refuse a secret file: {secret.returncode} {secret.stderr!r}")
-    if saved.returncode != 0 or sh("git status --porcelain", a).stdout != before:
-        problem(PAUSE, f"pause.sh save must push and leave the checkout as it was: {saved.returncode} {saved.stderr!r}")
-    if restored.returncode != 0 or sorted(after.split("\n")) != sorted(before.replace("M  f.txt", " M f.txt").split("\n")) \
-            or not (t / "x" / "wt-a" / "t1" / "n.txt").exists():
-        problem(PAUSE, f"pause.sh restore must put the work back as uncommitted changes: {restored.stderr!r} {after!r} {before!r}")
-    if sh(f"bash {PAUSE} restore", c).returncode != 2:
-        problem(PAUSE, "pause.sh restore must refuse a checkout with changes of its own")
-    if sh(f"bash {PAUSE} drop", c).returncode != 0 or "pause" in sh("git ls-remote --heads origin", c).stdout:
-        problem(PAUSE, "pause.sh drop must delete the pause branches on the remote")
-    # --current: the work becomes one commit on each checkout's own branch, pushed there; the files stay, the tree is clean
-    current = sh(f"bash {PAUSE} save --current", c)
-    heads = sh("git ls-remote --heads origin", c).stdout
-    if current.returncode != 0 or sh("git status --porcelain", c).stdout or sh("git status --porcelain", t / "x" / "wt-a" / "t1").stdout \
-            or sh("git rev-parse HEAD", c).stdout.strip() not in heads or "refs/heads/task-1" not in heads \
-            or "pause" in heads or not sh("git log -1 --format=%s", c).stdout.startswith("ai-dev-team pause: WIP dev") \
-            or "n.txt" not in sh("git show --stat --format= origin/task-1", c).stdout + sh("git fetch -q && git show --stat --format= origin/task-1", c).stdout:
-        problem(PAUSE, f"pause.sh save --current must commit and push the work on the branches themselves: {current.stderr!r} {heads!r}")
-    # a worktree or another repository inside the checkout, not git-ignored in this clone, is never committed as a link
+        problem(PAUSE, f"pause.sh commit must refuse a secret file: {secret.returncode} {secret.stderr!r}")
+    if committed.returncode != 0 or sh("git status --porcelain", a).stdout or sh("git status --porcelain", t / "wt" / "t1").stdout \
+            or not sh("git log -1 --format=%s", a).stdout.startswith("ai-dev-team pause: WIP dev") \
+            or sh("git ls-remote --heads origin", a).stdout != remote_before or "t2" not in committed.stderr:
+        problem(PAUSE, f"pause.sh commit must commit every checkout locally, push nothing and skip a gone worktree: "
+                       f"{committed.returncode} {committed.stderr!r}")
+    if sh(f"bash {PAUSE} commit", a).returncode != 1:
+        problem(PAUSE, "pause.sh commit with nothing uncommitted must exit 1")
+    pushed = sh(f"bash {PAUSE} push", a)
+    heads = sh("git ls-remote --heads origin", a).stdout
+    if pushed.returncode != 0 or sh("git rev-parse HEAD", a).stdout.strip() not in heads or "task-1" in heads:
+        problem(PAUSE, f"pause.sh push must push the current branch's unpushed commits and no worktree branch: "
+                       f"{pushed.returncode} {pushed.stderr!r} {heads!r}")
+    sh("echo three >> f.txt", a)
+    pushed = sh(f"bash {PAUSE} push", a)
+    if pushed.returncode != 0 or sh("git status --porcelain", a).stdout \
+            or sh("git rev-parse HEAD", a).stdout.strip() not in sh("git ls-remote --heads origin dev", a).stdout:
+        problem(PAUSE, f"pause.sh push must commit the work and push it: {pushed.returncode} {pushed.stderr!r}")
     sh("git clone -q remote.git n && cd n && git checkout -q dev && git worktree add -q -b task-3 .worktrees/t3 "
        "&& git init -q inner && git -C inner commit -q --allow-empty -m x && echo n > n.txt", t)
     n = t / "n"
-    links = []
-    for args in ("save", "drop", "save --current"):
-        run = sh(f"bash {PAUSE} {args}", n)
-        if args != "drop":
-            ref = "origin/ai-dev-team/pause/dev/main" if args == "save" else "HEAD"
-            sh("git fetch -q", n)
-            links.append((args, run.returncode, [l for l in sh(f"git ls-tree -r {ref}", n).stdout.splitlines() if l.startswith("160000")]))
-    if any(code != 0 or found for _, code, found in links):
-        problem(PAUSE, f"pause.sh must not commit a nested worktree or repository as a submodule link: {links!r}")
-# pause.sh: a clean checkout's pause restores on the same commit (no commit turned into changes), a worktree whose
-# folder is gone is skipped, a pause branch the remote lost leaves here too and drop still works, nothing to pause exits 1
-with tempfile.TemporaryDirectory() as tmp:
-    t = Path(tmp)
-    sh = lambda cmd, cwd: subprocess.run(cmd, shell=True, cwd=cwd, env=genv, capture_output=True, text=True)
-    sh("git init -q --bare r.git && git clone -q r.git a 2>/dev/null && mkdir x && cd a && git checkout -q -b dev "
-       "&& echo one > f.txt && git add f.txt && git commit -qm init && git push -q -u origin dev", t)
-    a = t / "a"
-    idle = sh(f"bash {PAUSE} save", a)
-    sh("git worktree add -q -b t1 ../w1 && echo w > ../w1/n.txt && git worktree add -q -b t2 ../w2 && rm -rf ../w2", a)
-    saved = sh(f"bash {PAUSE} save", a)
-    sh("git clone -q -b dev ../r.git c", t / "x")
-    c = t / "x" / "c"
-    restored = sh(f"bash {PAUSE} restore", c)
-    if idle.returncode != 1:
-        problem(PAUSE, f"pause.sh save with nothing to pause must exit 1: {idle.returncode} {idle.stdout!r}")
-    if saved.returncode != 0 or "w2" not in saved.stderr:
-        problem(PAUSE, f"pause.sh save must skip a worktree whose folder is gone and name it: {saved.returncode} {saved.stderr!r}")
-    if restored.returncode != 0 or sh("git status --porcelain", c).stdout or sh("git log --format=%s", c).stdout.strip() != "init":
-        problem(PAUSE, f"pause.sh restore of a clean checkout must leave its branch and files as they are: {restored.stderr!r}")
-    sh("git push -q origin --delete ai-dev-team/pause/dev/wt/t1", a)
-    shown = sh(f"bash {PAUSE} show", c).stdout
-    dropped = sh(f"bash {PAUSE} drop", c)
-    if "wt/t1" in shown or dropped.returncode != 0 or sh("git for-each-ref refs/ai-dev-team-pause", c).stdout \
-            or "pause" in sh("git ls-remote --heads origin", c).stdout:
-        problem(PAUSE, f"pause.sh show and drop must forget pause branches the remote lost: {shown!r} {dropped.stderr!r}")
-    # drop with the remote out of reach drops nothing; --current pushes a clean branch's unpushed commits too
-    sh("echo w2 > ../w1/n.txt", a)
-    sh(f"bash {PAUSE} save", a)
-    sh(f"bash {PAUSE} show", c)
-    sh("mv r.git r.off", t)
-    cut = sh(f"bash {PAUSE} drop", c)
-    sh("mv r.off r.git", t)
-    if cut.returncode != 4 or not sh("git for-each-ref refs/ai-dev-team-pause", c).stdout:
-        problem(PAUSE, f"pause.sh drop must keep the pause when the remote is out of reach: {cut.returncode} {cut.stdout!r}")
-    sh("git -C ../w1 checkout -q -- . && git -C ../w1 clean -qfd && git -C ../w1 commit -q --allow-empty -m local", a)
-    current = sh(f"bash {PAUSE} save --current", a)
-    if current.returncode != 0 or sh("git -C ../w1 rev-parse HEAD", a).stdout.strip() not in sh("git ls-remote --heads origin t1", a).stdout:
-        problem(PAUSE, f"pause.sh save --current must push a clean branch's unpushed commits: {current.returncode} {current.stderr!r}")
+    run = sh(f"bash {PAUSE} commit", n)
+    links = [l for l in sh("git ls-tree -r HEAD", n).stdout.splitlines() if l.startswith("160000")]
+    if run.returncode != 0 or links:
+        problem(PAUSE, f"pause.sh must not commit a nested worktree or repository as a submodule link: {run.stderr!r} {links!r}")
 
 # review-coverage and related-tests list only the task's files: team files committed meanwhile and files outside the
 # given `-- <task files>` stay out; tracked-media --fix removes a non-ASCII name from the index
@@ -2209,8 +2273,8 @@ if shutil.which("flock"):
         finally:
             holder.close()
 
-for path, names in ((SKILLS / "pause" / "SKILL.md", ("pause.sh save", "--current", "## Paused", "resume:")),
-                    (SKILLS / "continue" / "SKILL.md", ("pause.sh restore", "pause.sh drop", "ai-dev-team:dev-team"))):
+for path, names in ((SKILLS / "pause" / "SKILL.md", ("pause.sh commit", "pause.sh push", "--commit", "--push", "## Paused", "resume:")),
+                    (SKILLS / "continue" / "SKILL.md", ("## Paused", "resume:", "ai-dev-team:dev-team"))):
     if not all(n in path.read_text() for n in names):
         problem(path, f"must keep {names}")
 
