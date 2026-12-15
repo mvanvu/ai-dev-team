@@ -43,7 +43,8 @@ sheets. PNG only: JPEG and WebP files are listed as SKIP.
 Exit: 0, or 64 when a directory is missing or empty or the map cannot be read.
 ";
 
-const USAGE: &str = "usage: golden-diff [-h] [--base BASE] [--out OUT] [--expect-unchanged EXPECT_UNCHANGED]
+const USAGE: &str =
+    "usage: golden-diff [-h] [--base BASE] [--out OUT] [--expect-unchanged EXPECT_UNCHANGED]
                    [--pair REFERENCE_DIR] [--pair-map FILE] [paths ...]";
 
 const THUMB: usize = 220;
@@ -105,7 +106,13 @@ fn read_png(data: &[u8]) -> Result<Image, String> {
                 if chunk.len() != 13 {
                     return Err("bad IHDR chunk".into());
                 }
-                ihdr = Some((be32(chunk) as usize, be32(&chunk[4..]) as usize, chunk[8], chunk[9], chunk[12]));
+                ihdr = Some((
+                    be32(chunk) as usize,
+                    be32(&chunk[4..]) as usize,
+                    chunk[8],
+                    chunk[9],
+                    chunk[12],
+                ));
             }
             b"PLTE" => plte = Some(chunk),
             b"tRNS" => trns = Some(chunk),
@@ -139,7 +146,8 @@ fn read_png(data: &[u8]) -> Result<Image, String> {
     if idat.len() >= 2 && (u16::from(idat[0]) << 8 | u16::from(idat[1])) % 31 != 0 {
         return Err("Error -3 while decompressing data: incorrect header check".into());
     }
-    let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&idat).map_err(|e| inflate_error(e.status))?;
+    let raw =
+        miniz_oxide::inflate::decompress_to_vec_zlib(&idat).map_err(|e| inflate_error(e.status))?;
     if raw.len() < height.saturating_mul(stride + 1) {
         return Err("truncated image data".into());
     }
@@ -175,7 +183,13 @@ fn read_png(data: &[u8]) -> Result<Image, String> {
                     let c = if x >= bpp { prev[x - bpp] as i16 } else { 0 };
                     let p = a + b - c;
                     let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs());
-                    let pred = if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c };
+                    let pred = if pa <= pb && pa <= pc {
+                        a
+                    } else if pb <= pc {
+                        b
+                    } else {
+                        c
+                    };
                     line[x] = line[x].wrapping_add(pred as u8);
                 }
             }
@@ -191,7 +205,9 @@ fn read_png(data: &[u8]) -> Result<Image, String> {
                 _ => {
                     let idx = s(0) as usize;
                     let plte = plte.ok_or("missing palette")?;
-                    let rgb = plte.get(idx * 3..idx * 3 + 3).ok_or("palette index out of range")?;
+                    let rgb = plte
+                        .get(idx * 3..idx * 3 + 3)
+                        .ok_or("palette index out of range")?;
                     let alpha = trns.and_then(|t| t.get(idx)).copied().unwrap_or(255);
                     [rgb[0], rgb[1], rgb[2], alpha]
                 }
@@ -199,7 +215,11 @@ fn read_png(data: &[u8]) -> Result<Image, String> {
         }
         std::mem::swap(&mut prev, &mut line);
     }
-    Ok(Image { w: width, h: height, px })
+    Ok(Image {
+        w: width,
+        h: height,
+        px,
+    })
 }
 
 fn crc32(bytes: &[&[u8]]) -> u32 {
@@ -207,7 +227,11 @@ fn crc32(bytes: &[&[u8]]) -> u32 {
     for (n, slot) in table.iter_mut().enumerate() {
         let mut c = n as u32;
         for _ in 0..8 {
-            c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xedb8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
         }
         *slot = c;
     }
@@ -240,7 +264,10 @@ fn write_png(path: &str, width: usize, rows: &[Vec<Rgb>]) -> std::io::Result<()>
     ihdr.extend_from_slice(&(rows.len() as u32).to_be_bytes());
     ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
     chunk(b"IHDR", &ihdr);
-    chunk(b"IDAT", &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6));
+    chunk(
+        b"IDAT",
+        &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6),
+    );
     chunk(b"IEND", b"");
     std::fs::write(path, out)
 }
@@ -253,7 +280,9 @@ fn flatten(p: Rgba) -> Rgb {
 
 fn thumb(img: Option<&Image>) -> Vec<Vec<Rgb>> {
     let grey = [235, 235, 235];
-    let Some(img) = img else { return vec![vec![grey; THUMB]; THUMB] };
+    let Some(img) = img else {
+        return vec![vec![grey; THUMB]; THUMB];
+    };
     let scale = img.w.max(img.h) as f64 / THUMB as f64;
     (0..THUMB)
         .map(|y| {
@@ -281,7 +310,9 @@ struct Mask {
 type Bbox = (usize, usize, usize, usize);
 
 fn compare(old: Option<&Image>, new: Option<&Image>) -> (f64, Option<Bbox>, Option<Mask>) {
-    let (Some(o), Some(n)) = (old, new) else { return (1.0, None, None) };
+    let (Some(o), Some(n)) = (old, new) else {
+        return (1.0, None, None);
+    };
     let (w, h) = (o.w.max(n.w), o.h.max(n.h));
     let mut changed = 0usize;
     let mut bbox: Option<Bbox> = None;
@@ -301,11 +332,17 @@ fn compare(old: Option<&Image>, new: Option<&Image>) -> (f64, Option<Bbox>, Opti
             }
         }
     }
-    (changed as f64 / (w * h) as f64, bbox, Some(Mask { w, h, bits }))
+    (
+        changed as f64 / (w * h) as f64,
+        bbox,
+        Some(Mask { w, h, bits }),
+    )
 }
 
 fn mask_thumb(mask: Option<&Mask>) -> Vec<Vec<Rgb>> {
-    let Some(m) = mask else { return vec![vec![[200, 0, 0]; THUMB]; THUMB] };
+    let Some(m) = mask else {
+        return vec![vec![[200, 0, 0]; THUMB]; THUMB];
+    };
     let scale = m.w.max(m.h) as f64 / THUMB as f64;
     let span = |i: usize| {
         let lo = (i as f64 * scale) as usize;
@@ -317,7 +354,8 @@ fn mask_thumb(mask: Option<&Mask>) -> Vec<Vec<Rgb>> {
             (0..THUMB)
                 .map(|x| {
                     let (x0, x1) = span(x);
-                    let hit = (y0..y1.min(m.h)).any(|yy| (x0..x1.min(m.w)).any(|xx| m.bits[yy * m.w + xx]));
+                    let hit = (y0..y1.min(m.h))
+                        .any(|yy| (x0..x1.min(m.w)).any(|xx| m.bits[yy * m.w + xx]));
                     if hit {
                         [220, 30, 30]
                     } else {
@@ -349,11 +387,14 @@ fn sheet_name(group: &str) -> String {
 }
 
 fn git(args: &[&str]) -> std::process::Output {
-    Command::new("git").args(args).output().unwrap_or_else(|_| std::process::Output {
-        status: std::process::ExitStatus::default(),
-        stdout: Vec::new(),
-        stderr: Vec::new(),
-    })
+    Command::new("git")
+        .args(args)
+        .output()
+        .unwrap_or_else(|_| std::process::Output {
+            status: std::process::ExitStatus::default(),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        })
 }
 
 fn git_ok(args: &[&str]) -> Option<Vec<u8>> {
@@ -384,10 +425,19 @@ fn usage_error(msg: &str) -> Parsed {
 /// argparse semantics: unique prefixes of long options, `--opt=value`, `--` ends the options, and only the first run
 /// of positionals is taken (later ones are unrecognized arguments).
 fn parse(argv: &[String]) -> Parsed {
-    const OPTS: [&str; 6] = ["--base", "--out", "--expect-unchanged", "--pair", "--pair-map", "--help"];
+    const OPTS: [&str; 6] = [
+        "--base",
+        "--out",
+        "--expect-unchanged",
+        "--pair",
+        "--pair-map",
+        "--help",
+    ];
     let negative = |s: &str| {
         let t = &s[1..];
-        !t.is_empty() && t.parse::<f64>().is_ok() && t.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        !t.is_empty()
+            && t.parse::<f64>().is_ok()
+            && t.bytes().all(|b| b.is_ascii_digit() || b == b'.')
     };
     let is_option = |s: &str| s.starts_with('-') && s != "-" && !negative(s);
     let mut a = Args::default();
@@ -428,7 +478,11 @@ fn parse(argv: &[String]) -> Parsed {
         let opt = if OPTS.contains(&name) {
             name
         } else if name.starts_with("--") && name.len() > 2 {
-            let hits: Vec<&str> = OPTS.iter().copied().filter(|o| o.starts_with(name)).collect();
+            let hits: Vec<&str> = OPTS
+                .iter()
+                .copied()
+                .filter(|o| o.starts_with(name))
+                .collect();
             match hits.len() {
                 0 => {
                     extras.push(tok.clone());
@@ -436,7 +490,12 @@ fn parse(argv: &[String]) -> Parsed {
                     continue;
                 }
                 1 => hits[0],
-                _ => return usage_error(&format!("ambiguous option: {name} could match {}", hits.join(", "))),
+                _ => {
+                    return usage_error(&format!(
+                        "ambiguous option: {name} could match {}",
+                        hits.join(", ")
+                    ))
+                }
             }
         } else {
             extras.push(tok.clone());
@@ -494,7 +553,10 @@ pub fn run(argv: &[String]) -> i32 {
 }
 
 fn split_names(raw: &[u8]) -> Vec<String> {
-    raw.split(|&b| b == 0).filter(|n| !n.is_empty()).map(|n| String::from_utf8_lossy(n).into_owned()).collect()
+    raw.split(|&b| b == 0)
+        .filter(|n| !n.is_empty())
+        .map(|n| String::from_utf8_lossy(n).into_owned())
+        .collect()
 }
 
 fn make_out(out: &str) -> bool {
@@ -523,7 +585,11 @@ fn base_mode(args: &Args, base: &str) -> i32 {
         eprintln!("golden-diff: unknown base {base}");
         return 64;
     }
-    let scope: Vec<&str> = if args.paths.is_empty() { vec!["."] } else { args.paths.iter().map(String::as_str).collect() };
+    let scope: Vec<&str> = if args.paths.is_empty() {
+        vec!["."]
+    } else {
+        args.paths.iter().map(String::as_str).collect()
+    };
     let names = |cmd: &[&str]| {
         let mut full: Vec<&str> = cmd.to_vec();
         full.extend(["-z", "--"]);
@@ -533,7 +599,9 @@ fn base_mode(args: &Args, base: &str) -> i32 {
     let mut files: Vec<String> = names(&["diff", "--name-only", "--relative", base])
         .into_iter()
         .chain(names(&["ls-files", "--others", "--exclude-standard"]))
-        .filter(|f| f.to_lowercase().ends_with(".png") && !format!("/{f}").contains("/.ai-dev-team/"))
+        .filter(|f| {
+            f.to_lowercase().ends_with(".png") && !format!("/{f}").contains("/.ai-dev-team/")
+        })
         .collect();
     files.sort();
     files.dedup();
@@ -549,7 +617,10 @@ fn base_mode(args: &Args, base: &str) -> i32 {
             Some(blob) => match read_png(&blob) {
                 Ok(img) => Some(img),
                 Err(e) => {
-                    let _ = writeln!(so, "SKIP {f}: cannot read ({e}); flagged: compare this image by hand");
+                    let _ = writeln!(
+                        so,
+                        "SKIP {f}: cannot read ({e}); flagged: compare this image by hand"
+                    );
                     flagged += 1;
                     continue;
                 }
@@ -557,10 +628,16 @@ fn base_mode(args: &Args, base: &str) -> i32 {
             None => None,
         };
         let new = if std::path::Path::new(&f).exists() {
-            match std::fs::read(&f).map_err(|e| py::oserror(&e, &f)).and_then(|d| read_png(&d)) {
+            match std::fs::read(&f)
+                .map_err(|e| py::oserror(&e, &f))
+                .and_then(|d| read_png(&d))
+            {
                 Ok(img) => Some(img),
                 Err(e) => {
-                    let _ = writeln!(so, "SKIP {f}: cannot read ({e}); flagged: compare this image by hand");
+                    let _ = writeln!(
+                        so,
+                        "SKIP {f}: cannot read ({e}); flagged: compare this image by hand"
+                    );
                     flagged += 1;
                     continue;
                 }
@@ -570,7 +647,15 @@ fn base_mode(args: &Args, base: &str) -> i32 {
         };
         let (share, bbox, mask) = compare(old.as_ref(), new.as_ref());
         let size = matches!((&old, &new), (Some(o), Some(n)) if (o.w, o.h) != (n.w, n.h));
-        results.entry(group_of(&f)).or_default().push(Item { file: f, old, new, share, bbox, mask, size });
+        results.entry(group_of(&f)).or_default().push(Item {
+            file: f,
+            old,
+            new,
+            share,
+            bbox,
+            mask,
+            size,
+        });
     }
     for (group, items) in &results {
         let mut shares: Vec<f64> = items.iter().map(|i| i.share).collect();
@@ -585,7 +670,11 @@ fn base_mode(args: &Args, base: &str) -> i32 {
             if it.new.is_none() {
                 flags.push("GONE");
             }
-            if args.expect_unchanged.iter().any(|p| py::fnmatch(&it.file, p)) {
+            if args
+                .expect_unchanged
+                .iter()
+                .any(|p| py::fnmatch(&it.file, p))
+            {
                 flags.push("UNEXPECTED");
             }
             if it.size {
@@ -597,10 +686,28 @@ fn base_mode(args: &Args, base: &str) -> i32 {
             if !flags.is_empty() {
                 flagged += 1;
             }
-            let shown = if flags.is_empty() { "-".to_string() } else { flags.join(" ") };
-            let bbox = it.bbox.map(|(a, b, c, d)| format!("  box=({a}, {b}, {c}, {d})")).unwrap_or_default();
-            let _ = writeln!(so, "{:6.2}%  {:<18} {}{}", it.share * 100.0, shown, it.file, bbox);
-            let parts = [thumb(it.old.as_ref()), thumb(it.new.as_ref()), mask_thumb(it.mask.as_ref())];
+            let shown = if flags.is_empty() {
+                "-".to_string()
+            } else {
+                flags.join(" ")
+            };
+            let bbox = it
+                .bbox
+                .map(|(a, b, c, d)| format!("  box=({a}, {b}, {c}, {d})"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                so,
+                "{:6.2}%  {:<18} {}{}",
+                it.share * 100.0,
+                shown,
+                it.file,
+                bbox
+            );
+            let parts = [
+                thumb(it.old.as_ref()),
+                thumb(it.new.as_ref()),
+                mask_thumb(it.mask.as_ref()),
+            ];
             for y in 0..THUMB {
                 let mut row = Vec::with_capacity(3 * (THUMB + 6));
                 for part in &parts {
@@ -616,10 +723,19 @@ fn base_mode(args: &Args, base: &str) -> i32 {
             eprintln!("golden-diff: cannot write {}", py::oserror(&e, &sheet));
             return 1;
         }
-        let _ = writeln!(so, "sheet {sheet} ({} images, median {:.2}%)", items.len(), median * 100.0);
+        let _ = writeln!(
+            so,
+            "sheet {sheet} ({} images, median {:.2}%)",
+            items.len(),
+            median * 100.0
+        );
     }
     let total: usize = results.values().map(Vec::len).sum();
-    let _ = writeln!(so, "summary: {total} images, {} sheets, {flagged} flagged (built-in PNG reader)", results.len());
+    let _ = writeln!(
+        so,
+        "summary: {total} images, {} sheets, {flagged} flagged (built-in PNG reader)",
+        results.len()
+    );
     i32::from(flagged > 0)
 }
 
@@ -627,7 +743,9 @@ fn scaled(img: &Image, width: usize, height: usize) -> Vec<Vec<Rgb>> {
     (0..height)
         .map(|y| {
             let sy = (img.h - 1).min(y * img.h / height);
-            (0..width).map(|x| flatten(img.at((img.w - 1).min(x * img.w / width), sy))).collect()
+            (0..width)
+                .map(|x| flatten(img.at((img.w - 1).min(x * img.w / width), sy)))
+                .collect()
         })
         .collect()
 }
@@ -663,7 +781,11 @@ fn pair_score(reference: &Image, build: &Image) -> f64 {
 /// Image files of a folder by stem, in name order; the first name of a stem wins.
 fn listing(folder: &str, so: &mut impl Write) -> Vec<(String, String)> {
     let mut names: Vec<String> = std::fs::read_dir(folder)
-        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
         .unwrap_or_default();
     names.sort();
     let mut found: Vec<(String, String)> = Vec::new();
@@ -683,19 +805,35 @@ fn listing(folder: &str, so: &mut impl Write) -> Vec<(String, String)> {
 }
 
 fn read_map(path: &str) -> Result<Vec<(String, String)>, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("golden-diff: cannot read --pair-map: {}", py::oserror(&e, path)))?;
-    let text = String::from_utf8(bytes).map_err(|_| "golden-diff: cannot read --pair-map: not UTF-8 text".to_string())?;
+    let bytes = std::fs::read(path).map_err(|e| {
+        format!(
+            "golden-diff: cannot read --pair-map: {}",
+            py::oserror(&e, path)
+        )
+    })?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| "golden-diff: cannot read --pair-map: not UTF-8 text".to_string())?;
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut mapping: Vec<(String, String)> = Vec::new();
     for line in text.split_inclusive('\n') {
-        let parts: Vec<&str> = line.split('#').next().unwrap_or("").split_whitespace().collect();
+        let parts: Vec<&str> = line
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect();
         match parts.len() {
             0 => {}
             2 => match mapping.iter_mut().find(|(k, _)| k == parts[0]) {
                 Some(slot) => slot.1 = parts[1].to_string(),
                 None => mapping.push((parts[0].to_string(), parts[1].to_string())),
             },
-            _ => return Err(format!("golden-diff: bad --pair-map line: {}", line.trim_end())),
+            _ => {
+                return Err(format!(
+                    "golden-diff: bad --pair-map line: {}",
+                    line.trim_end()
+                ))
+            }
         }
     }
     Ok(mapping)
@@ -718,7 +856,14 @@ fn pair_mode(args: &Args) -> i32 {
     let refs = listing(reference_dir, &mut so);
     if builds.is_empty() || refs.is_empty() {
         let _ = so.flush();
-        eprintln!("golden-diff: no images in {}", if builds.is_empty() { build_dir } else { reference_dir });
+        eprintln!(
+            "golden-diff: no images in {}",
+            if builds.is_empty() {
+                build_dir
+            } else {
+                reference_dir
+            }
+        );
         return 64;
     }
     let mapping = match &args.pair_map {
@@ -733,7 +878,10 @@ fn pair_mode(args: &Args) -> i32 {
         _ => Vec::new(),
     };
     let mapped = |stem: &str| -> String {
-        mapping.iter().find(|(k, _)| k == stem).map_or_else(|| stem.to_string(), |(_, v)| v.clone())
+        mapping
+            .iter()
+            .find(|(k, _)| k == stem)
+            .map_or_else(|| stem.to_string(), |(_, v)| v.clone())
     };
     let ref_of = |stem: &str| refs.iter().find(|(s, _)| s == stem).map(|(_, p)| p.clone());
     let mut pairs: Vec<(String, String, String)> = Vec::new();
@@ -750,7 +898,11 @@ fn pair_mode(args: &Args) -> i32 {
     if !make_out(out_dir) {
         return 1;
     }
-    let load = |p: &str| std::fs::read(p).map_err(|e| py::oserror(&e, p)).and_then(|d| read_png(&d));
+    let load = |p: &str| {
+        std::fs::read(p)
+            .map_err(|e| py::oserror(&e, p))
+            .and_then(|d| read_png(&d))
+    };
     let mut groups: BTreeMap<String, Vec<(Image, Image)>> = BTreeMap::new();
     for (stem, bpath, rpath) in &pairs {
         let (reference, build) = match load(rpath).and_then(|r| load(bpath).map(|b| (r, b))) {
@@ -761,7 +913,9 @@ fn pair_mode(args: &Args) -> i32 {
             }
         };
         let score = pair_score(&reference, &build);
-        let aspect = (reference.w as f64 / reference.h as f64 - build.w as f64 / build.h as f64).abs() > 0.02;
+        let aspect = (reference.w as f64 / reference.h as f64 - build.w as f64 / build.h as f64)
+            .abs()
+            > 0.02;
         let _ = writeln!(
             so,
             "{score:6.2}  ref {rpath} {}x{}  build {bpath} {}x{}{}",
@@ -771,12 +925,17 @@ fn pair_mode(args: &Args) -> i32 {
             build.h,
             if aspect { "  ASPECT" } else { "" }
         );
-        groups.entry(group_of(stem)).or_default().push((reference, build));
+        groups
+            .entry(group_of(stem))
+            .or_default()
+            .push((reference, build));
     }
     let gap = 6;
     for (group, items) in &groups {
-        let sizes: Vec<(usize, [usize; 2])> =
-            items.iter().map(|(r, b)| pair_size((r.w, r.h), (b.w, b.h))).collect();
+        let sizes: Vec<(usize, [usize; 2])> = items
+            .iter()
+            .map(|(r, b)| pair_size((r.w, r.h), (b.w, b.h)))
+            .collect();
         let width = sizes.iter().map(|(_, w)| w[0] + w[1]).max().unwrap_or(0) + 3 * gap;
         let sheet = py::join(out_dir, &format!("{}-pair.png", sheet_name(group)));
         let mut rows: Vec<Vec<Rgb>> = vec![vec![WHITE; width]; gap];
@@ -796,7 +955,11 @@ fn pair_mode(args: &Args) -> i32 {
             eprintln!("golden-diff: cannot write {}", py::oserror(&e, &sheet));
             return 1;
         }
-        let _ = writeln!(so, "sheet {sheet} ({} pairs, reference left, build right)", items.len());
+        let _ = writeln!(
+            so,
+            "sheet {sheet} ({} pairs, reference left, build right)",
+            items.len()
+        );
     }
     for (stem, path) in &builds {
         if ref_of(&mapped(stem)).is_none() {

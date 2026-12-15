@@ -9,8 +9,12 @@ use std::io::Write;
 
 /// Claude Code names a project's folder after its path with every character but a letter or digit turned into "-".
 fn project_dir(dir: &str) -> String {
-    let base = py::expanduser(&std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_else(|_| "~/.claude".into()));
-    let slug: String = py::abspath(dir).chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let base =
+        py::expanduser(&std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_else(|_| "~/.claude".into()));
+    let slug: String = py::abspath(dir)
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
     py::join(&py::join(&base, "projects"), &slug)
 }
 
@@ -54,7 +58,8 @@ fn read_meta(path: &str) -> Option<Value> {
 }
 
 fn int(v: Option<&Value>) -> i64 {
-    v.and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))).unwrap_or(0)
+    v.and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+        .unwrap_or(0)
 }
 
 fn assistant_usage(o: &Value) -> Option<(&Value, &Value)> {
@@ -70,7 +75,10 @@ pub fn agent_context(args: &[String]) -> i32 {
         (Err(c), _) | (_, Err(c)) => return c,
     };
     let Ok(minutes) = minutes_text.trim().parse::<f64>() else {
-        eprintln!("agent-context: minutes must be a number, got {}", py::repr(minutes_text));
+        eprintln!(
+            "agent-context: minutes must be a number, got {}",
+            py::repr(minutes_text)
+        );
         return 64;
     };
     let proj = project_dir(dir);
@@ -90,11 +98,15 @@ pub fn agent_context(args: &[String]) -> i32 {
         if age_s > minutes * 60.0 {
             continue;
         }
-        let desc = read_meta(&f).and_then(|m| m.get("description").map(py::py_str)).unwrap_or_default();
+        let desc = read_meta(&f)
+            .and_then(|m| m.get("description").map(py::py_str))
+            .unwrap_or_default();
         let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap_or_default()).into_owned();
         let (mut ctx, mut turns) = (0i64, 0);
         for line in text.lines() {
-            let Ok(o) = serde_json::from_str::<Value>(line) else { continue };
+            let Ok(o) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
             if let Some((_, u)) = assistant_usage(&o) {
                 turns += 1;
                 ctx = int(u.get("input_tokens"))
@@ -119,7 +131,11 @@ pub fn agent_context(args: &[String]) -> i32 {
         );
         rows += 1;
     }
-    let _ = writeln!(so, "agent-context summary: {rows} agent(s) active in the last {} min", minutes as i64);
+    let _ = writeln!(
+        so,
+        "agent-context summary: {rows} agent(s) active in the last {} min",
+        minutes as i64
+    );
     0
 }
 
@@ -167,8 +183,12 @@ fn tally(path: &str, t0: Option<f64>) -> Tally {
     let mut order: Vec<String> = Vec::new();
     let mut seen: HashMap<String, (Value, Option<f64>)> = HashMap::new();
     for line in text.lines() {
-        let Ok(o) = serde_json::from_str::<Value>(line) else { continue };
-        let Some((m, _)) = assistant_usage(&o) else { continue };
+        let Ok(o) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some((m, _)) = assistant_usage(&o) else {
+            continue;
+        };
         if m.get("model").and_then(Value::as_str) == Some("<synthetic>") {
             continue;
         }
@@ -178,7 +198,11 @@ fn tally(path: &str, t0: Option<f64>) -> Tally {
                 continue;
             }
         }
-        let id = if py::truthy(m.get("id")) { m.get("id") } else { o.get("uuid") };
+        let id = if py::truthy(m.get("id")) {
+            m.get("id")
+        } else {
+            o.get("uuid")
+        };
         let key = id.map_or_else(|| "null".to_string(), Value::to_string);
         if !seen.contains_key(&key) {
             order.push(key.clone());
@@ -194,7 +218,8 @@ fn tally(path: &str, t0: Option<f64>) -> Tally {
         r.cache_r += int(u.get("cache_read_input_tokens"));
         r.out += int(u.get("output_tokens"));
         r.turns += 1;
-        r.models.insert(m.get("model").map_or_else(|| "?".to_string(), py::py_str));
+        r.models
+            .insert(m.get("model").map_or_else(|| "?".to_string(), py::py_str));
         if let Some(ts) = *ts {
             r.first = Some(r.first.map_or(ts, |x| x.min(ts)));
             r.last = Some(r.last.map_or(ts, |x| x.max(ts)));
@@ -242,7 +267,10 @@ pub fn run_cost(args: &[String]) -> i32 {
     let mut t0 = None;
     if !since.is_empty() {
         let Some(t) = py::parse_iso(since) else {
-            println!("run-cost: since must be an ISO date-time, got {}", py::repr(since));
+            println!(
+                "run-cost: since must be an ISO date-time, got {}",
+                py::repr(since)
+            );
             return 64;
         };
         let t = t.epoch();
@@ -275,7 +303,11 @@ pub fn run_cost(args: &[String]) -> i32 {
             if let Some(mj) = read_meta(&f) {
                 desc = mj.get("description").map(py::py_str).unwrap_or_default();
                 if let Some(t) = mj.get("agentType") {
-                    kind = py::py_str(t).rsplit(':').next().unwrap_or_default().to_string();
+                    kind = py::py_str(t)
+                        .rsplit(':')
+                        .next()
+                        .unwrap_or_default()
+                        .to_string();
                 }
             }
             let task = task_re
@@ -285,7 +317,11 @@ pub fn run_cost(args: &[String]) -> i32 {
                 .and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
                 .unwrap_or_else(|| "-".into());
             let short: String = desc.chars().take(20).collect();
-            let _ = writeln!(so, "{}", row(&format!("run-cost agent {kind} {task} {short}"), &r));
+            let _ = writeln!(
+                so,
+                "{}",
+                row(&format!("run-cost agent {kind} {task} {short}"), &r)
+            );
             total.add(&r);
             per_task.entry(task).or_default().add(&r);
             per_model.entry(models_key(&r)).or_default().add(&r);
@@ -297,6 +333,13 @@ pub fn run_cost(args: &[String]) -> i32 {
     for (m, r) in &per_model {
         let _ = writeln!(so, "{}", row(&format!("run-cost model {m}"), r));
     }
-    let _ = writeln!(so, "{}", row(&format!("run-cost total ({} session(s))", sessions.len()), &total));
+    let _ = writeln!(
+        so,
+        "{}",
+        row(
+            &format!("run-cost total ({} session(s))", sessions.len()),
+            &total
+        )
+    );
     0
 }

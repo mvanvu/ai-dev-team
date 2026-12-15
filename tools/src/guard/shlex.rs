@@ -156,7 +156,12 @@ impl Lexer {
 
 /// The tokens of `line`, or None where Python raises ValueError.
 pub fn split(line: &str) -> Option<Vec<String>> {
-    let mut lexer = Lexer { chars: line.chars().collect(), pos: 0, pushback: None, state: State::Space };
+    let mut lexer = Lexer {
+        chars: line.chars().collect(),
+        pos: 0,
+        pushback: None,
+        state: State::Space,
+    };
     let mut out = Vec::new();
     loop {
         match lexer.read_token() {

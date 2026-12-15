@@ -122,7 +122,11 @@ pub fn parse_int(text: &str) -> Option<i128> {
         Some(rest) => (true, rest),
         None => (false, s.strip_prefix('+').unwrap_or(s)),
     };
-    if digits.is_empty() || digits.starts_with('_') || digits.ends_with('_') || digits.contains("__") {
+    if digits.is_empty()
+        || digits.starts_with('_')
+        || digits.ends_with('_')
+        || digits.contains("__")
+    {
         return None;
     }
     let mut value: i128 = 0;
@@ -187,7 +191,18 @@ pub fn py_split_ws(s: &str) -> Vec<&str> {
 }
 
 fn is_line_break(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}')
+    matches!(
+        c,
+        '\n' | '\r'
+            | '\u{0b}'
+            | '\u{0c}'
+            | '\u{1c}'
+            | '\u{1d}'
+            | '\u{1e}'
+            | '\u{85}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
 }
 
 /// `str.splitlines()`
@@ -223,7 +238,11 @@ pub fn bytes_splitlines(s: &[u8]) -> Vec<&[u8]> {
         let c = s[i];
         if c == b'\n' || c == b'\r' {
             out.push(&s[start..i]);
-            i += if c == b'\r' && s.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+            i += if c == b'\r' && s.get(i + 1) == Some(&b'\n') {
+                2
+            } else {
+                1
+            };
             start = i;
         } else {
             i += 1;
@@ -237,7 +256,9 @@ pub fn bytes_splitlines(s: &[u8]) -> Vec<&[u8]> {
 
 /// `str.isdigit()`
 pub fn py_isdigit(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || (!c.is_ascii() && c.is_numeric()))
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_digit() || (!c.is_ascii() && c.is_numeric()))
 }
 
 /// The first `n` characters (`s[:n]`).
@@ -303,7 +324,11 @@ fn printable(c: char) -> bool {
 
 /// `repr(text)`
 pub fn py_repr_str(s: &str) -> String {
-    let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    let quote = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
     let mut out = String::with_capacity(s.len() + 2);
     out.push(quote);
     for c in s.chars() {
@@ -342,7 +367,11 @@ pub fn py_float_repr(f: f64) -> String {
         return if f > 0.0 { "inf".into() } else { "-inf".into() };
     }
     if f == 0.0 {
-        return if f.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
+        return if f.is_sign_negative() {
+            "-0.0".into()
+        } else {
+            "0.0".into()
+        };
     }
     let sci = format!("{f:e}");
     let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
@@ -395,10 +424,16 @@ fn number_str(n: &serde_json::Number) -> String {
 pub fn py_repr(v: &Value) -> String {
     match v {
         Value::String(s) => py_repr_str(s),
-        Value::Array(items) => format!("[{}]", items.iter().map(py_repr).collect::<Vec<_>>().join(", ")),
+        Value::Array(items) => format!(
+            "[{}]",
+            items.iter().map(py_repr).collect::<Vec<_>>().join(", ")
+        ),
         Value::Object(map) => format!(
             "{{{}}}",
-            map.iter().map(|(k, v)| format!("{}: {}", py_repr_str(k), py_repr(v))).collect::<Vec<_>>().join(", ")
+            map.iter()
+                .map(|(k, v)| format!("{}: {}", py_repr_str(k), py_repr(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         other => py_str(other),
     }
@@ -591,7 +626,11 @@ pub fn relpath(path: &str, start: &str) -> R<String> {
     let path_abs = abspath(path)?;
     let start_list: Vec<&str> = start_abs.split('/').filter(|s| !s.is_empty()).collect();
     let path_list: Vec<&str> = path_abs.split('/').filter(|s| !s.is_empty()).collect();
-    let common = start_list.iter().zip(path_list.iter()).take_while(|(a, b)| a == b).count();
+    let common = start_list
+        .iter()
+        .zip(path_list.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
     let mut rel: Vec<&str> = vec![".."; start_list.len() - common];
     rel.extend(&path_list[common..]);
     if rel.is_empty() {
@@ -657,10 +696,26 @@ fn user_home(name: Option<&str>) -> Option<String> {
         Some(name) => {
             let cname = CString::new(name).ok()?;
             // SAFETY: every pointer is valid for the call and the buffer outlives the result.
-            unsafe { libc::getpwnam_r(cname.as_ptr(), &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) }
+            unsafe {
+                libc::getpwnam_r(
+                    cname.as_ptr(),
+                    &mut pwd,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &mut result,
+                )
+            }
         }
         // SAFETY: as above.
-        None => unsafe { libc::getpwuid_r(libc::getuid(), &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) },
+        None => unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                &mut pwd,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut result,
+            )
+        },
     };
     if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
         return None;
@@ -739,7 +794,10 @@ fn find_var(path: &str, from: usize) -> Option<(usize, usize, String)> {
     while j < bytes.len() {
         if bytes[j] == b'$' {
             let rest = &path[j + 1..];
-            let word: usize = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+            let word: usize = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
             if word > 0 {
                 return Some((j, j + 1 + word, rest[..word].to_string()));
             }
@@ -780,7 +838,10 @@ fn find_tempdir() -> Option<String> {
     for dir in dirs {
         let dir = if dir == "." { dir } else { abspath(&dir).ok()? };
         let probe = join(&dir, &format!(".ai-dev-team-probe-{}", std::process::id()));
-        let created = fs::OpenOptions::new().write(true).create_new(true).open(&probe);
+        let created = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe);
         if let Ok(mut fh) = created {
             use std::io::Write;
             let _ = fh.write_all(b"blat");
@@ -843,7 +904,8 @@ pub fn read_tail(path: &str, n: u64) -> R<Vec<u8>> {
     }
     let mut fh = fs::File::open(path).map_err(|_| Fail)?;
     let len = fh.seek(SeekFrom::End(0)).map_err(|_| Fail)?;
-    fh.seek(SeekFrom::Start(len.saturating_sub(n))).map_err(|_| Fail)?;
+    fh.seek(SeekFrom::Start(len.saturating_sub(n)))
+        .map_err(|_| Fail)?;
     let mut buf = Vec::new();
     fh.read_to_end(&mut buf).map_err(|_| Fail)?;
     Ok(buf)
@@ -908,7 +970,13 @@ pub fn localtime(t: f64) -> Tm {
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: both pointers are valid for the call.
     unsafe { libc::localtime_r(&secs, &mut tm) };
-    Tm { mon: tm.tm_mon + 1, mday: tm.tm_mday, hour: tm.tm_hour, min: tm.tm_min, wday: (tm.tm_wday + 6) % 7 }
+    Tm {
+        mon: tm.tm_mon + 1,
+        mday: tm.tm_mday,
+        hour: tm.tm_hour,
+        min: tm.tm_min,
+        wday: (tm.tm_wday + 6) % 7,
+    }
 }
 
 #[cfg(not(unix))]
@@ -929,10 +997,26 @@ pub fn localtime(t: f64) -> Tm {
         fn _localtime64_s(tm: *mut CTm, time: *const i64) -> i32;
     }
     let secs = t.floor() as i64;
-    let mut tm = CTm { sec: 0, min: 0, hour: 0, mday: 1, mon: 0, year: 70, wday: 4, yday: 0, isdst: 0 };
+    let mut tm = CTm {
+        sec: 0,
+        min: 0,
+        hour: 0,
+        mday: 1,
+        mon: 0,
+        year: 70,
+        wday: 4,
+        yday: 0,
+        isdst: 0,
+    };
     // SAFETY: both pointers are valid for the call.
     unsafe { _localtime64_s(&mut tm, &secs) };
-    Tm { mon: tm.mon + 1, mday: tm.mday, hour: tm.hour, min: tm.min, wday: (tm.wday + 6) % 7 }
+    Tm {
+        mon: tm.mon + 1,
+        mday: tm.mday,
+        hour: tm.hour,
+        min: tm.min,
+        wday: (tm.wday + 6) % 7,
+    }
 }
 
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
@@ -1018,9 +1102,16 @@ pub fn ts(value: &str) -> Option<i64> {
     Some(days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second)
 }
 
-fn two_digit(chars: &[char], p: &mut usize, pick: impl Fn(i64, Option<i64>) -> Option<(i64, usize)>) -> Option<i64> {
+fn two_digit(
+    chars: &[char],
+    p: &mut usize,
+    pick: impl Fn(i64, Option<i64>) -> Option<(i64, usize)>,
+) -> Option<i64> {
     let a = chars.get(*p).and_then(|c| c.to_digit(10)).map(i64::from)?;
-    let b = chars.get(*p + 1).and_then(|c| c.to_digit(10)).map(i64::from);
+    let b = chars
+        .get(*p + 1)
+        .and_then(|c| c.to_digit(10))
+        .map(i64::from);
     let (value, used) = pick(a, b)?;
     *p += used;
     Some(value)

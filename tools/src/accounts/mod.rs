@@ -68,7 +68,9 @@ usage: ai-dev-team-tool accounts <state> <shared global config> <command> [args]
 ";
 
 const MARK: &str = ".team-signed-in";
-const RESERVED: [&str; 8] = ["list", "auto", "cancel", "setup", "rename", "login", "remove", "help"];
+const RESERVED: [&str; 8] = [
+    "list", "auto", "cancel", "setup", "rename", "login", "remove", "help",
+];
 const SIGN_IN_KEYS: [&str; 3] = ["oauthAccount", "primaryApiKey", "customApiKeyResponses"];
 /// a quota window at or past this percent counts as spent
 const SPENT: f64 = 95.0;
@@ -80,9 +82,17 @@ const RETRY_MS: f64 = 3_600_000.0;
 const NEAR: f64 = 90.0;
 /// a quota note older than this (no session of the account refreshes it) is a guess
 const FRESH_MS: f64 = 30.0 * 60.0 * 1000.0;
-const SHARED_FOLDERS: [&str; 6] = ["projects", "sessions", "todos", "file-history", "plans", "shell-snapshots"];
+const SHARED_FOLDERS: [&str; 6] = [
+    "projects",
+    "sessions",
+    "todos",
+    "file-history",
+    "plans",
+    "shell-snapshots",
+];
 const KEEP_APART: [&str; 3] = [".credentials.json", ".claude.json", MARK];
-const QUOTA_SHORT: [(&str, &str); 3] = [("five_hour", "5h"), ("seven_day", "7d"), ("fable", "Fable")];
+const QUOTA_SHORT: [(&str, &str); 3] =
+    [("five_hour", "5h"), ("seven_day", "7d"), ("fable", "Fable")];
 /// the windows a fresh start weighs (the Fable one only matters on Fable)
 const START_KINDS: [&str; 2] = ["five_hour", "seven_day"];
 
@@ -92,7 +102,9 @@ fn id_ok(s: &str) -> bool {
     !body.is_empty()
         && body.len() <= 32
         && body[0].is_ascii_alphanumeric()
-        && body[1..].iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+        && body[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
 fn numbered(s: &str) -> bool {
@@ -134,7 +146,10 @@ fn write_json(path: &Path, data: &Value) -> std::io::Result<()> {
 }
 
 fn write_labels(path: &Path, labels: &[(String, String)]) -> std::io::Result<()> {
-    let map: Obj = labels.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
+    let map: Obj = labels
+        .iter()
+        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+        .collect();
     fs::write(path, dumps(&Value::Object(map), Some(2), false))
 }
 
@@ -154,15 +169,24 @@ impl Accounts {
     pub fn ids(&self) -> Vec<String> {
         let mut found = vec!["default".to_string()];
         let mut entries: Vec<String> = fs::read_dir(&self.state)
-            .map(|dir| dir.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect())
+            .map(|dir| {
+                dir.filter_map(|e| e.ok()?.file_name().into_string().ok())
+                    .collect()
+            })
             .unwrap_or_default();
         entries.sort();
-        found.extend(entries.into_iter().filter(|e| id_ok(e) && e != "default" && self.at(e).is_dir()));
+        found.extend(
+            entries
+                .into_iter()
+                .filter(|e| id_ok(e) && e != "default" && self.at(e).is_dir()),
+        );
         found
     }
 
     fn read_trimmed(&self, file: &str) -> Option<String> {
-        fs::read_to_string(self.at(file)).ok().map(|s| s.trim_matches(py::is_space).to_string())
+        fs::read_to_string(self.at(file))
+            .ok()
+            .map(|s| s.trim_matches(py::is_space).to_string())
     }
 
     /// a default whose folder was removed falls back to the shared login
@@ -192,7 +216,11 @@ impl Accounts {
         if !self.ids().iter().any(|a| a == account) {
             return Ok(1);
         }
-        self.write_small(".last", format!(".last.{}.tmp", sys::pid()), &format!("{account}\n"))?;
+        self.write_small(
+            ".last",
+            format!(".last.{}.tmp", sys::pid()),
+            &format!("{account}\n"),
+        )?;
         Ok(0)
     }
 
@@ -227,7 +255,10 @@ impl Accounts {
     }
 
     fn label(&self, account: &str) -> Option<String> {
-        self.labels().into_iter().find(|(k, _)| k == account).map(|(_, v)| v)
+        self.labels()
+            .into_iter()
+            .find(|(k, _)| k == account)
+            .map(|(_, v)| v)
     }
 
     fn config(&self, account: &str) -> PathBuf {
@@ -254,7 +285,10 @@ impl Accounts {
         let Some(oauth) = py::obj(creds.get("claudeAiOauth")) else {
             return Default::default();
         };
-        match (py::text(oauth.get("accountUuid")), py::text(oauth.get("organizationUuid"))) {
+        match (
+            py::text(oauth.get("accountUuid")),
+            py::text(oauth.get("organizationUuid")),
+        ) {
             (Some(user), Some(org)) => (user.into(), org.into()),
             _ => Default::default(),
         }
@@ -264,7 +298,9 @@ impl Accounts {
     fn company(&self, account: &str) -> String {
         let mut org = self.credential(account).1;
         if org.is_empty() {
-            org = py::text(self.recorded(account).get("organizationUuid")).unwrap_or_default().into();
+            org = py::text(self.recorded(account).get("organizationUuid"))
+                .unwrap_or_default()
+                .into();
         }
         if !org.is_empty() {
             return format!("org:{org}");
@@ -277,7 +313,9 @@ impl Accounts {
     }
 
     fn recorded(&self, account: &str) -> Obj {
-        py::obj(load_obj(self.config(account)).get("oauthAccount")).cloned().unwrap_or_default()
+        py::obj(load_obj(self.config(account)).get("oauthAccount"))
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn note_path(&self, account: &str) -> PathBuf {
@@ -294,12 +332,16 @@ impl Accounts {
         // a note is the profile API's answer for the credential; a note from before notes carried an id is kept
         if let Some(email) = py::text(note.get("email")) {
             let uuid = note.get("uuid");
-            if user.is_empty() || matches!(uuid, None | Some(Value::Null)) || uuid.and_then(Value::as_str) == Some(&user) {
+            if user.is_empty()
+                || matches!(uuid, None | Some(Value::Null))
+                || uuid.and_then(Value::as_str) == Some(&user)
+            {
                 return email.into();
             }
         }
         if let Some(email) = py::text(recorded.get("emailAddress")) {
-            if user.is_empty() || recorded.get("accountUuid").and_then(Value::as_str) == Some(&user) {
+            if user.is_empty() || recorded.get("accountUuid").and_then(Value::as_str) == Some(&user)
+            {
                 return email.into();
             }
         }
@@ -311,8 +353,12 @@ impl Accounts {
         let (mut user, mut org) = self.credential(account);
         if user.is_empty() {
             let recorded = self.recorded(account);
-            user = py::text(recorded.get("accountUuid")).unwrap_or_default().into();
-            org = py::text(recorded.get("organizationUuid")).unwrap_or_default().into();
+            user = py::text(recorded.get("accountUuid"))
+                .unwrap_or_default()
+                .into();
+            org = py::text(recorded.get("organizationUuid"))
+                .unwrap_or_default()
+                .into();
         }
         if user.is_empty() || org.is_empty() {
             String::new()
@@ -329,11 +375,28 @@ impl Accounts {
     /// dialog stops it either; a first start never grants trust: Claude Code asks then, as it always does.
     pub fn approve_moves(&self, account: &str, folder: Option<&str>, left: Option<&str>) {
         let path = self.config(account);
-        let keys: BTreeSet<String> = self.ids().iter().map(|a| self.login_key(a)).filter(|k| !k.is_empty()).collect();
-        let wanted: BTreeSet<String> =
-            keys.iter().flat_map(|s| keys.iter().filter(move |d| *d != s).map(move |d| format!("{s}>{d}"))).collect();
-        let folder = sys::abspath(&folder.filter(|f| !f.is_empty()).map_or_else(sys::cwd, str::to_string));
-        let trusted = left.is_some_and(|l| !l.is_empty() && l != account && trusts(&load_obj(self.config(l)), &folder));
+        let keys: BTreeSet<String> = self
+            .ids()
+            .iter()
+            .map(|a| self.login_key(a))
+            .filter(|k| !k.is_empty())
+            .collect();
+        let wanted: BTreeSet<String> = keys
+            .iter()
+            .flat_map(|s| {
+                keys.iter()
+                    .filter(move |d| *d != s)
+                    .map(move |d| format!("{s}>{d}"))
+            })
+            .collect();
+        let folder = sys::abspath(
+            &folder
+                .filter(|f| !f.is_empty())
+                .map_or_else(sys::cwd, str::to_string),
+        );
+        let trusted = left.is_some_and(|l| {
+            !l.is_empty() && l != account && trusts(&load_obj(self.config(l)), &folder)
+        });
         // Claude Code rewrites this config while it runs: write only when nothing changed it since it was read
         for _ in 0..5 {
             let Ok(before) = fs::metadata(&path) else {
@@ -344,8 +407,13 @@ impl Accounts {
                 return;
             }
             let mut changed = false;
-            let mut moves = py::obj(data.get("approvedAccountMoves")).cloned().unwrap_or_default();
-            if !wanted.iter().all(|k| moves.get(k) == Some(&Value::Bool(true))) {
+            let mut moves = py::obj(data.get("approvedAccountMoves"))
+                .cloned()
+                .unwrap_or_default();
+            if !wanted
+                .iter()
+                .all(|k| moves.get(k) == Some(&Value::Bool(true)))
+            {
                 for key in &wanted {
                     moves.insert(key.clone(), Value::Bool(true));
                 }
@@ -365,11 +433,14 @@ impl Accounts {
                 return;
             }
             let tmp = PathBuf::from(format!("{}.team-{}", path.display(), sys::pid()));
-            if sys::write_private(&tmp, &dumps(&Value::Object(data), Some(2), true), false).is_err() {
+            if sys::write_private(&tmp, &dumps(&Value::Object(data), Some(2), true), false).is_err()
+            {
                 return;
             }
             let now = fs::metadata(&path).ok();
-            if now.is_some_and(|n| n.modified().ok() == before.modified().ok() && n.len() == before.len()) {
+            if now.is_some_and(|n| {
+                n.modified().ok() == before.modified().ok() && n.len() == before.len()
+            }) {
                 let _ = fs::rename(&tmp, &path);
                 return;
             }
@@ -400,12 +471,18 @@ impl Accounts {
             return Vec::new();
         }
         let ids = self.ids();
-        let exact: Vec<String> = ids.iter().filter(|a| py::casefold(a) == query).cloned().collect();
+        let exact: Vec<String> = ids
+            .iter()
+            .filter(|a| py::casefold(a) == query)
+            .cloned()
+            .collect();
         if !exact.is_empty() {
             return exact;
         }
         ids.into_iter()
-            .filter(|a| py::casefold(&self.name(a)) == query || py::casefold(&self.email(a)) == query)
+            .filter(|a| {
+                py::casefold(&self.name(a)) == query || py::casefold(&self.email(a)) == query
+            })
             .collect()
     }
 
@@ -423,13 +500,23 @@ impl Accounts {
         if found.len() < 2 {
             return String::new();
         }
-        format!("\"{query}\" fits more than one account: {}; give the id", found.join(", "))
+        format!(
+            "\"{query}\" fits more than one account: {}; give the id",
+            found.join(", ")
+        )
     }
 
     pub fn rename(&self, query: &str, new: &str) -> std::io::Result<(i32, String)> {
         let Some(mut account) = self.resolve(query) else {
             let clash = self.ambiguous(query);
-            return Ok((1, if clash.is_empty() { format!("no account {query}") } else { clash }));
+            return Ok((
+                1,
+                if clash.is_empty() {
+                    format!("no account {query}")
+                } else {
+                    clash
+                },
+            ));
         };
         // a folder of the shared login's Claude account has no row of its own: the star row carries the name, and the
         // folder's own label goes
@@ -440,8 +527,15 @@ impl Accounts {
         }
         let new = py::squash(new);
         let folded = py::casefold(&new);
-        if new.is_empty() || new.chars().count() > 40 || RESERVED.contains(&folded.as_str()) || new.chars().any(|c| (c as u32) < 32) {
-            return Ok((2, format!("\"{new}\" cannot be a name (1-40 characters, not a command word)")));
+        if new.is_empty()
+            || new.chars().count() > 40
+            || RESERVED.contains(&folded.as_str())
+            || new.chars().any(|c| (c as u32) < 32)
+        {
+            return Ok((
+                2,
+                format!("\"{new}\" cannot be a name (1-40 characters, not a command word)"),
+            ));
         }
         let taken = self.matches(&new).into_iter().any(|other| {
             other != account && other != asked && !(account == "default" && twins.contains(&other))
@@ -503,7 +597,11 @@ impl Accounts {
                 in_run = true;
             }
         }
-        let mut base: String = base.trim_matches(['.', '-', '_']).chars().take(28).collect();
+        let mut base: String = base
+            .trim_matches(['.', '-', '_'])
+            .chars()
+            .take(28)
+            .collect();
         if base.is_empty() {
             base = account.into();
         }
@@ -546,7 +644,10 @@ impl Accounts {
         let mut best: Option<(String, KeepRank)> = None;
         for a in ids {
             let r = rank(a);
-            if best.as_ref().is_none_or(|(_, b)| r.partial_cmp(b) == Some(std::cmp::Ordering::Greater)) {
+            if best
+                .as_ref()
+                .is_none_or(|(_, b)| r.partial_cmp(b) == Some(std::cmp::Ordering::Greater))
+            {
                 best = Some((a.clone(), r));
             }
         }
@@ -580,15 +681,26 @@ impl Accounts {
 
     /// folders signed in to the login of the shared login: they only repeat it
     pub fn shared_twins(&self) -> Vec<String> {
-        self.ids().into_iter().skip(1).filter(|a| self.same_login(a, "default")).collect()
+        self.ids()
+            .into_iter()
+            .skip(1)
+            .filter(|a| self.same_login(a, "default"))
+            .collect()
     }
 
     /// folders that only repeat another (same Claude account, the shared login's included) or were never signed in:
     /// (id, reason)
     pub fn extras(&self) -> Vec<(String, String)> {
         let twins = self.shared_twins();
-        let mut found: Vec<(String, String)> =
-            twins.iter().map(|a| (a.clone(), "same Claude account as the shared login".to_string())).collect();
+        let mut found: Vec<(String, String)> = twins
+            .iter()
+            .map(|a| {
+                (
+                    a.clone(),
+                    "same Claude account as the shared login".to_string(),
+                )
+            })
+            .collect();
         let mut groups: Vec<(String, Vec<String>)> = Vec::new();
         for account in self.ids().into_iter().skip(1) {
             let email = self.email(&account).to_lowercase();
@@ -608,7 +720,11 @@ impl Accounts {
         for (_, ids) in groups {
             if ids.len() > 1 {
                 let keep = self.keeper(&ids);
-                found.extend(ids.iter().filter(|o| **o != keep).map(|o| (o.clone(), format!("same Claude account as {keep}"))));
+                found.extend(
+                    ids.iter()
+                        .filter(|o| **o != keep)
+                        .map(|o| (o.clone(), format!("same Claude account as {keep}"))),
+                );
             }
         }
         found
@@ -629,7 +745,10 @@ impl Accounts {
         let mut labels = self.labels();
         if let Some(i) = labels.iter().position(|(k, _)| k == account) {
             labels.remove(i);
-            let map: Obj = labels.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+            let map: Obj = labels
+                .into_iter()
+                .map(|(k, v)| (k, Value::String(v)))
+                .collect();
             write_json(&self.names_path(), &Value::Object(map))?;
         }
         Ok(0)
@@ -639,7 +758,11 @@ impl Accounts {
     /// login's Claude account is no row of its own, the star row names it
     pub fn show(&self) -> Vec<String> {
         let twins = self.shared_twins();
-        let ids: Vec<String> = self.ids().into_iter().filter(|a| !twins.contains(a)).collect();
+        let ids: Vec<String> = self
+            .ids()
+            .into_iter()
+            .filter(|a| !twins.contains(a))
+            .collect();
         let names: Vec<String> = ids.iter().map(|a| self.name(a)).collect();
         let default = self.default();
         let now = clock::now_ms();
@@ -656,9 +779,15 @@ impl Accounts {
             if account == "default" {
                 line += " \u{2b50}, the shared login";
                 if twins.len() == 1 {
-                    line += &format!(", also in folder {} (ai-dev-team tidy removes it)", twins[0]);
+                    line += &format!(
+                        ", also in folder {} (ai-dev-team tidy removes it)",
+                        twins[0]
+                    );
                 } else if !twins.is_empty() {
-                    line += &format!(", also in folders {} (ai-dev-team tidy removes them)", twins.join(", "));
+                    line += &format!(
+                        ", also in folders {} (ai-dev-team tidy removes them)",
+                        twins.join(", ")
+                    );
                 }
             }
             if *account == default || (account == "default" && twins.contains(&default)) {
@@ -730,11 +859,20 @@ fn merge_shared(folder: &str, shared: &str) -> i32 {
         let source = Path::new(folder).join(&name);
         let target = Path::new(shared).join(&name);
         let real_dir = fs::symlink_metadata(&source).is_ok_and(|m| m.is_dir());
-        if KEEP_APART.contains(&name.as_str()) || name.starts_with(".claude.json") || sys::is_link(&source) || !real_dir || !target.is_dir() {
+        if KEEP_APART.contains(&name.as_str())
+            || name.starts_with(".claude.json")
+            || sys::is_link(&source)
+            || !real_dir
+            || !target.is_dir()
+        {
             continue;
         }
         if let Err(error) = sys::merge_into(&source, &target) {
-            eprintln!("ai-dev-team: could not merge {} into {}: {error}", source.display(), target.display());
+            eprintln!(
+                "ai-dev-team: could not merge {} into {}: {error}",
+                source.display(),
+                target.display()
+            );
         }
     }
     0
@@ -745,14 +883,20 @@ fn copy_config(src: &str, dst: &str) -> std::io::Result<()> {
     for key in SIGN_IN_KEYS {
         data.shift_remove(key);
     }
-    sys::write_private(Path::new(dst), &dumps(&Value::Object(data), Some(2), true), true)
+    sys::write_private(
+        Path::new(dst),
+        &dumps(&Value::Object(data), Some(2), true),
+        true,
+    )
 }
 
 /// the quota shown after an account in a list: " | 5h 42% (reset clock) | 7d 12% | Fable 30%", with the note's age
 /// past an hour, or "quota unknown" when the note is missing, empty or belongs to another e-mail
 pub fn quota_text(note: &Obj, email: &str, now: f64) -> String {
     let unknown = " \u{2502} quota unknown".to_string();
-    if !py::truthy(note.get("email")) || py::py_str(note.get("email")).to_lowercase() != email.to_lowercase() {
+    if !py::truthy(note.get("email"))
+        || py::py_str(note.get("email")).to_lowercase() != email.to_lowercase()
+    {
         return unknown;
     }
     let mut by_kind: Vec<(Value, &Obj)> = Vec::new();
@@ -785,7 +929,11 @@ pub fn quota_text(note: &Obj, email: &str, now: f64) -> String {
         }
         let pct = floored.clamp(0.0, 100.0) as i64;
         let clock = clock::reset_clock(resets, now);
-        parts.push(if clock.is_empty() { format!("{short} {pct}%") } else { format!("{short} {pct}% \u{23f3}{clock}") });
+        parts.push(if clock.is_empty() {
+            format!("{short} {pct}%")
+        } else {
+            format!("{short} {pct}% \u{23f3}{clock}")
+        });
     }
     if parts.is_empty() {
         return unknown;
@@ -794,7 +942,11 @@ pub fn quota_text(note: &Obj, email: &str, now: f64) -> String {
     if let Some(at) = py::number(note.get("at")) {
         if now - at > 3_600_000.0 {
             let hours = ((now - at) / 3_600_000.0).floor() as i64;
-            text += &if hours > 48 { format!(" (as of {}d ago)", hours / 24) } else { format!(" (as of {hours}h ago)") };
+            text += &if hours > 48 {
+                format!(" (as of {}d ago)", hours / 24)
+            } else {
+                format!(" (as of {hours}h ago)")
+            };
         }
     }
     text
@@ -804,7 +956,10 @@ pub fn quota_text(note: &Obj, email: &str, now: f64) -> String {
 fn spent(accounts: &Accounts, account: &str, now: f64) -> Option<f64> {
     let note = accounts.note(account);
     let email = accounts.email(account);
-    if py::truthy(note.get("email")) && !email.is_empty() && py::py_str(note.get("email")).to_lowercase() != email.to_lowercase() {
+    if py::truthy(note.get("email"))
+        && !email.is_empty()
+        && py::py_str(note.get("email")).to_lowercase() != email.to_lowercase()
+    {
         return Some(0.0);
     }
     let mut worst = 0.0f64;
@@ -825,12 +980,19 @@ fn spent(accounts: &Accounts, account: &str, now: f64) -> Option<f64> {
 fn window_load(accounts: &Accounts, account: &str, now: f64) -> f64 {
     let note = accounts.note(account);
     let email = accounts.email(account);
-    if !py::truthy(note.get("email")) || email.is_empty() || py::py_str(note.get("email")).to_lowercase() != email.to_lowercase() {
+    if !py::truthy(note.get("email"))
+        || email.is_empty()
+        || py::py_str(note.get("email")).to_lowercase() != email.to_lowercase()
+    {
         return 0.0;
     }
     let mut worst = 0.0f64;
     for window in windows(&note) {
-        if !window.get("kind").and_then(Value::as_str).is_some_and(|k| START_KINDS.contains(&k)) {
+        if !window
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|k| START_KINDS.contains(&k))
+        {
             continue;
         }
         if resets_of(window).is_none_or(|r| r > now) {
@@ -845,18 +1007,32 @@ fn window_load(accounts: &Accounts, account: &str, now: f64) -> f64 {
 /// the signed-in accounts to move to from <account>, best first: the same company's first, then one whose quota note
 /// is current, then the one with the most quota left; skip(other) and a load at or past `limit` rule one out, and of
 /// several folders of one Claude account only the best ranked is kept (they share one quota)
-fn ranked_others(accounts: &Accounts, account: &str, now: f64, skip: &dyn Fn(&str) -> bool, limit: Option<f64>) -> Vec<String> {
+fn ranked_others(
+    accounts: &Accounts,
+    account: &str,
+    now: f64,
+    skip: &dyn Fn(&str) -> bool,
+    limit: Option<f64>,
+) -> Vec<String> {
     let mut found: Vec<((u8, u8, f64), String, String)> = Vec::new();
     // another folder signed in to the same login shares its quota: moving there gains nothing (one e-mail in another
     // organization has a quota of its own)
     let company = accounts.company(account);
     let twins = accounts.shared_twins();
     for other in accounts.ids() {
-        if other == account || !accounts.signed_in(&other) || skip(&other) || accounts.same_login(&other, account) {
+        if other == account
+            || !accounts.signed_in(&other)
+            || skip(&other)
+            || accounts.same_login(&other, account)
+        {
             continue;
         }
         // the shared login and its folders are one login
-        let identity = if other == "default" || twins.contains(&other) { "shared".into() } else { accounts.identity(&other) };
+        let identity = if other == "default" || twins.contains(&other) {
+            "shared".into()
+        } else {
+            accounts.identity(&other)
+        };
         let Some(load) = spent(accounts, &other, now) else {
             continue;
         };
@@ -898,9 +1074,11 @@ fn pick(accounts: &Accounts, account: &str, now: f64) -> Option<String> {
     }
     let mut tried = py::obj(auto.get("tried")).cloned().unwrap_or_default();
     let mut switches: Vec<Value> = match auto.get("switches") {
-        Some(Value::Array(list)) => {
-            list.iter().filter(|t| py::number(Some(t)).is_some_and(|t| now - t < 3_600_000.0)).cloned().collect()
-        }
+        Some(Value::Array(list)) => list
+            .iter()
+            .filter(|t| py::number(Some(t)).is_some_and(|t| now - t < 3_600_000.0))
+            .cloned()
+            .collect(),
         _ => Vec::new(),
     };
     if switches.len() >= AUTO_MAX {
@@ -917,7 +1095,14 @@ fn pick(accounts: &Accounts, account: &str, now: f64) -> Option<String> {
                 if w.get("kind").and_then(Value::as_str) == Some("five_hour") {
                     let pct = py::float_or_zero(w.get("pct")).unwrap_or(0.0);
                     // Python's max(float(pct), 100) keeps the int 100 unless the float is at least as large
-                    w.insert("pct".into(), if pct >= 100.0 { float_value(pct) } else { Value::from(100) });
+                    w.insert(
+                        "pct".into(),
+                        if pct >= 100.0 {
+                            float_value(pct)
+                        } else {
+                            Value::from(100)
+                        },
+                    );
                 }
                 Value::Object(w)
             })
@@ -926,7 +1111,9 @@ fn pick(accounts: &Accounts, account: &str, now: f64) -> Option<String> {
         let _ = write_json(&note_path, &Value::Object(note));
     }
     let skip = |other: &str| now - py::float_or_zero(tried.get(other)).unwrap_or(0.0) < RETRY_MS;
-    let best = ranked_others(accounts, account, now, &skip, None).into_iter().next();
+    let best = ranked_others(accounts, account, now, &skip, None)
+        .into_iter()
+        .next();
     if best.is_some() {
         switches.push(float_value(now));
     }
@@ -966,16 +1153,24 @@ fn start_offer(accounts: &Accounts, account: &str, now: f64) -> Option<(String, 
                 quota_text(&note, &accounts.email("default"), now),
             ]);
         } else {
-            rows.push([other.clone(), accounts.name(&other), quota_text(&accounts.note(&other), &accounts.email(&other), now)]);
+            rows.push([
+                other.clone(),
+                accounts.name(&other),
+                quota_text(&accounts.note(&other), &accounts.email(&other), now),
+            ]);
         }
     }
-    Some((quota_text(&accounts.note(account), &accounts.email(account), now), rows))
+    Some((
+        quota_text(&accounts.note(account), &accounts.email(account), now),
+        rows,
+    ))
 }
 
 /// the account's own quota note shows a window at NEAR or past it that has not reset yet
 fn near_limit(accounts: &Accounts, account: &str, now: f64) -> bool {
     windows(&accounts.note(account)).into_iter().any(|window| {
-        py::float_or_zero(window.get("pct")).unwrap_or(0.0) >= NEAR && resets_of(window).is_none_or(|r| r > now)
+        py::float_or_zero(window.get("pct")).unwrap_or(0.0) >= NEAR
+            && resets_of(window).is_none_or(|r| r > now)
     })
 }
 
@@ -983,7 +1178,14 @@ fn read_switch(path: &str) {
     let data = load_obj(path);
     for key in ["account", "session", "prompt", "mode"] {
         let v = data.get(key);
-        println!("{}", if py::truthy(v) { py::squash(&py::py_str(v)) } else { String::new() });
+        println!(
+            "{}",
+            if py::truthy(v) {
+                py::squash(&py::py_str(v))
+            } else {
+                String::new()
+            }
+        );
     }
 }
 
@@ -1016,7 +1218,10 @@ pub fn run(argv: &[String]) -> i32 {
         eprint!("{USAGE}");
         return 64;
     }
-    let accounts = Accounts { state: argv[0].clone(), shared_global: argv[1].clone() };
+    let accounts = Accounts {
+        state: argv[0].clone(),
+        shared_global: argv[1].clone(),
+    };
     let (command, args) = (argv[2].as_str(), &argv[3..]);
     let n = args.len();
     match command {
@@ -1066,7 +1271,13 @@ pub fn run(argv: &[String]) -> i32 {
             if let Some((own, rows)) = start_offer(&accounts, &args[0], clock::now_ms()) {
                 println!("{}", py::squash(&own));
                 for row in rows {
-                    println!("{}", row.iter().map(|p| py::squash(p)).collect::<Vec<_>>().join("\x1f"));
+                    println!(
+                        "{}",
+                        row.iter()
+                            .map(|p| py::squash(p))
+                            .collect::<Vec<_>>()
+                            .join("\x1f")
+                    );
                 }
             }
             0
@@ -1098,9 +1309,15 @@ pub fn run(argv: &[String]) -> i32 {
             Err(e) => failed(e),
         },
         "merge-shared" if n == 2 => merge_shared(&args[0], &args[1]),
-        "copy-config" if n == 2 => copy_config(&args[0], &args[1]).map(|_| 0).unwrap_or_else(failed),
+        "copy-config" if n == 2 => copy_config(&args[0], &args[1])
+            .map(|_| 0)
+            .unwrap_or_else(failed),
         "approve-moves" if n > 0 => {
-            accounts.approve_moves(&args[0], args.get(1).map(String::as_str), args.get(2).map(String::as_str));
+            accounts.approve_moves(
+                &args[0],
+                args.get(1).map(String::as_str),
+                args.get(2).map(String::as_str),
+            );
             0
         }
         "show" => {
@@ -1115,20 +1332,28 @@ pub fn run(argv: &[String]) -> i32 {
         }
         "remove" if n == 1 => code(accounts.remove(&args[0])),
         "watch-limit" if n == 5 || n == 6 => {
-            let launcher = args.get(5).filter(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()));
+            let launcher = args
+                .get(5)
+                .filter(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()));
             let launcher = launcher.map(|a| a.parse::<i64>().unwrap_or(i64::MAX));
             let Some(since) = py::parse_float(&args[4]) else {
-                eprintln!("ai-dev-team: could not convert string to float: '{}'", args[4]);
+                eprintln!(
+                    "ai-dev-team: could not convert string to float: '{}'",
+                    args[4]
+                );
                 return 1;
             };
-            watch::watch_limit(&accounts, watch::Watch {
-                account: &args[0],
-                switch: &args[1],
-                cwd: &args[2],
-                shared: &args[3],
-                since,
-                launcher,
-            })
+            watch::watch_limit(
+                &accounts,
+                watch::Watch {
+                    account: &args[0],
+                    switch: &args[1],
+                    cwd: &args[2],
+                    shared: &args[3],
+                    since,
+                    launcher,
+                },
+            )
         }
         "read-switch" if n > 0 => {
             read_switch(&args[0]);

@@ -33,7 +33,9 @@ mod scan {
     }
 
     fn comm(pid: &str) -> Option<String> {
-        fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|s| s.trim().to_string())
+        fs::read_to_string(format!("/proc/{pid}/comm"))
+            .ok()
+            .map(|s| s.trim().to_string())
     }
 
     fn started(pid: &str) -> Option<i64> {
@@ -64,7 +66,13 @@ mod scan {
     enum Seen {
         Skip,
         Agent,
-        Proc { fields: Vec<String>, env: Vec<Vec<u8>>, cmd: String, cwd: String, socks: Vec<String> },
+        Proc {
+            fields: Vec<String>,
+            env: Vec<Vec<u8>>,
+            cmd: String,
+            cwd: String,
+            socks: Vec<String>,
+        },
         Socks(Vec<String>),
     }
 
@@ -72,12 +80,20 @@ mod scan {
         if owner(p) != Some(uid) {
             return Seen::Skip;
         }
-        let Some(fields) = stat(p) else { return Seen::Skip };
-        let (Some(tty), Some(ppid)) = (field(&fields, 4), field(&fields, 1)) else { return Seen::Skip };
+        let Some(fields) = stat(p) else {
+            return Seen::Skip;
+        };
+        let (Some(tty), Some(ppid)) = (field(&fields, 4), field(&fields, 1)) else {
+            return Seen::Skip;
+        };
         let env = match fs::read(format!("/proc/{p}/environ")) {
-            Ok(raw) => raw.split(|&b| b == 0).map(<[u8]>::to_vec).collect::<Vec<_>>(),
+            Ok(raw) => raw
+                .split(|&b| b == 0)
+                .map(<[u8]>::to_vec)
+                .collect::<Vec<_>>(),
             Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-                let agent = tty == 0 && roots.contains(&ppid) && comm(p).as_deref() == Some("ssh-agent");
+                let agent =
+                    tty == 0 && roots.contains(&ppid) && comm(p).as_deref() == Some("ssh-agent");
                 return if agent { Seen::Agent } else { Seen::Skip };
             }
             Err(_) => return Seen::Skip,
@@ -87,11 +103,24 @@ mod scan {
             .filter_map(|e| e.strip_prefix(b"SSH_AUTH_SOCK="))
             .map(|v| String::from_utf8_lossy(v).into_owned())
             .collect();
-        let Ok(cmd) = fs::read(format!("/proc/{p}/cmdline")) else { return Seen::Socks(socks) };
-        let cmd: Vec<u8> = cmd.into_iter().map(|b| if b == 0 { b' ' } else { b }).collect();
+        let Ok(cmd) = fs::read(format!("/proc/{p}/cmdline")) else {
+            return Seen::Socks(socks);
+        };
+        let cmd: Vec<u8> = cmd
+            .into_iter()
+            .map(|b| if b == 0 { b' ' } else { b })
+            .collect();
         let cmd = String::from_utf8_lossy(&cmd).trim().to_string();
-        let Ok(cwd) = fs::read_link(format!("/proc/{p}/cwd")) else { return Seen::Socks(socks) };
-        Seen::Proc { fields, env, cmd, cwd: cwd.to_string_lossy().into_owned(), socks }
+        let Ok(cwd) = fs::read_link(format!("/proc/{p}/cwd")) else {
+            return Seen::Socks(socks);
+        };
+        Seen::Proc {
+            fields,
+            env,
+            cmd,
+            cwd: cwd.to_string_lossy().into_owned(),
+            socks,
+        }
     }
 
     pub fn run(repo: &str, fix: bool, session: &str, ssh_agents: bool) -> i32 {
@@ -119,8 +148,11 @@ mod scan {
                 roots.insert(p.parse().unwrap_or(1));
             }
         }
-        let session_start =
-            if !session.is_empty() && session.bytes().all(|b| b.is_ascii_digit()) { started(session) } else { None };
+        let session_start = if !session.is_empty() && session.bytes().all(|b| b.is_ascii_digit()) {
+            started(session)
+        } else {
+            None
+        };
 
         let mut leaked: Vec<(i64, String)> = Vec::new();
         let mut socks: HashSet<String> = HashSet::new();
@@ -140,7 +172,13 @@ mod scan {
                     socks.extend(s);
                     continue;
                 }
-                Seen::Proc { fields, env, cmd, cwd, socks: s } => {
+                Seen::Proc {
+                    fields,
+                    env,
+                    cmd,
+                    cwd,
+                    socks: s,
+                } => {
                     socks.extend(s);
                     (fields, env, cmd, cwd)
                 }
@@ -166,7 +204,9 @@ mod scan {
             }
             let values = env.iter().map(|e| {
                 let text = String::from_utf8_lossy(e).into_owned();
-                text.split_once('=').map(|(_, v)| v.to_string()).unwrap_or_default()
+                text.split_once('=')
+                    .map(|(_, v)| v.to_string())
+                    .unwrap_or_default()
             });
             let mut texts = vec![cwd, cmd.clone()].into_iter().chain(values);
             if texts.any(|t| in_repo(&t)) {
@@ -179,7 +219,9 @@ mod scan {
         // unreachable
         if let (true, Some(start)) = (ssh_agents, session_start) {
             for pid in agents {
-                let Some(s) = started(&pid.to_string()) else { continue };
+                let Some(s) = started(&pid.to_string()) else {
+                    continue;
+                };
                 if s < start {
                     continue;
                 }
@@ -188,12 +230,22 @@ mod scan {
                     && !std::path::Path::new(&format!("/proc/{}", pid - 1)).exists()
                     && !found.iter().any(|f| socks.contains(f))
                 {
-                    leaked.push((pid, format!("ssh-agent -s (socket {}, launcher gone, unused)", found[0])));
+                    leaked.push((
+                        pid,
+                        format!("ssh-agent -s (socket {}, launcher gone, unused)", found[0]),
+                    ));
                 }
             }
         }
         for (pid, cmd) in &leaked {
-            println!("COST-39 leaked process {pid}: {cmd}{}", if fix { "" } else { " — stop it (end-clean --fix)" });
+            println!(
+                "COST-39 leaked process {pid}: {cmd}{}",
+                if fix {
+                    ""
+                } else {
+                    " — stop it (end-clean --fix)"
+                }
+            );
         }
         if !fix || leaked.is_empty() {
             return i32::from(!leaked.is_empty());
@@ -211,8 +263,15 @@ mod scan {
                 }
             }
         }
-        let still = if left > 0 { format!(", {left} still running") } else { String::new() };
-        println!("COST-39 end-clean: stopped {} leaked process(es){still}", leaked.len() - left);
+        let still = if left > 0 {
+            format!(", {left} still running")
+        } else {
+            String::new()
+        };
+        println!(
+            "COST-39 end-clean: stopped {} leaked process(es){still}",
+            leaked.len() - left
+        );
         i32::from(left > 0)
     }
 
@@ -230,7 +289,10 @@ mod scan {
         dirs.sort();
         dirs.into_iter()
             .map(|d| format!("/tmp/{d}/agent.{launcher}"))
-            .filter(|p| fs::symlink_metadata(p).is_ok() && fs::metadata(p).is_ok_and(|m| m.uid() as i64 == uid))
+            .filter(|p| {
+                fs::symlink_metadata(p).is_ok()
+                    && fs::metadata(p).is_ok_and(|m| m.uid() as i64 == uid)
+            })
             .collect()
     }
 }

@@ -6,10 +6,26 @@ use super::pyre::{self, group};
 use super::shlex;
 use crate::py_re;
 
-py_re!(DATA_HEREDOC, r#"<<-?[ \t]*(['\"])(\w+)\1([^\n]*)\n(.*?)^[ \t]*\2[ \t]*$"#, "SM");
-py_re!(PLAIN_HEREDOC, r"(?<!<)<<-?[ \t]*(\w+)([^\n]*)\n(.*?)^[ \t]*\1[ \t]*$", "SM");
-py_re!(ANY_HEREDOC, r#"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1[^\n]*\n.*?^[ \t]*\2[ \t]*$"#, "SM");
-py_re!(SUBST_HEREDOC, r#"(?<!<)(<<-?[ \t]*(['\"]?)(\w+)\2)([^\n]*)\n(.*?)^([ \t]*\3[ \t]*)$"#, "SM");
+py_re!(
+    DATA_HEREDOC,
+    r#"<<-?[ \t]*(['\"])(\w+)\1([^\n]*)\n(.*?)^[ \t]*\2[ \t]*$"#,
+    "SM"
+);
+py_re!(
+    PLAIN_HEREDOC,
+    r"(?<!<)<<-?[ \t]*(\w+)([^\n]*)\n(.*?)^[ \t]*\1[ \t]*$",
+    "SM"
+);
+py_re!(
+    ANY_HEREDOC,
+    r#"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1[^\n]*\n.*?^[ \t]*\2[ \t]*$"#,
+    "SM"
+);
+py_re!(
+    SUBST_HEREDOC,
+    r#"(?<!<)(<<-?[ \t]*(['\"]?)(\w+)\2)([^\n]*)\n(.*?)^([ \t]*\3[ \t]*)$"#,
+    "SM"
+);
 py_re!(
     LOOKUP_ARGS,
     concat!(
@@ -18,8 +34,15 @@ py_re!(
     )
 );
 py_re!(FOR_LIST, r"((?:^|[;&|(\n])\s*for\s+\w+\s+in\b)([^;\n]*)");
-py_re!(PY_RUNS, r"\b(subprocess|Popen|pty|pexpect|commands)\b|\bos\.(system|popen|exec|spawn|posix_spawn|fork)");
-py_re!(PY_STRING, r#"'''.*?'''|""".*?"""|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*""#, "S");
+py_re!(
+    PY_RUNS,
+    r"\b(subprocess|Popen|pty|pexpect|commands)\b|\bos\.(system|popen|exec|spawn|posix_spawn|fork)"
+);
+py_re!(
+    PY_STRING,
+    r#"'''.*?'''|""".*?"""|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*""#,
+    "S"
+);
 py_re!(
     RUNS_TEXT,
     concat!(
@@ -30,7 +53,10 @@ py_re!(
 py_re!(COMMAND_SPLIT, r"[;&|(`\n]|\$\(");
 py_re!(ASSIGN_WORD, r"\w+=");
 // a heredoc body handed to a program that is not a shell is no shell code (an interpreter's own writes are not read)
-py_re!(SHELL_WORD, r"(?:^|[\s/|;&(])(?:ba|z|da|k)?sh\b|\beval\b|\bsource\b");
+py_re!(
+    SHELL_WORD,
+    r"(?:^|[\s/|;&(])(?:ba|z|da|k)?sh\b|\beval\b|\bsource\b"
+);
 py_re!(LINE_CONT, r"\\\r?\n");
 py_re!(DESCRIPTOR, r"\d+-?|-");
 py_re!(REMOTE, r"://|^[\w.-]+@|^[\w.-]+:");
@@ -38,12 +64,16 @@ py_re!(HAS_SPACE, r"\s");
 py_re!(ENV_ASSIGN, r"[A-Za-z_]\w*=\S*");
 
 const DATA_SINKS: &[&str] = &["cat", "tee"];
-const DATA_COMMANDS: &[&str] = &["cat", "tee", "grep", "egrep", "fgrep", "rg", "echo", "printf"];
+const DATA_COMMANDS: &[&str] = &[
+    "cat", "tee", "grep", "egrep", "fgrep", "rg", "echo", "printf",
+];
 const COPY_PROGRAMS: &[&str] = &["cp", "mv", "ln", "install", "rsync"];
 const REMOVE_PROGRAMS: &[&str] = &["rm", "rmdir", "unlink", "shred"];
 const RUNNERS: &[&str] = &["rm", "rmdir", "unlink", "shred", "mv", "sh", "bash"];
 const CODE_SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "eval", "su", "watch"];
-const SHELL_LEAD: &[&str] = &["do", "then", "else", "elif", "if", "while", "until", "!", "{", "time", "nohup"];
+const SHELL_LEAD: &[&str] = &[
+    "do", "then", "else", "elif", "if", "while", "until", "!", "{", "time", "nohup",
+];
 const PUNCT: &str = ";&|()<>";
 
 /// Programs that run the next word as the command, with their options that take a value.
@@ -52,7 +82,9 @@ fn wrapper_options(base: &str) -> Option<&'static [&'static str]> {
         "env" => &["-u", "-C", "--unset", "--chdir"],
         "command" | "busybox" | "setsid" => &[],
         "exec" => &["-a"],
-        "sudo" => &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "--user", "--group"],
+        "sudo" => &[
+            "-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "--user", "--group",
+        ],
         "doas" => &["-u", "-C"],
         "nice" => &["-n", "--adjustment"],
         "timeout" => &["-s", "-k", "--signal", "--kill-after"],
@@ -66,7 +98,15 @@ fn wrapper_options(base: &str) -> Option<&'static [&'static str]> {
 fn output_options(base: &str) -> Option<(&'static str, &'static [&'static str])> {
     Some(match base {
         "curl" => ("o", &["--output", "--output-dir"]),
-        "wget" => ("OPoa", &["--output-document", "--directory-prefix", "--output-file", "--append-output"]),
+        "wget" => (
+            "OPoa",
+            &[
+                "--output-document",
+                "--directory-prefix",
+                "--output-file",
+                "--append-output",
+            ],
+        ),
         "tar" | "bsdtar" => ("C", &["--directory"]),
         "unzip" => ("d", &[]),
         _ => return None,
@@ -91,7 +131,11 @@ fn slice(chars: &[char], from: usize, to: usize) -> String {
 }
 
 fn find_char(chars: &[char], c: char, from: usize) -> Option<usize> {
-    chars.iter().skip(from).position(|&x| x == c).map(|i| i + from)
+    chars
+        .iter()
+        .skip(from)
+        .position(|&x| x == c)
+        .map(|i| i + from)
 }
 
 fn starts_subst(chars: &[char], j: usize) -> bool {
@@ -114,7 +158,10 @@ pub fn command_word(text: &str) -> R<String> {
             break;
         }
     }
-    Ok(words.first().map(|w| py::basename(w).to_string()).unwrap_or_default())
+    Ok(words
+        .first()
+        .map(|w| py::basename(w).to_string())
+        .unwrap_or_default())
 }
 
 /// Index of the `)` closing the `$(` at chars[i], or of the last character when it never closes. An unclosed `"`
@@ -271,21 +318,40 @@ pub fn strip_data(command: &str) -> R<String> {
         }
         let body = PY_STRING.sub_str(group(m, 4), "''")?;
         if (word == "python" || word == "python3") && !PY_RUNS.is_match(&body)? {
-            return Ok(format!("<<'{}'{}\n{}{}", group(m, 2), group(m, 3), body, group(m, 2)));
+            return Ok(format!(
+                "<<'{}'{}\n{}{}",
+                group(m, 2),
+                group(m, 3),
+                body,
+                group(m, 2)
+            ));
         }
         if !DATA_SINKS.contains(&word.as_str()) {
             return Ok(group(m, 0).to_string());
         }
-        Ok(format!("<<'{}'{}\n{}", group(m, 2), group(m, 3), group(m, 2)))
+        Ok(format!(
+            "<<'{}'{}\n{}",
+            group(m, 2),
+            group(m, 3),
+            group(m, 2)
+        ))
     })?;
     let current = command.clone();
     let command = PLAIN_HEREDOC.sub(&current, |m| {
         let start = m.get(0).map(|x| x.start()).unwrap_or(0);
         let head = line_head(&current, start);
-        if !DATA_SINKS.contains(&command_word(head)?.as_str()) || RUNS_TEXT.is_match(&format!("{head}{}", group(m, 2)))? {
+        if !DATA_SINKS.contains(&command_word(head)?.as_str())
+            || RUNS_TEXT.is_match(&format!("{head}{}", group(m, 2)))?
+        {
             return Ok(group(m, 0).to_string());
         }
-        Ok(format!("<<{}{}\n{}\n{}", group(m, 1), group(m, 2), substitutions(group(m, 3), Some(true))?, group(m, 1)))
+        Ok(format!(
+            "<<{}{}\n{}\n{}",
+            group(m, 1),
+            group(m, 2),
+            substitutions(group(m, 3), Some(true))?,
+            group(m, 1)
+        ))
     })?;
     if RUNS_TEXT.is_match(&quoted_args(&command, None)?)? {
         return Ok(command);
@@ -297,7 +363,11 @@ pub fn strip_data(command: &str) -> R<String> {
 fn strip_lists(command: &str) -> R<String> {
     fn lists(text: &str) -> R<String> {
         let keep = |m: &fancy_regex::Captures| -> R<String> {
-            Ok(format!("{} {}", group(m, 1), substitutions(group(m, 2), Some(true))?))
+            Ok(format!(
+                "{} {}",
+                group(m, 1),
+                substitutions(group(m, 2), Some(true))?
+            ))
         };
         let first = LOOKUP_ARGS.sub(text, keep)?;
         FOR_LIST.sub(&first, keep)
@@ -326,9 +396,23 @@ fn drop_note_heredocs(command: &str) -> R<String> {
         if !DATA_SINKS.contains(&command_word(head)?.as_str()) || runs {
             return Ok(group(m, 0).to_string());
         }
-        let kept = if live { substitutions(body, Some(true))? } else { String::new() };
-        let kept = if kept.is_empty() { String::new() } else { format!("{kept}\n") };
-        Ok(format!("{}{}\n{}{}", group(m, 1), group(m, 4), kept, group(m, 6)))
+        let kept = if live {
+            substitutions(body, Some(true))?
+        } else {
+            String::new()
+        };
+        let kept = if kept.is_empty() {
+            String::new()
+        } else {
+            format!("{kept}\n")
+        };
+        Ok(format!(
+            "{}{}\n{}{}",
+            group(m, 1),
+            group(m, 4),
+            kept,
+            group(m, 6)
+        ))
     })
 }
 
@@ -341,14 +425,25 @@ pub fn code_heredocs(command: &str) -> R<String> {
         if SHELL_WORD.is_match(&format!("{}{}", line_head(command, start), group(m, 3)))? {
             return Ok(group(m, 0).to_string());
         }
-        Ok(format!("<<'{}'{}\n{}", group(m, 2), group(m, 3), group(m, 2)))
+        Ok(format!(
+            "<<'{}'{}\n{}",
+            group(m, 2),
+            group(m, 3),
+            group(m, 2)
+        ))
     })?;
     PLAIN_HEREDOC.sub(&first, |m| {
         let start = m.get(0).map(|x| x.start()).unwrap_or(0);
         if SHELL_WORD.is_match(&format!("{}{}", line_head(&first, start), group(m, 2)))? {
             return Ok(group(m, 0).to_string());
         }
-        Ok(format!("<<{}{}\n{}\n{}", group(m, 1), group(m, 2), substitutions(group(m, 3), Some(true))?, group(m, 1)))
+        Ok(format!(
+            "<<{}{}\n{}\n{}",
+            group(m, 1),
+            group(m, 2),
+            substitutions(group(m, 3), Some(true))?,
+            group(m, 1)
+        ))
     })
 }
 
@@ -457,7 +552,12 @@ pub fn command_at(tokens: &[String]) -> R<i64> {
             i += 1;
             while i < tokens.len() && tokens[i].starts_with('-') && tokens[i] != "-" {
                 let t = &tokens[i];
-                if base == "env" && (t == "-S" || t == "--split-string" || t.starts_with("-S") || t.starts_with("--split-string=")) {
+                if base == "env"
+                    && (t == "-S"
+                        || t == "--split-string"
+                        || t.starts_with("-S")
+                        || t.starts_with("--split-string="))
+                {
                     return Ok(-1);
                 }
                 i += if options.contains(&t.as_str()) { 2 } else { 1 };
@@ -495,7 +595,9 @@ pub fn option_values(args: &[String], shorts: &str, longs: &[&str]) -> Vec<Strin
 
 /// Files an in-place `sed` / `perl` call rewrites (the script itself left out), else [].
 fn in_place_files(words: &[String]) -> Vec<String> {
-    let Some(first) = words.first() else { return Vec::new() };
+    let Some(first) = words.first() else {
+        return Vec::new();
+    };
     let base = py::basename(first);
     if base == "sed" {
         return sed_files(&words[1..]).unwrap_or_default();
@@ -567,7 +669,11 @@ pub fn sed_files(tokens: &[String]) -> Option<Vec<String>> {
     if !in_place {
         return None;
     }
-    Some(if script_given { rest } else { rest.into_iter().skip(1).collect() })
+    Some(if script_given {
+        rest
+    } else {
+        rest.into_iter().skip(1).collect()
+    })
 }
 
 fn line_write_targets(tokens: &[String], removes: bool) -> R<Vec<String>> {
@@ -589,7 +695,11 @@ fn line_write_targets(tokens: &[String], removes: bool) -> R<Vec<String>> {
         let words = &seg[at as usize..];
         let base = py::basename(&words[0]);
         let args = &words[1..];
-        let plain: Vec<String> = args.iter().filter(|a| !a.starts_with('-')).cloned().collect();
+        let plain: Vec<String> = args
+            .iter()
+            .filter(|a| !a.starts_with('-'))
+            .cloned()
+            .collect();
         let runner = |a: &String| RUNNERS.contains(&py::basename(a));
         if base == "tee" || (removes && REMOVE_PROGRAMS.contains(&base)) {
             targets.extend(plain);
@@ -638,12 +748,20 @@ fn line_write_targets(tokens: &[String], removes: bool) -> R<Vec<String>> {
                 targets.extend(named);
             }
         } else if base == "dd" {
-            targets.extend(args.iter().filter_map(|a| a.strip_prefix("of=").map(str::to_string)));
-        } else if base == "truncate" || (removes && ["mkdir", "touch", "chmod", "chown", "chgrp"].contains(&base)) {
+            targets.extend(
+                args.iter()
+                    .filter_map(|a| a.strip_prefix("of=").map(str::to_string)),
+            );
+        } else if base == "truncate"
+            || (removes && ["mkdir", "touch", "chmod", "chown", "chgrp"].contains(&base))
+        {
             targets.extend(plain);
         } else if base == "git" && args.iter().any(|a| a == "clone") {
             let at = args.iter().position(|a| a == "clone").unwrap_or(0);
-            let rest: Vec<&String> = args[at + 1..].iter().filter(|a| !a.starts_with('-')).collect();
+            let rest: Vec<&String> = args[at + 1..]
+                .iter()
+                .filter(|a| !a.starts_with('-'))
+                .collect();
             if rest.len() >= 2 {
                 let last = rest[rest.len() - 1];
                 if !REMOTE.is_match(last)? {
@@ -691,7 +809,11 @@ pub fn bash_write_targets(command: &str, depth: u32, removes: bool) -> R<(Vec<St
     // line by line only when the whole cannot be read
     let lines: Vec<Option<Vec<String>>> = match line_tokens(&newlines_as_separators(&flat)) {
         Some(whole) => vec![Some(whole)],
-        None => flat.split('\n').filter(|l| !py::py_strip(l).is_empty()).map(line_tokens).collect(),
+        None => flat
+            .split('\n')
+            .filter(|l| !py::py_strip(l).is_empty())
+            .map(line_tokens)
+            .collect(),
     };
     for tokens in lines {
         let Some(tokens) = tokens else {
@@ -700,7 +822,12 @@ pub fn bash_write_targets(command: &str, depth: u32, removes: bool) -> R<(Vec<St
         };
         targets.extend(line_write_targets(&tokens, removes)?);
         for seg in segments(&tokens) {
-            let Some(shell) = seg.iter().position(|t| CODE_SHELLS.contains(&py::basename(t))) else { continue };
+            let Some(shell) = seg
+                .iter()
+                .position(|t| CODE_SHELLS.contains(&py::basename(t)))
+            else {
+                continue;
+            };
             for tok in &seg[shell + 1..] {
                 if HAS_SPACE.is_match(tok)? {
                     let (more, bad) = bash_write_targets(tok, depth + 1, removes)?;
@@ -716,20 +843,32 @@ pub fn bash_write_targets(command: &str, depth: u32, removes: bool) -> R<(Vec<St
 // ---------------------------------------------------------------------------------------------------------------
 // inline scripts
 
-py_re!(NODE_EVAL, r"\bnode\s+(-[A-Za-z-]+\s+)*(-e\b|--eval\b|-p\b|--print\b|-\s*<<|<<)");
-py_re!(NODE_WRITES, r"\b(writeFileSync|writeFile|appendFileSync|appendFile)\s*\(");
+py_re!(
+    NODE_EVAL,
+    r"\bnode\s+(-[A-Za-z-]+\s+)*(-e\b|--eval\b|-p\b|--print\b|-\s*<<|<<)"
+);
+py_re!(
+    NODE_WRITES,
+    r"\b(writeFileSync|writeFile|appendFileSync|appendFile)\s*\("
+);
 py_re!(PY_INLINE, r"\bpython3?\s+(-[A-Za-z]+\s+)*(-\s*<<|-c\b)");
 py_re!(
     PY_OPEN_WRITE,
     r#"(?<![\w.])open\(\s*(?P<path>[^,()]+(?:\([^()]*\))?[^,()]*?)\s*,\s*(?:mode\s*=\s*)?[rbf]?['"](?P<mode>[rwaxbt+]+)['"]"#
 );
-py_re!(PY_METHOD_WRITE, r"((?:pathlib\.)?Path\([^()]*\)|[A-Za-z_][\w.]*)\.(?:write_text|write_bytes)\(");
+py_re!(
+    PY_METHOD_WRITE,
+    r"((?:pathlib\.)?Path\([^()]*\)|[A-Za-z_][\w.]*)\.(?:write_text|write_bytes)\("
+);
 py_re!(
     PY_METHOD_OPEN,
     r#"((?:pathlib\.)?Path\([^()]*\)|[A-Za-z_][\w.]*)\.open\(\s*(?:mode\s*=\s*)?['"](?P<mode>[rwaxbt+]+)['"]"#
 );
 py_re!(PY_ANY_METHOD_WRITE, r"\.(write_text|write_bytes)\(");
-py_re!(SCRATCH_PATH, r#"\.ai-dev-team/|\.ai-dev-team['"]|TEAM_WS|TEAM_STATE|['"/]tmp/|^['"]?/tmp/"#);
+py_re!(
+    SCRATCH_PATH,
+    r#"\.ai-dev-team/|\.ai-dev-team['"]|TEAM_WS|TEAM_STATE|['"/]tmp/|^['"]?/tmp/"#
+);
 py_re!(
     SED_FANOUT,
     concat!(
@@ -752,7 +891,10 @@ fn writes_mode(mode: &str) -> bool {
 fn resolve(expr: &str, script: &str) -> R<String> {
     let expr = py::py_strip(expr);
     if IDENT.fullmatch(expr)? {
-        let re = pyre::dynamic(&format!(r"(?m)(?:^|[;\s]){}\s*=\s*([^\n;]+)", pyre::escape(expr)), "")?;
+        let re = pyre::dynamic(
+            &format!(r"(?m)(?:^|[;\s]){}\s*=\s*([^\n;]+)", pyre::escape(expr)),
+            "",
+        )?;
         let found = re.captures(script).map_err(|_| Fail)?;
         return Ok(found.map(|c| group(&c, 1).to_string()).unwrap_or_default());
     }
@@ -775,7 +917,11 @@ pub fn py_write_denied(command: &str) -> R<bool> {
             targets.push(group(&m, 1).to_string());
         }
     }
-    let receivers: Vec<String> = PY_METHOD_WRITE.finditer(command)?.iter().map(|m| group(m, 1).to_string()).collect();
+    let receivers: Vec<String> = PY_METHOD_WRITE
+        .finditer(command)?
+        .iter()
+        .map(|m| group(m, 1).to_string())
+        .collect();
     if receivers.len() < PY_ANY_METHOD_WRITE.count(command)? {
         return Ok(true);
     }
@@ -798,7 +944,9 @@ pub fn sed_fanout_denied(command: &str) -> R<bool> {
             continue;
         }
         let line = SIMPLE_SUBST.sub_str(line, " __SUBST__ ")?;
-        let Some(tokens) = line_tokens(&line) else { continue };
+        let Some(tokens) = line_tokens(&line) else {
+            continue;
+        };
         for seg in segments(&tokens) {
             if py::basename(&seg[0]) != "sed" {
                 continue;

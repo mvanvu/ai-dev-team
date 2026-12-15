@@ -79,7 +79,10 @@ impl Out {
     }
 
     pub fn block(&mut self, reason: &str) {
-        self.emit(&py::obj(vec![("decision", "block".into()), ("reason", reason.into())]));
+        self.emit(&py::obj(vec![
+            ("decision", "block".into()),
+            ("reason", reason.into()),
+        ]));
     }
 
     pub fn deny(&mut self, reason: &str) {
@@ -116,9 +119,15 @@ pub fn run(_args: &[String]) -> i32 {
 /// Runs the hook on one raw event; the output is in `out` even when a later step failed.
 pub fn handle_bytes(input: &[u8], out: &mut Out) -> R<()> {
     let text = std::str::from_utf8(input).map_err(|_| Fail)?;
-    let text = if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.to_string() };
+    let text = if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        text.to_string()
+    };
     let data: Value = serde_json::from_str(&text).map_err(|_| Fail)?;
-    let Value::Object(data) = data else { return Ok(()) };
+    let Value::Object(data) = data else {
+        return Ok(());
+    };
     handle(&data, out)
 }
 

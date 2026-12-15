@@ -12,8 +12,13 @@ use std::time::{Duration, SystemTime};
 const STALL_S: f64 = 120.0;
 const POLL_S: f64 = 2.0;
 /// API errors that end every turn of the account until someone signs in again: the account cannot go on
-const SIGN_IN_ERRORS: [&str; 5] =
-    ["authentication_failed", "oauth_org_not_allowed", "account_on_hold", "verification_required", "billing_error"];
+const SIGN_IN_ERRORS: [&str; 5] = [
+    "authentication_failed",
+    "oauth_org_not_allowed",
+    "account_on_hold",
+    "verification_required",
+    "billing_error",
+];
 const STOPPED: &str = "Every agent and background task of the previous process was stopped. If any was running, first \
 record where it stood (in an open dev-team run: one line in decisions.md and the board rows of the interrupted tasks), \
 then start it again.";
@@ -32,7 +37,10 @@ pub struct Watch<'a> {
 fn own_session(shared: &str, cwd: &str, since: f64) -> String {
     let mut found: Option<(f64, String)> = None;
     for path in visible_entries(&Path::new(shared).join("sessions")) {
-        if !path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".json")) {
+        if !path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().ends_with(".json"))
+        {
             continue;
         }
         let note = py::load_obj(&path);
@@ -42,7 +50,11 @@ fn own_session(shared: &str, cwd: &str, since: f64) -> String {
         if started < since || !py::truthy(note.get("sessionId")) {
             continue;
         }
-        let dir = if py::truthy(note.get("cwd")) { py::py_str(note.get("cwd")) } else { String::new() };
+        let dir = if py::truthy(note.get("cwd")) {
+            py::py_str(note.get("cwd"))
+        } else {
+            String::new()
+        };
         if sys::realpath(&dir) != cwd {
             continue;
         }
@@ -141,7 +153,11 @@ pub fn classify(line: &str, since: Option<f64>, unstamped: bool) -> &'static str
 }
 
 fn seconds_from_env(name: &str, fallback: f64) -> f64 {
-    std::env::var(name).ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| *v >= 0.0).unwrap_or(fallback)
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| *v >= 0.0)
+        .unwrap_or(fallback)
 }
 
 fn mtime(path: &Path) -> Option<SystemTime> {
@@ -192,14 +208,20 @@ pub fn watch_limit(accounts: &Accounts, w: Watch) -> i32 {
     #[cfg(unix)]
     // SAFETY: the handler only calls _exit
     unsafe {
-        libc::signal(libc::SIGINT, quit_on_interrupt as *const () as libc::sighandler_t);
+        libc::signal(
+            libc::SIGINT,
+            quit_on_interrupt as *const () as libc::sighandler_t,
+        );
     }
     let poll = Duration::from_secs_f64(seconds_from_env("AI_DEV_TEAM_LIMIT_POLL", POLL_S));
     let stall = seconds_from_env("AI_DEV_TEAM_LIMIT_STALL", STALL_S);
-    let mut rounds: Option<u64> = std::env::var("AI_DEV_TEAM_LIMIT_ROUNDS").ok().and_then(|v| v.parse().ok());
+    let mut rounds: Option<u64> = std::env::var("AI_DEV_TEAM_LIMIT_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok());
     let cwd = sys::realpath(w.cwd);
     let switch = Path::new(w.switch);
-    let (mut session, mut transcript, mut offset, mut partial) = (String::new(), None::<PathBuf>, 0u64, Vec::<u8>::new());
+    let (mut session, mut transcript, mut offset, mut partial) =
+        (String::new(), None::<PathBuf>, 0u64, Vec::<u8>::new());
     // the kind of the last main-loop line, and whether its stall was weighed
     let (mut last, mut judged) = ("", false);
     let parent = sys::parent_pid();
@@ -211,7 +233,10 @@ pub fn watch_limit(accounts: &Accounts, w: Watch) -> i32 {
         }
         // the launcher is gone (its watcher outlives a killed launcher otherwise; Windows keeps no parent link, so the
         // launcher's pid is checked there), or a switch is already asked
-        if sys::parent_pid() != parent || w.launcher.is_some_and(|pid| !sys::alive(pid)) || switch.exists() {
+        if sys::parent_pid() != parent
+            || w.launcher.is_some_and(|pid| !sys::alive(pid))
+            || switch.exists()
+        {
             return 0;
         }
         if let (Some(exe), Some(code)) = (exe.as_deref(), code) {
@@ -238,12 +263,16 @@ pub fn watch_limit(accounts: &Accounts, w: Watch) -> i32 {
             }
             offset += data.len() as u64;
             partial.extend_from_slice(&data);
-            let mut lines: Vec<Vec<u8>> = partial.split(|b| *b == b'\n').map(<[u8]>::to_vec).collect();
+            let mut lines: Vec<Vec<u8>> =
+                partial.split(|b| *b == b'\n').map(<[u8]>::to_vec).collect();
             partial = lines.pop().unwrap_or_default();
             // only lines stamped since the launch count, however late the transcript is found: a resumed conversation
             // keeps its old limits, and a turn that failed before the session was found still counts
             for line in lines {
-                if line.iter().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)) {
+                if line
+                    .iter()
+                    .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c))
+                {
                     continue;
                 }
                 let kind = classify(&String::from_utf8_lossy(&line), Some(w.since), !first);
@@ -275,7 +304,11 @@ pub fn watch_limit(accounts: &Accounts, w: Watch) -> i32 {
                 } else {
                     format!("The account was switched after a usage limit. {STOPPED} Then continue the work where it stopped.")
                 };
-                let prompt = format!("{text} ({} \u{2192} {})", accounts.name(w.account), accounts.name(&target));
+                let prompt = format!(
+                    "{text} ({} \u{2192} {})",
+                    accounts.name(w.account),
+                    accounts.name(&target)
+                );
                 let mut request = py::Obj::new();
                 request.insert("account".into(), Value::String(target));
                 request.insert("session".into(), Value::String(session.clone()));

@@ -70,7 +70,10 @@ pub fn parse_float(s: &str) -> Option<f64> {
     let mut clean = String::with_capacity(t.len());
     for (i, &c) in chars.iter().enumerate() {
         if c == '_' {
-            let around = i > 0 && i + 1 < chars.len() && chars[i - 1].is_ascii_digit() && chars[i + 1].is_ascii_digit();
+            let around = i > 0
+                && i + 1 < chars.len()
+                && chars[i - 1].is_ascii_digit()
+                && chars[i + 1].is_ascii_digit();
             if !around {
                 return None;
             }
@@ -86,7 +89,10 @@ pub fn parse_float(s: &str) -> Option<f64> {
     if matches!(word.as_str(), "inf" | "infinity" | "nan") {
         return clean.to_ascii_lowercase().parse::<f64>().ok();
     }
-    if body.chars().any(|c| c.is_ascii_alphabetic() && c != 'e' && c != 'E') {
+    if body
+        .chars()
+        .any(|c| c.is_ascii_alphabetic() && c != 'e' && c != 'E')
+    {
         return None;
     }
     clean.parse::<f64>().ok()
@@ -99,7 +105,10 @@ pub fn is_space(c: char) -> bool {
 
 /// `' '.join(s.split())`
 pub fn squash(s: &str) -> String {
-    s.split(is_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+    s.split(is_space)
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `str.casefold()` for the cases that differ from a plain lower-casing in names and e-mails.
@@ -135,13 +144,20 @@ fn repr(v: &Value) -> String {
         Value::Array(a) => format!("[{}]", a.iter().map(repr).collect::<Vec<_>>().join(", ")),
         Value::Object(o) => format!(
             "{{{}}}",
-            o.iter().map(|(k, v)| format!("{}: {}", repr_str(k), repr(v))).collect::<Vec<_>>().join(", ")
+            o.iter()
+                .map(|(k, v)| format!("{}: {}", repr_str(k), repr(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
     }
 }
 
 fn repr_str(s: &str) -> String {
-    let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    let quote = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
     let mut out = String::new();
     out.push(quote);
     for c in s.chars() {
@@ -180,10 +196,18 @@ pub fn float_repr(x: f64) -> String {
         return "NaN".into();
     }
     if x.is_infinite() {
-        return if x > 0.0 { "Infinity".into() } else { "-Infinity".into() };
+        return if x > 0.0 {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        };
     }
     if x == 0.0 {
-        return if x.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
+        return if x.is_sign_negative() {
+            "-0.0".into()
+        } else {
+            "0.0".into()
+        };
     }
     let sci = format!("{x:e}");
     let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
@@ -208,7 +232,11 @@ pub fn float_repr(x: f64) -> String {
     } else if (point as usize) >= digits.len() {
         format!("{}{}.0", digits, "0".repeat(point as usize - digits.len()))
     } else {
-        format!("{}.{}", &digits[..point as usize], &digits[point as usize..])
+        format!(
+            "{}.{}",
+            &digits[..point as usize],
+            &digits[point as usize..]
+        )
     };
     format!("{sign}{body}")
 }
@@ -326,8 +354,12 @@ mod tests {
 
     #[test]
     fn dumps_matches_python() {
-        let v: Value = serde_json::from_str(r#"{"a": [1, 2.0, {}], "b": "é→\n", "c": {"d": []}}"#).unwrap();
-        let escaped = format!("{{\"a\": [1, 2.0, {{}}], \"b\": \"{0}u00e9{0}u2192{0}n\", \"c\": {{\"d\": []}}}}", '\\');
+        let v: Value =
+            serde_json::from_str(r#"{"a": [1, 2.0, {}], "b": "é→\n", "c": {"d": []}}"#).unwrap();
+        let escaped = format!(
+            "{{\"a\": [1, 2.0, {{}}], \"b\": \"{0}u00e9{0}u2192{0}n\", \"c\": {{\"d\": []}}}}",
+            '\\'
+        );
         assert_eq!(dumps(&v, None, true), escaped);
         assert_eq!(
             dumps(&v, Some(2), false),

@@ -18,7 +18,9 @@ pub fn session(data: &Data) -> String {
         Some(v) => py::py_str(v),
         None => String::new(),
     };
-    raw.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect()
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect()
 }
 
 fn home() -> String {
@@ -75,7 +77,10 @@ py_re!(
     TEAM_ON,
     r"^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:(?:ai-dev-team:)?on|ai-dev-team:(continue))(?![\w:-])"
 );
-py_re!(TEAM_OFF, r"^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?off(?![\w:-])");
+py_re!(
+    TEAM_OFF,
+    r"^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?off(?![\w:-])"
+);
 
 pub const TEAM_NOTE_ON: &str = concat!(
     "ai-dev-team: the user typed /ai-dev-team:on, so this session is a dev-team session from now on: follow the ",
@@ -130,12 +135,18 @@ fn prompt_of(data: &Data) -> String {
 pub fn launcher_prompt(data: &Data) -> R<Option<&'static str>> {
     let marker = team_marker(data);
     let prompt = prompt_of(data);
-    let Some(marker) = marker.filter(|_| default_switch() == "on") else { return Ok(None) };
+    let Some(marker) = marker.filter(|_| default_switch() == "on") else {
+        return Ok(None);
+    };
     if py::exists(&marker) || TEAM_ON.is_match(&prompt)? || TEAM_OFF.is_match(&prompt)? {
         return Ok(None);
     }
     py::makedirs(&team_dir())?;
-    let record = py::obj(vec![("state", "on".into()), ("since", now_int().into()), ("by", "launcher".into())]);
+    let record = py::obj(vec![
+        ("state", "on".into()),
+        ("since", now_int().into()),
+        ("by", "launcher".into()),
+    ]);
     write_json(&marker, &record)?;
     Ok(Some(TEAM_NOTE_AUTO))
 }
@@ -153,18 +164,30 @@ pub fn team_prompt(data: &Data) -> R<Option<&'static str>> {
     } else {
         return Ok(None);
     };
-    let Some(marker) = marker else { return Ok(None) };
+    let Some(marker) = marker else {
+        return Ok(None);
+    };
     py::makedirs(&team_dir())?;
-    write_json(&marker, &py::obj(vec![("state", state.into()), ("since", now_int().into())]))?;
+    write_json(
+        &marker,
+        &py::obj(vec![("state", state.into()), ("since", now_int().into())]),
+    )?;
     if state == "off" {
         if let Some(path) = hotfix_marker(data) {
             let _ = py::remove(&path);
         }
-        let _ = py::remove(&py::join(&py::gettempdir()?, &format!("ai-dev-team-leader-v2-{}", session(data))));
+        let _ = py::remove(&py::join(
+            &py::gettempdir()?,
+            &format!("ai-dev-team-leader-v2-{}", session(data)),
+        ));
         return Ok(Some(TEAM_NOTE_OFF));
     }
     let continued = typed_on.as_ref().and_then(|c| c.get(1)).is_some();
-    Ok(Some(if continued { TEAM_NOTE_CONTINUE } else { TEAM_NOTE_ON }))
+    Ok(Some(if continued {
+        TEAM_NOTE_CONTINUE
+    } else {
+        TEAM_NOTE_ON
+    }))
 }
 
 pub const LOAD_SKILLS: &[&str] = &["ai-dev-team:dev-team", "dev-team"];
@@ -180,7 +203,9 @@ pub fn team_off_denied(data: &Data) -> bool {
     let field = |k: &str| py::str_of_or_empty(py::get(tool_input, k).ok().flatten());
     match data.get("tool_name") {
         Some(Value::String(t)) if t == "Skill" => LOAD_SKILLS.contains(&field("skill").as_str()),
-        Some(Value::String(t)) if t == "Agent" => field("subagent_type").starts_with("ai-dev-team:"),
+        Some(Value::String(t)) if t == "Agent" => {
+            field("subagent_type").starts_with("ai-dev-team:")
+        }
         _ => false,
     }
 }
@@ -235,8 +260,10 @@ fn is_skill_load(entry: &Value) -> R<bool> {
 }
 
 fn has_load_hint(line: &[u8]) -> bool {
-    const COMMANDS: [&[u8]; 2] =
-        [b"<command-name>/dev-team</command-name>", b"<command-name>/ai-dev-team:dev-team</command-name>"];
+    const COMMANDS: [&[u8]; 2] = [
+        b"<command-name>/dev-team</command-name>",
+        b"<command-name>/ai-dev-team:dev-team</command-name>",
+    ];
     if COMMANDS.iter().any(|c| contains(line, c)) {
         return true;
     }
@@ -260,7 +287,10 @@ pub fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     if needle.is_empty() || from > hay.len() {
         return None;
     }
-    hay[from..].windows(needle.len()).position(|w| w == needle).map(|i| i + from)
+    hay[from..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|i| i + from)
 }
 
 pub fn rfind(hay: &[u8], needle: &[u8], end: usize) -> Option<usize> {
@@ -277,12 +307,16 @@ pub fn contains(hay: &[u8], needle: &[u8]) -> bool {
 
 /// True when the transcript holds a real dev-team skill load (see is_skill_load).
 pub fn transcript_loads_skill(path: &str) -> R<bool> {
-    let Ok(bytes) = py::read_bytes(path) else { return Ok(false) };
+    let Ok(bytes) = py::read_bytes(path) else {
+        return Ok(false);
+    };
     for line in bytes.split(|b| *b == b'\n') {
         if !has_load_hint(line) {
             continue;
         }
-        let Some(entry) = py::loads_bytes(line) else { continue };
+        let Some(entry) = py::loads_bytes(line) else {
+            continue;
+        };
         if entry.is_object() && is_skill_load(&entry)? {
             return Ok(true);
         }
@@ -333,7 +367,10 @@ pub fn leader_transcript(data: &Data) -> String {
 
 fn with_transcript(data: &Data, transcript: &str) -> Data {
     let mut copy = data.clone();
-    copy.insert("transcript_path".into(), Value::String(transcript.to_string()));
+    copy.insert(
+        "transcript_path".into(),
+        Value::String(transcript.to_string()),
+    );
     copy
 }
 
@@ -352,7 +389,9 @@ pub fn team_session(data: &Data) -> R<bool> {
             return Ok(true);
         }
         // an agent the team started before /ai-dev-team:off keeps every agent rule until it finishes
-        return Ok(started_before_off(data)? && leading_run(&with_transcript(data, &leader), false)?);
+        return Ok(
+            started_before_off(data)? && leading_run(&with_transcript(data, &leader), false)?
+        );
     }
     Ok(false)
 }
@@ -394,7 +433,9 @@ fn first_line_timestamp(data: &Data) -> Option<i64> {
     };
     let line = if line.is_empty() { "{}" } else { line };
     let entry: Value = serde_json::from_str(line).ok()?;
-    let Value::Object(map) = entry else { return None };
+    let Value::Object(map) = entry else {
+        return None;
+    };
     py::ts(&py::str_of_or_empty(map.get("timestamp")))
 }
 
@@ -407,19 +448,26 @@ py_re!(
     r"\bhot[- ]?fix\s+(off|done|over|ended|end)\b|\b(end|stop|finish|no|not|without|don't)\s+(the\s+|a\s+)?hot[- ]?fix\b",
     "I"
 );
-py_re!(DEV_TEAM_PROMPT, r"(^|\s)/((ai-dev-team:)?on|ai-dev-team:continue)(?![\w:-])");
+py_re!(
+    DEV_TEAM_PROMPT,
+    r"(^|\s)/((ai-dev-team:)?on|ai-dev-team:continue)(?![\w:-])"
+);
 
 pub fn hotfix_marker(data: &Data) -> Option<String> {
     let s = session(data);
     if s.is_empty() {
         return None;
     }
-    py::gettempdir().ok().map(|dir| py::join(&dir, &format!("{HOTFIX_PREFIX}{s}")))
+    py::gettempdir()
+        .ok()
+        .map(|dir| py::join(&dir, &format!("{HOTFIX_PREFIX}{s}")))
 }
 
 /// True while the user's hotfix marker for this session stands and is younger than HOTFIX_TTL.
 pub fn hotfix_active(data: &Data, now: Option<f64>) -> bool {
-    let Some(marker) = hotfix_marker(data) else { return false };
+    let Some(marker) = hotfix_marker(data) else {
+        return false;
+    };
     match py::getmtime(&marker) {
         Ok(mtime) => now.filter(|t| *t != 0.0).unwrap_or_else(py::now) - mtime < HOTFIX_TTL,
         Err(_) => false,
@@ -456,8 +504,14 @@ pub fn dev_team_prompt(data: &Data) -> R<bool> {
 // ---------------------------------------------------------------------------------------------------------------
 // hang-up mode
 
-py_re!(HANGUP_ON, r"^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?hangs-up\b");
-py_re!(HANGUP_OFF, r"^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?iam-back\b");
+py_re!(
+    HANGUP_ON,
+    r"^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?hangs-up\b"
+);
+py_re!(
+    HANGUP_OFF,
+    r"^\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-name>)?/(?:ai-dev-team:)?iam-back\b"
+);
 pub const HANGUP_NOTE_HANDOFF: &str = concat!(
     "ai-dev-team: the user typed /hangs-up. Follow the `ai-dev-team:hangs-up` skill now: ask every open requirement, ",
     "in the language of the user's own messages (not English unless they write English), in one round (AskUserQuestion is still allowed during this hand-off), settle approvals and designs, then send the ",
@@ -502,13 +556,22 @@ pub fn write_hangup(data: &Data, state: &str) -> R<()> {
         Some(v) if py::truthy(Some(v)) => v.clone(),
         _ => Value::String(String::new()),
     };
-    write_json(&marker, &py::obj(vec![("state", state.into()), ("since", now_int().into()), ("cwd", cwd)]))
+    write_json(
+        &marker,
+        &py::obj(vec![
+            ("state", state.into()),
+            ("since", now_int().into()),
+            ("cwd", cwd),
+        ]),
+    )
 }
 
 /// UserPromptSubmit: a typed /hangs-up starts the hand-off, a typed /iam-back ends hang-up mode; any other prompt
 /// leaves an active hang-up on. Returns the note to add, or None.
 pub fn hangup_prompt(data: &Data) -> R<Option<&'static str>> {
-    let Some(marker) = hangup_marker(data) else { return Ok(None) };
+    let Some(marker) = hangup_marker(data) else {
+        return Ok(None);
+    };
     let prompt = prompt_of(data);
     if HANGUP_OFF.is_match(&prompt)? {
         let _ = py::remove(&marker);
@@ -538,11 +601,16 @@ pub fn valid_session_id(text: &str) -> R<bool> {
 /// replaced moves over, so an away user's run goes on unattended.
 pub fn hangup_carry(data: &Data) -> R<()> {
     let old = std::env::var("AI_DEV_TEAM_FROM_SESSION").unwrap_or_default();
-    let Some(new) = hangup_marker(data) else { return Ok(()) };
+    let Some(new) = hangup_marker(data) else {
+        return Ok(());
+    };
     if !valid_session_id(&old)? || old == session(data) || py::exists(&new) {
         return Ok(());
     }
-    let _ = std::fs::rename(py::join(&hangup_dir(), &format!("{HANGUP_PREFIX}{old}")), &new);
+    let _ = std::fs::rename(
+        py::join(&hangup_dir(), &format!("{HANGUP_PREFIX}{old}")),
+        &new,
+    );
     Ok(())
 }
 
@@ -561,24 +629,36 @@ pub fn launcher_switch() -> Option<String> {
 
 /// The context size (input + cache tokens) of the last turn in a transcript, read from its end.
 pub fn transcript_context(path: &str) -> R<i128> {
-    let Ok(tail) = py::read_tail(path, 262_144) else { return Ok(0) };
+    let Ok(tail) = py::read_tail(path, 262_144) else {
+        return Ok(0);
+    };
     for raw in py::bytes_splitlines(&tail).into_iter().rev() {
         if !contains(raw, b"\"usage\"") {
             continue;
         }
-        let Some(entry) = py::loads_bytes(raw) else { continue };
-        let Value::Object(entry) = entry else { continue };
+        let Some(entry) = py::loads_bytes(raw) else {
+            continue;
+        };
+        let Value::Object(entry) = entry else {
+            continue;
+        };
         let message = match entry.get("message") {
             Some(m) if py::truthy(Some(m)) => m,
             _ => py::empty_dict(),
         };
-        let Value::Object(message) = message else { continue };
+        let Value::Object(message) = message else {
+            continue;
+        };
         let usage = match message.get("usage") {
             Some(u) if py::truthy(Some(u)) => u,
             _ => continue,
         };
         let mut sum = 0;
-        for k in ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"] {
+        for k in [
+            "input_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        ] {
             let v = py::get(usage, k)?;
             if py::truthy(v) {
                 sum += py::py_int(v.ok_or(Fail)?)?;
@@ -597,7 +677,10 @@ pub fn agent_context(data: &Data) -> R<i128> {
         path = if leader.is_empty() {
             String::new()
         } else {
-            let agent = data.get("agent_id").map(py::py_str).unwrap_or_else(|| "None".into());
+            let agent = data
+                .get("agent_id")
+                .map(py::py_str)
+                .unwrap_or_else(|| "None".into());
             let base = py::drop_tail_chars(&leader, 6);
             py::join_all(&[base, "subagents", &format!("agent-{agent}.jsonl")])
         };
@@ -607,14 +690,20 @@ pub fn agent_context(data: &Data) -> R<i128> {
 
 /// The text of the last assistant message of the main session in the transcript, or ''.
 pub fn last_assistant_text(transcript: &str) -> R<String> {
-    let Ok(text) = py::read_text_ignore(transcript) else { return Ok(String::new()) };
+    let Ok(text) = py::read_text_ignore(transcript) else {
+        return Ok(String::new());
+    };
     let mut last = String::new();
     for line in text.split_inclusive('\n') {
         if !line.contains("\"assistant\"") || !line.contains("\"text\"") {
             continue;
         }
-        let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
-        if !py::is_str(py::get(&entry, "type")?, "assistant") || py::truthy(py::get(&entry, "isSidechain")?) {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if !py::is_str(py::get(&entry, "type")?, "assistant")
+            || py::truthy(py::get(&entry, "isSidechain")?)
+        {
             continue;
         }
         let message = py::or_dict(py::get(&entry, "message")?);
@@ -676,11 +765,15 @@ fn decode_ts(raw: &[u8]) -> R<Option<i64>> {
 /// When the session last came back in a new process (an account switch, a restart after a crash): every agent
 /// of the old process died then, and its meta file still reads as running. 0 when it never did.
 fn restart_time(transcript: &str) -> R<i64> {
-    let Ok(data) = py::read_bytes(transcript) else { return Ok(0) };
+    let Ok(data) = py::read_bytes(transcript) else {
+        return Ok(0);
+    };
     let mut end = data.len();
     // the prompt itself carries the time; a metadata line that repeats it (the last prompt) does not
     loop {
-        let Some(at) = rfind(&data, RESTARTED, end) else { return Ok(0) };
+        let Some(at) = rfind(&data, RESTARTED, end) else {
+            return Ok(0);
+        };
         let start = rfind(&data, b"\n", at).map(|i| i + 1).unwrap_or(0);
         let stop = find(&data, b"\n", at).unwrap_or(data.len());
         if let Some(raw) = timestamp_value(&data[start..stop]) {
@@ -700,7 +793,9 @@ fn rstrip_ascii(s: &[u8]) -> &[u8] {
 
 /// An agent whose run ended without its meta saying so: started before the last restart, or interrupted.
 fn agent_stopped(log: &str, restarted: i64) -> R<bool> {
-    let Ok(bytes) = py::read_bytes(log) else { return Ok(false) };
+    let Ok(bytes) = py::read_bytes(log) else {
+        return Ok(false);
+    };
     let first = match find(&bytes, b"\n", 0) {
         Some(i) => &bytes[..=i],
         None => &bytes[..],
@@ -766,7 +861,10 @@ pub fn running_agents(transcript: &str) -> R<Vec<Running>> {
                 Some(d) if py::truthy(Some(d)) => d.clone(),
                 _ => Value::String(name.clone()),
             };
-            out.push(Running { name, meta: meta.clone() });
+            out.push(Running {
+                name,
+                meta: meta.clone(),
+            });
         }
     }
     Ok(out)
@@ -794,11 +892,15 @@ pub fn checkpoint_armed(transcript: &str) -> R<bool> {
     let mut armed = false;
     for line in text.split_inclusive('\n') {
         if !line.contains("\"tool_use\"")
-            || !["\"ScheduleWakeup\"", "\"CronCreate\"", "\"CronDelete\""].iter().any(|n| line.contains(n))
+            || !["\"ScheduleWakeup\"", "\"CronCreate\"", "\"CronDelete\""]
+                .iter()
+                .any(|n| line.contains(n))
         {
             continue;
         }
-        let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
         // Request copies (`api-request-blob`) repeat earlier tool calls without a timestamp.
         if !py::is_str(py::get(&entry, "type")?, "assistant") {
             continue;
@@ -821,7 +923,11 @@ pub fn checkpoint_armed(transcript: &str) -> R<bool> {
                     match started {
                         Some(t) if t != 0 => {
                             let delay = py::get(args, "delaySeconds")?;
-                            let delay = if py::truthy(delay) { py::py_float(delay.ok_or(Fail)?)? } else { 0.0 };
+                            let delay = if py::truthy(delay) {
+                                py::py_float(delay.ok_or(Fail)?)?
+                            } else {
+                                0.0
+                            };
                             t as f64 + delay + 60.0 > now
                         }
                         _ => false,
@@ -829,7 +935,8 @@ pub fn checkpoint_armed(transcript: &str) -> R<bool> {
                 };
             } else if py::is_str(b.get("name"), "CronCreate") {
                 // a one-shot cron is armed until its first fire time; a recurring one until deleted
-                let recurring_false = matches!(py::get(args, "recurring")?, Some(Value::Bool(false)));
+                let recurring_false =
+                    matches!(py::get(args, "recurring")?, Some(Value::Bool(false)));
                 armed = if !recurring_false {
                     true
                 } else {
@@ -924,15 +1031,24 @@ pub fn cron_fired(expr: &str, started: f64, now: f64) -> bool {
     if now - started > 7.0 * 86400.0 {
         return true;
     }
-    let (minute, hour, dom, month, dow) = (&parsed[0], &parsed[1], &parsed[2], &parsed[3], &parsed[4]);
+    let (minute, hour, dom, month, dow) =
+        (&parsed[0], &parsed[1], &parsed[2], &parsed[3], &parsed[4]);
     let either = fields[2] != "*" && fields[4] != "*";
     let mut t = ((started as i64).div_euclid(60) + 1) * 60;
     while (t + 60) as f64 <= now {
         let tm = py::localtime(t as f64);
         let in_dom = dom.has(i128::from(tm.mday));
         let in_dow = dow.has_mod7(i128::from((tm.wday + 1) % 7));
-        let day_ok = if either { in_dom || in_dow } else { in_dom && in_dow };
-        if minute.has(i128::from(tm.min)) && hour.has(i128::from(tm.hour)) && month.has(i128::from(tm.mon)) && day_ok {
+        let day_ok = if either {
+            in_dom || in_dow
+        } else {
+            in_dom && in_dow
+        };
+        if minute.has(i128::from(tm.min))
+            && hour.has(i128::from(tm.hour))
+            && month.has(i128::from(tm.mon))
+            && day_ok
+        {
             return true;
         }
         t += 60;
@@ -943,27 +1059,40 @@ pub fn cron_fired(expr: &str, started: f64, now: f64) -> bool {
 // ---------------------------------------------------------------------------------------------------------------
 // end-of-run cleanup
 
-py_re!(END_CLEAN_CALL, r#"rule-checks\.sh["\']?\s+end-clean\b[^\n]*--fix"#);
+py_re!(
+    END_CLEAN_CALL,
+    r#"rule-checks\.sh["\']?\s+end-clean\b[^\n]*--fix"#
+);
 
 /// True when a Bash call ran `rule-checks.sh end-clean … --fix` after the previous 🏁 report (the one being sent
 /// now is not counted as previous).
 pub fn end_clean_ran(transcript: &str) -> R<bool> {
-    let Ok(text) = py::read_text_ignore(transcript) else { return Ok(true) };
+    let Ok(text) = py::read_text_ignore(transcript) else {
+        return Ok(true);
+    };
     let mut events: Vec<&str> = Vec::new();
     for line in text.split_inclusive('\n') {
         if !line.contains("\"assistant\"")
-            || !(line.contains("end-clean") || line.contains('🏁') || line.contains("\\ud83c\\udfc1"))
+            || !(line.contains("end-clean")
+                || line.contains('🏁')
+                || line.contains("\\ud83c\\udfc1"))
         {
             continue;
         }
-        let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
-        if !py::is_str(py::get(&entry, "type")?, "assistant") || py::truthy(py::get(&entry, "isSidechain")?) {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if !py::is_str(py::get(&entry, "type")?, "assistant")
+            || py::truthy(py::get(&entry, "isSidechain")?)
+        {
             continue;
         }
         let message = py::or_dict(py::get(&entry, "message")?);
         for block in py::iter_items(py::get(message, "content")?)? {
             let Value::Object(b) = block else { continue };
-            if py::is_str(b.get("type"), "text") && py::py_lstrip(&py::str_of_or_empty(b.get("text"))).starts_with('🏁') {
+            if py::is_str(b.get("type"), "text")
+                && py::py_lstrip(&py::str_of_or_empty(b.get("text"))).starts_with('🏁')
+            {
                 events.push("final");
             } else if py::is_str(b.get("type"), "tool_use") && py::is_str(b.get("name"), "Bash") {
                 let input = py::or_dict(b.get("input"));
@@ -1001,7 +1130,10 @@ pub const HANDOFF_LAUNCHER: &str = concat!(
 );
 
 fn leader_context_marker(data: &Data) -> R<String> {
-    Ok(py::join(&py::gettempdir()?, &format!("{CONTEXT_PREFIX}{}-leader", session(data))))
+    Ok(py::join(
+        &py::gettempdir()?,
+        &format!("{CONTEXT_PREFIX}{}-leader", session(data)),
+    ))
 }
 
 fn hangup_blocks_handoff(data: &Data) -> bool {
@@ -1025,8 +1157,16 @@ pub fn handoff_nudge(data: &Data, transcript: &str, out: &mut Out) -> R<bool> {
     if py::write_text(&marker, "").is_err() {
         return Ok(false);
     }
-    let tail = if launcher_switch().is_some() { HANDOFF_LAUNCHER } else { HANDOFF_PLAIN };
-    let reason = format!("{}{}", HANDOFF_REASON.replace("{k}", &(size.div_euclid(1000)).to_string()), tail);
+    let tail = if launcher_switch().is_some() {
+        HANDOFF_LAUNCHER
+    } else {
+        HANDOFF_PLAIN
+    };
+    let reason = format!(
+        "{}{}",
+        HANDOFF_REASON.replace("{k}", &(size.div_euclid(1000)).to_string()),
+        tail
+    );
     out.block(&reason);
     Ok(true)
 }
@@ -1049,7 +1189,11 @@ pub fn drain_denied(data: &Data) -> R<Option<i128>> {
         return Ok(None);
     }
     let size = transcript_context(&py::str_of_or_empty(data.get("transcript_path")))?;
-    Ok(if size >= DRAIN_LIMIT { Some(size.div_euclid(1000)) } else { None })
+    Ok(if size >= DRAIN_LIMIT {
+        Some(size.div_euclid(1000))
+    } else {
+        None
+    })
 }
 
 pub const HANDOFF_WAIT: &str = concat!(
@@ -1062,7 +1206,9 @@ pub const HANDOFF_WAIT: &str = concat!(
 /// fresh session (mode `clear`) that resumes the run from the board; with agents still running, the turn goes back
 /// naming them. Returns True when the Stop is handled (request written or turn sent back).
 pub fn launcher_handoff(data: &Data, out: &mut Out) -> R<bool> {
-    let Some(switch) = launcher_switch() else { return Ok(false) };
+    let Some(switch) = launcher_switch() else {
+        return Ok(false);
+    };
     let transcript = py::str_or(data.get("transcript_path"), "")?;
     let s = session(data);
     if !transcript.ends_with(".jsonl") || !valid_session_id(&s)? {
@@ -1078,7 +1224,10 @@ pub fn launcher_handoff(data: &Data, out: &mut Out) -> R<bool> {
         out.block(&HANDOFF_WAIT.replace("{names}", &join_names(&running, usize::MAX)?));
         return Ok(true);
     }
-    let account = std::env::var("AI_DEV_TEAM_ACCOUNT").ok().filter(|a| !a.is_empty()).unwrap_or_else(|| "default".into());
+    let account = std::env::var("AI_DEV_TEAM_ACCOUNT")
+        .ok()
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| "default".into());
     let request = py::obj(vec![
         ("account", account.into()),
         ("session", s.into()),

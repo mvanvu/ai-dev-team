@@ -89,16 +89,31 @@ pub fn translate(pattern: &str, flags: &str) -> String {
 }
 
 pub fn build(pattern: &str) -> Option<Regex> {
-    RegexBuilder::new(pattern).backtrack_limit(50_000_000).build().ok()
+    RegexBuilder::new(pattern)
+        .backtrack_limit(50_000_000)
+        .build()
+        .ok()
 }
 
 impl Re {
     pub const fn new(pattern: &'static str, flags: &'static str) -> Self {
-        Re { pattern, flags, search: OnceLock::new(), anchored: OnceLock::new(), full: OnceLock::new() }
+        Re {
+            pattern,
+            flags,
+            search: OnceLock::new(),
+            anchored: OnceLock::new(),
+            full: OnceLock::new(),
+        }
     }
 
-    fn get<'a>(&'a self, cell: &'a OnceLock<Option<Regex>>, wrap: fn(&str) -> String) -> R<&'a Regex> {
-        cell.get_or_init(|| build(&wrap(&translate(self.pattern, self.flags)))).as_ref().ok_or(Fail)
+    fn get<'a>(
+        &'a self,
+        cell: &'a OnceLock<Option<Regex>>,
+        wrap: fn(&str) -> String,
+    ) -> R<&'a Regex> {
+        cell.get_or_init(|| build(&wrap(&translate(self.pattern, self.flags))))
+            .as_ref()
+            .ok_or(Fail)
     }
 
     fn searcher(&self) -> R<&Regex> {
@@ -122,7 +137,9 @@ impl Re {
 
     /// `pattern.match(text)`: anchored at the start.
     pub fn match_start<'t>(&self, text: &'t str) -> R<Option<Captures<'t>>> {
-        self.get(&self.anchored, anchor)?.captures(text).map_err(|_| Fail)
+        self.get(&self.anchored, anchor)?
+            .captures(text)
+            .map_err(|_| Fail)
     }
 
     pub fn fullmatch(&self, text: &str) -> R<bool> {
@@ -177,7 +194,9 @@ pub fn finditer<'t>(re: &Regex, text: &'t str) -> R<Vec<Captures<'t>>> {
     let mut pos = 0;
     let mut last_empty_at: Option<usize> = None;
     while pos <= text.len() {
-        let Some(caps) = re.captures_from_pos(text, pos).map_err(|_| Fail)? else { break };
+        let Some(caps) = re.captures_from_pos(text, pos).map_err(|_| Fail)? else {
+            break;
+        };
         let Some(m) = caps.get(0) else { break };
         if m.start() == m.end() && last_empty_at == Some(m.start()) {
             match text[pos..].chars().next() {

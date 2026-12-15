@@ -82,7 +82,9 @@ pub fn abspath(path: &str) -> String {
     if path.starts_with('/') {
         return normpath(path);
     }
-    let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "/".into());
+    let cwd = std::env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "/".into());
     normpath(&join(&cwd, path))
 }
 
@@ -121,7 +123,15 @@ pub fn splitlines(text: &str) -> Vec<&str> {
     while let Some((i, c)) = chars.next() {
         let boundary = matches!(
             c,
-            '\n' | '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}'
+            '\n' | '\r'
+                | '\x0b'
+                | '\x0c'
+                | '\x1c'
+                | '\x1d'
+                | '\x1e'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}'
         );
         if boundary {
             out.push(&text[start..i]);
@@ -171,7 +181,11 @@ pub fn expanduser(path: &str) -> String {
     if path == "~" || path.starts_with("~/") {
         if let Some(home) = std::env::var_os("HOME") {
             let home = home.to_string_lossy().into_owned();
-            let home = if home.len() > 1 { home.trim_end_matches('/').to_string() } else { home };
+            let home = if home.len() > 1 {
+                home.trim_end_matches('/').to_string()
+            } else {
+                home
+            };
             return format!("{home}{}", &path[1..]);
         }
     }
@@ -180,7 +194,11 @@ pub fn expanduser(path: &str) -> String {
 
 /// `repr()` of a Python str.
 pub fn repr(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') { '"' } else { '\'' };
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
     let mut out = String::new();
     out.push(quote);
     for c in text.chars() {
@@ -193,7 +211,9 @@ pub fn repr(text: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32))
+            }
             c => out.push(c),
         }
     }
@@ -254,7 +274,9 @@ pub fn fnmatch(name: &str, pattern: &str) -> bool {
         hit != negate
     }
     fn go(n: &[char], p: &[char]) -> bool {
-        let Some(&first) = p.first() else { return n.is_empty() };
+        let Some(&first) = p.first() else {
+            return n.is_empty();
+        };
         match first {
             '*' => {
                 let rest = &p[1..];
@@ -262,7 +284,9 @@ pub fn fnmatch(name: &str, pattern: &str) -> bool {
             }
             '?' => !n.is_empty() && go(&n[1..], &p[1..]),
             '[' => match set_end(p, 0) {
-                Some(end) => !n.is_empty() && in_set(&p[1..end], n[0]) && go(&n[1..], &p[end + 1..]),
+                Some(end) => {
+                    !n.is_empty() && in_set(&p[1..end], n[0]) && go(&n[1..], &p[end + 1..])
+                }
                 None => n.first() == Some(&'[') && go(&n[1..], &p[1..]),
             },
             c => n.first() == Some(&c) && go(&n[1..], &p[1..]),
@@ -277,7 +301,10 @@ pub fn round_half_even(x: f64) -> i64 {
 }
 
 pub fn now_secs() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 pub fn mtime(path: &str) -> f64 {
@@ -325,13 +352,18 @@ impl IsoTime {
 }
 
 fn digits(s: &str) -> Option<i64> {
-    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten()
+    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| s.parse().ok())
+        .flatten()
 }
 
 pub fn parse_iso(text: &str) -> Option<IsoTime> {
     let (date, rest) = if text.len() >= 10 && text.as_bytes().get(4) == Some(&b'-') {
         (&text[..10], &text[10..])
-    } else if text.len() >= 8 && text.is_char_boundary(8) && text[..8].bytes().all(|b| b.is_ascii_digit()) {
+    } else if text.len() >= 8
+        && text.is_char_boundary(8)
+        && text[..8].bytes().all(|b| b.is_ascii_digit())
+    {
         (&text[..8], &text[8..])
     } else {
         return None;
@@ -340,9 +372,17 @@ pub fn parse_iso(text: &str) -> Option<IsoTime> {
         if date.as_bytes()[7] != b'-' {
             return None;
         }
-        (digits(&date[..4])?, digits(&date[5..7])?, digits(&date[8..10])?)
+        (
+            digits(&date[..4])?,
+            digits(&date[5..7])?,
+            digits(&date[8..10])?,
+        )
     } else {
-        (digits(&date[..4])?, digits(&date[4..6])?, digits(&date[6..8])?)
+        (
+            digits(&date[..4])?,
+            digits(&date[4..6])?,
+            digits(&date[6..8])?,
+        )
     };
     if y < 1 || !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) {
         return None;
@@ -368,7 +408,10 @@ pub fn parse_iso(text: &str) -> Option<IsoTime> {
         let parts: Vec<&str> = if main.contains(':') {
             main.split(':').collect()
         } else {
-            main.as_bytes().chunks(2).map(|c| std::str::from_utf8(c).unwrap_or("")).collect()
+            main.as_bytes()
+                .chunks(2)
+                .map(|c| std::str::from_utf8(c).unwrap_or(""))
+                .collect()
         };
         if parts.is_empty() || parts.len() > 3 || parts.iter().any(|p| p.len() != 2) {
             return None;
@@ -399,7 +442,10 @@ pub fn parse_iso(text: &str) -> Option<IsoTime> {
             let tparts: Vec<&str> = if body.contains(':') {
                 body.split(':').collect()
             } else {
-                body.as_bytes().chunks(2).map(|c| std::str::from_utf8(c).unwrap_or("")).collect()
+                body.as_bytes()
+                    .chunks(2)
+                    .map(|c| std::str::from_utf8(c).unwrap_or(""))
+                    .collect()
             };
             if tparts.is_empty() || tparts.len() > 3 || tparts.iter().any(|p| p.len() != 2) {
                 return None;
@@ -447,6 +493,7 @@ pub fn local_offset(_wall: f64) -> i64 {
     0
 }
 
+#[cfg(unix)]
 fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;

@@ -4,7 +4,10 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now_ms() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date.
@@ -222,8 +225,16 @@ mod win {
     extern "system" {
         pub fn FileTimeToSystemTime(ft: *const u64, st: *mut SystemTime) -> i32;
         pub fn SystemTimeToFileTime(st: *const SystemTime, ft: *mut u64) -> i32;
-        pub fn SystemTimeToTzSpecificLocalTime(tz: *const u8, utc: *const SystemTime, local: *mut SystemTime) -> i32;
-        pub fn TzSpecificLocalTimeToSystemTime(tz: *const u8, local: *const SystemTime, utc: *mut SystemTime) -> i32;
+        pub fn SystemTimeToTzSpecificLocalTime(
+            tz: *const u8,
+            utc: *const SystemTime,
+            local: *mut SystemTime,
+        ) -> i32;
+        pub fn TzSpecificLocalTimeToSystemTime(
+            tz: *const u8,
+            local: *const SystemTime,
+            utc: *mut SystemTime,
+        ) -> i32;
     }
     pub const EPOCH_DIFF: i64 = 11_644_473_600;
 }
@@ -291,7 +302,9 @@ pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
 }
 
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
 /// when a window resets, on the local clock: "3:40 PM", "tomorrow 9:00 AM", "Mon 9:00 AM", "Dec 17 9:00 AM"
 pub fn reset_clock(resets_ms: Option<f64>, now: f64) -> String {
@@ -302,8 +315,14 @@ pub fn reset_clock(resets_ms: Option<f64>, now: f64) -> String {
         return String::new();
     };
     let hour12 = if at.hour % 12 == 0 { 12 } else { at.hour % 12 };
-    let clock = format!("{}:{:02} {}", hour12, at.minute, if at.hour < 12 { "AM" } else { "PM" });
-    let days = days_from_civil(at.year, at.month, at.day) - days_from_civil(cur.year, cur.month, cur.day);
+    let clock = format!(
+        "{}:{:02} {}",
+        hour12,
+        at.minute,
+        if at.hour < 12 { "AM" } else { "PM" }
+    );
+    let days =
+        days_from_civil(at.year, at.month, at.day) - days_from_civil(cur.year, cur.month, cur.day);
     if days <= 0 {
         clock
     } else if days == 1 {
@@ -323,7 +342,10 @@ mod tests {
     fn stamps_parse_as_python() {
         assert_eq!(parse_ms("1970-01-01T00:00:00Z"), Some(0.0));
         assert_eq!(parse_ms("2999-01-01T00:00:00Z"), Some(32_472_144_000_000.0));
-        assert_eq!(parse_ms("2025-12-17T09:00:00.5+01:00"), Some(1_765_958_400_500.0));
+        assert_eq!(
+            parse_ms("2025-12-17T09:00:00.5+01:00"),
+            Some(1_765_958_400_500.0)
+        );
         assert_eq!(parse_ms("None"), None);
         assert_eq!(parse_ms("2025-02-30T00:00:00Z"), None);
         assert_eq!(parse_ms("20251217T090000Z"), Some(1_765_962_000_000.0));

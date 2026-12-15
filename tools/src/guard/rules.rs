@@ -10,7 +10,10 @@ use serde_json::Value;
 
 pub const ALLOWED_DIRS: &[&str] = &[".ai-dev-team", ".claude"];
 
-py_re!(IN_PLACE, r"\bsed\s+(-[a-zA-Z]*\s+)*-i|\bperl\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*i");
+py_re!(
+    IN_PLACE,
+    r"\bsed\s+(-[a-zA-Z]*\s+)*-i|\bperl\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*i"
+);
 py_re!(
     GIT_WRITES,
     r"\bgit\s+(checkout\s+--|restore\s+(?!--staged)|stash\b(?!\s+(list|show)\b)|apply\b(?!\s+--(check|stat|numstat|summary)\b))"
@@ -53,7 +56,11 @@ fn shared_advice(rule: &str) -> &'static str {
     }
 }
 
-py_re!(WAIT_LOOP, r"\b(while|until|for)\b[^;\n]*[;\n]?\s*do\b(?:(?!\bdone\b).)*?\bsleep\b", "S");
+py_re!(
+    WAIT_LOOP,
+    r"\b(while|until|for)\b[^;\n]*[;\n]?\s*do\b(?:(?!\bdone\b).)*?\bsleep\b",
+    "S"
+);
 pub const WAIT_REASON: &str = concat!(
     "ai-dev-team guard (BASE-14, COST-3): a loop with `sleep` that waits on another process or a file is not allowed ",
     "(a `pgrep -f` loop can match its own command line and never end). Run the command itself through ",
@@ -79,7 +86,11 @@ py_re!(
     TEAM_WRITE,
     r"(>>?|\btee\b)[^;&|\n]*(\.ai-dev-team|TEAM_WS|TEAM_STATE)|\.ai-dev-team[^;&|\n]*&&[^;|\n]*(>>?|\btee\b)"
 );
-py_re!(QUOTED_HEREDOC, r#"<<-?\s*(['\"])(\w+)\1.*?\n\2[ \t]*(\n|$)"#, "S");
+py_re!(
+    QUOTED_HEREDOC,
+    r#"<<-?\s*(['\"])(\w+)\1.*?\n\2[ \t]*(\n|$)"#,
+    "S"
+);
 py_re!(SINGLE_QUOTED, r"'[^']*'");
 pub const SUBST_REASON: &str = concat!(
     "ai-dev-team guard: this command writes into the team files while the shell still expands a backtick in it, ",
@@ -87,8 +98,14 @@ pub const SUBST_REASON: &str = concat!(
     "Write board, notes and decisions with the Edit tool, or a heredoc with a quoted delimiter (<<'EOF'); ",
     "put a time from `date` in a variable first: t=$(date +%H:%M); then use \"$t\" outside the quoted text."
 );
-py_re!(SCRIPT_TARGET, r"(?:>|\btee\s+(?:-a\s+)?)\s*([^\s;&|<>]+\.(?:mjs|cjs|js|ts|py))\b");
-py_re!(BROWSER_SCRIPT, r"playwright|chromium\.launch|webkit\.launch");
+py_re!(
+    SCRIPT_TARGET,
+    r"(?:>|\btee\s+(?:-a\s+)?)\s*([^\s;&|<>]+\.(?:mjs|cjs|js|ts|py))\b"
+);
+py_re!(
+    BROWSER_SCRIPT,
+    r"playwright|chromium\.launch|webkit\.launch"
+);
 pub const SCRIPT_REASON: &str = concat!(
     "ai-dev-team guard (COST-13, qa-verification browser-testing P.1): this task folder already has browser scripts ",
     "written in the last 90 minutes. Extend one of them to take a list of flows or states (one browser launch, one ",
@@ -101,9 +118,15 @@ py_re!(
         r#"|['\"]?:(?:/|\(top\))['\"]?(?=\s|$))"#
     )
 );
-py_re!(COMMIT_ALL, r"\bgit\s+commit\b[^;&|\n]*?\s(-[a-zA-Z]*a[a-zA-Z]*\b|--all\b)");
+py_re!(
+    COMMIT_ALL,
+    r"\bgit\s+commit\b[^;&|\n]*?\s(-[a-zA-Z]*a[a-zA-Z]*\b|--all\b)"
+);
 py_re!(QUOTED_TEXT, r#"'[^']*'|\"(?:\\.|[^\"\\])*\""#);
-py_re!(STAGE_LIST, r"\bgit\s+add\b[^;&|\n]*--pathspec-from-file|\bxargs\b[^|;&\n]*\bgit\s+add\b");
+py_re!(
+    STAGE_LIST,
+    r"\bgit\s+add\b[^;&|\n]*--pathspec-from-file|\bxargs\b[^|;&\n]*\bgit\s+add\b"
+);
 py_re!(
     GIT_GLOBAL,
     r"\bgit((?:\s+(?:-C\s+\S+|-c\s+\S+|--git-dir(?:=|\s+)\S+|--work-tree(?:=|\s+)\S+|--no-pager|-P|--literal-pathspecs))+)(?=\s)"
@@ -135,7 +158,10 @@ fn plugin_root() -> String {
     }
     std::env::current_exe()
         .ok()
-        .and_then(|p| p.to_str().map(|s| py::dirname(&py::dirname(&py::dirname(s)))))
+        .and_then(|p| {
+            p.to_str()
+                .map(|s| py::dirname(&py::dirname(&py::dirname(s))))
+        })
         .unwrap_or_default()
 }
 
@@ -223,10 +249,19 @@ fn cwd_or<'a>(data: &'a Data, default: &'a str) -> R<&'a str> {
 // the run root and project files
 
 fn find_root(start: &str) -> R<Option<String>> {
-    let start = if start.is_empty() { py::getcwd()? } else { start.to_string() };
+    let start = if start.is_empty() {
+        py::getcwd()?
+    } else {
+        start.to_string()
+    };
     let mut path = py::abspath(&start)?;
     loop {
-        if py::isfile(&py::join_all(&[&path, ".ai-dev-team", "workspace", "02_tasks.md"])) {
+        if py::isfile(&py::join_all(&[
+            &path,
+            ".ai-dev-team",
+            "workspace",
+            "02_tasks.md",
+        ])) {
             return Ok(Some(path));
         }
         let parent = py::dirname(&path);
@@ -312,20 +347,33 @@ fn git_common(tree: &str) -> R<Option<String>> {
     if py::isdir(&dot) {
         return Ok(Some(py::abspath(&dot)?));
     }
-    let Some(text) = read_optional(&dot)? else { return Ok(None) };
-    let Some(caps) = GITDIR_LINE.match_start(py::py_strip(&text))? else { return Ok(None) };
+    let Some(text) = read_optional(&dot)? else {
+        return Ok(None);
+    };
+    let Some(caps) = GITDIR_LINE.match_start(py::py_strip(&text))? else {
+        return Ok(None);
+    };
     let gitdir = py::abspath(&py::join(tree, &first_group(&caps)))?;
-    let Some(common) = read_optional(&py::join(&gitdir, "commondir"))? else { return Ok(None) };
-    Ok(Some(py::abspath(&py::join(&gitdir, py::py_strip(&common)))?))
+    let Some(common) = read_optional(&py::join(&gitdir, "commondir"))? else {
+        return Ok(None);
+    };
+    Ok(Some(py::abspath(&py::join(
+        &gitdir,
+        py::py_strip(&common),
+    ))?))
 }
 
 /// True for a linked worktree of the run's own repository (its `.git` file points into the root's git dir).
 fn run_worktree(tree: Option<&str>, root: &str) -> R<bool> {
-    let Some(tree) = tree.filter(|t| !t.is_empty()) else { return Ok(false) };
+    let Some(tree) = tree.filter(|t| !t.is_empty()) else {
+        return Ok(false);
+    };
     if tree == root || !py::isfile(&py::join(tree, ".git")) {
         return Ok(false);
     }
-    let Some(common) = git_common(root)? else { return Ok(false) };
+    let Some(common) = git_common(root)? else {
+        return Ok(false);
+    };
     Ok(git_common(tree)? == Some(common))
 }
 
@@ -353,14 +401,17 @@ fn in_team_dirs(target: &str, root: &str) -> R<bool> {
 
 pub fn edit_denied(data: &Data, root: &str) -> R<bool> {
     let ti = tool_input(data);
-    let Some(target) = either(ti, "file_path", "notebook_path")? else { return Ok(false) };
+    let Some(target) = either(ti, "file_path", "notebook_path")? else {
+        return Ok(false);
+    };
     let target = py::str_or(Some(target), "")?;
     let target = py::abspath(&py::join(cwd_or(data, root)?, target))?;
     if !project_file(&target, root, false)? {
         return Ok(false);
     }
     if tool_is(data, "Edit") && target.ends_with(".md") {
-        let size = py::py_len(py::get(ti, "old_string")?)? + py::py_len(py::get(ti, "new_string")?)?;
+        let size =
+            py::py_len(py::get(ti, "old_string")?)? + py::py_len(py::get(ti, "new_string")?)?;
         if size <= 400 {
             return Ok(false);
         }
@@ -369,7 +420,9 @@ pub fn edit_denied(data: &Data, root: &str) -> R<bool> {
 }
 
 fn tool_target(data: &Data) -> R<Option<String>> {
-    let Some(target) = either(tool_input(data), "file_path", "notebook_path")? else { return Ok(None) };
+    let Some(target) = either(tool_input(data), "file_path", "notebook_path")? else {
+        return Ok(None);
+    };
     let cwd = match data.get("cwd") {
         Some(v) if py::truthy(Some(v)) => py::str_or(Some(v), "")?.to_string(),
         _ => py::getcwd()?,
@@ -387,10 +440,19 @@ py_re!(
     r#"(?:\$\{?|\bprintenv\s+|\benviron\b[^\n]{0,8}?[\'"]|\bgetenv\s*\(\s*[\'"]|\benv\.)AI_DEV_TEAM_(?:SWITCH|ROOT|STATE)\b"#
 );
 // an account's links to the shared Claude folder: plugin scripts (a skill's base directory) and the session's memory
-py_re!(ACCOUNTS_SHARED, r"[\\/]+[A-Za-z0-9][A-Za-z0-9_.-]{0,31}[\\/]+(?:plugins|projects)(?:[\\/]|$)");
+py_re!(
+    ACCOUNTS_SHARED,
+    r"[\\/]+[A-Za-z0-9][A-Za-z0-9_.-]{0,31}[\\/]+(?:plugins|projects)(?:[\\/]|$)"
+);
 // what climbs from a shared link back into the account folder: a `..` path step (a `./...` package pattern is none)
-py_re!(ACCOUNTS_CLIMB, r#"(?:^|(?<=[\s/\\\'"=:;(]))\.\.(?=$|[\s/\\\'";)&|])|\bdirname\b"#);
-py_re!(STATE_DIRS, r"\.local[\\/]+state[\\/]+ai-dev-team[\\/]+(?:team|hang-up)(?![\w.-])");
+py_re!(
+    ACCOUNTS_CLIMB,
+    r#"(?:^|(?<=[\s/\\\'"=:;(]))\.\.(?=$|[\s/\\\'";)&|])|\bdirname\b"#
+);
+py_re!(
+    STATE_DIRS,
+    r"\.local[\\/]+state[\\/]+ai-dev-team[\\/]+(?:team|hang-up)(?![\w.-])"
+);
 
 pub const STATE_REASON: &str = concat!(
     "ai-dev-team guard: the session's team switch and hang-up marker are set only by the user's own /ai-dev-team:on, ",
@@ -421,7 +483,8 @@ pub const HOTFIX_NOTE_ON: &str = concat!(
     "Normal care still applies: keep the change small, run the related tests and verify the fix; when a run is open, ",
     "add one line to decisions.md naming the hotfix and its files."
 );
-pub const HOTFIX_NOTE_OFF: &str = "ai-dev-team: hotfix ended; the leader guard applies again for this session.";
+pub const HOTFIX_NOTE_OFF: &str =
+    "ai-dev-team: hotfix ended; the leader guard applies again for this session.";
 
 fn joined_fields(ti: &Value, keys: &[&str]) -> R<String> {
     let mut parts = Vec::new();
@@ -432,8 +495,13 @@ fn joined_fields(ti: &Value, keys: &[&str]) -> R<String> {
 }
 
 pub fn accounts_touched(data: &Data) -> R<bool> {
-    let Some(ti @ Value::Object(_)) = data.get("tool_input") else { return Ok(false) };
-    let text = joined_fields(ti, &["command", "file_path", "notebook_path", "path", "pattern"])?;
+    let Some(ti @ Value::Object(_)) = data.get("tool_input") else {
+        return Ok(false);
+    };
+    let text = joined_fields(
+        ti,
+        &["command", "file_path", "notebook_path", "path", "pattern"],
+    )?;
     if ACCOUNTS_ENV.is_match(&text)? {
         return Ok(true);
     }
@@ -461,7 +529,9 @@ pub fn marker_touched(data: &Data) -> R<bool> {
 
 pub fn hangup_marker_touched(data: &Data) -> R<bool> {
     // malformed input is judged by the rules below
-    let Some(ti @ Value::Object(_)) = data.get("tool_input") else { return Ok(false) };
+    let Some(ti @ Value::Object(_)) = data.get("tool_input") else {
+        return Ok(false);
+    };
     let text = joined_fields(ti, &["command", "file_path", "notebook_path"])?;
     Ok(text.contains(HANGUP_PREFIX) || text.contains(TEAM_PREFIX) || STATE_DIRS.is_match(&text)?)
 }
@@ -486,8 +556,14 @@ pub fn context_nudge(data: &Data) -> R<Option<i128>> {
     {
         return Ok(None);
     }
-    let agent = data.get("agent_id").map(py::py_str).unwrap_or_else(|| "None".into());
-    let marker = py::join(&py::gettempdir()?, &format!("{CONTEXT_PREFIX}{}-{agent}", session(data)));
+    let agent = data
+        .get("agent_id")
+        .map(py::py_str)
+        .unwrap_or_else(|| "None".into());
+    let marker = py::join(
+        &py::gettempdir()?,
+        &format!("{CONTEXT_PREFIX}{}-{agent}", session(data)),
+    );
     if py::exists(&marker) {
         return Ok(None);
     }
@@ -520,14 +596,25 @@ pub fn shared_tree_match(data: &Data, agent: bool) -> R<Option<(String, String)>
     let (command, _) = strip_git_globals(command_of(data)?)?;
     let command = shell::strip_data(&command)?;
     if let Some(m) = SHARED_TREE.search(&command)? {
-        let rule = SHARED_RULES.iter().find(|name| m.name(name).is_some()).copied().unwrap_or("BASE_11").replace('_', "-");
+        let rule = SHARED_RULES
+            .iter()
+            .find(|name| m.name(name).is_some())
+            .copied()
+            .unwrap_or("BASE_11")
+            .replace('_', "-");
         let whole = m.get(0).ok_or(Fail)?;
         let raw = whole.as_str();
-        if raw.trim_end_matches([' ', '\t', '\n', ';', ')']).ends_with('&') {
+        if raw
+            .trim_end_matches([' ', '\t', '\n', ';', ')'])
+            .ends_with('&')
+        {
             let amp = raw.rfind('&').ok_or(Fail)?;
             let line = &command[..whole.start() + amp + 1];
             let line = &line[line.rfind('\n').map(|i| i + 1).unwrap_or(0)..];
-            return Ok(Some((rule, py::py_strip(py::tail_chars(line, 60)).to_string())));
+            return Ok(Some((
+                rule,
+                py::py_strip(py::tail_chars(line, 60)).to_string(),
+            )));
         }
         let mut end = whole.end();
         let bytes = command.as_bytes();
@@ -553,15 +640,27 @@ pub fn shared_reason(found: &(String, String)) -> R<String> {
     let (rule, fragment) = found;
     let mut advice = shared_advice(rule).to_string();
     if rule == "BASE-24" && FILE_GIT.match_start(fragment)?.is_some() {
-        advice.push_str(" To move, delete or add files, use plain mv/rm with an explicit file list (BASE-11).");
+        advice.push_str(
+            " To move, delete or add files, use plain mv/rm with an explicit file list (BASE-11).",
+        );
     }
-    Ok(fill(SHARED_REASON, &[("rule", rule), ("fragment", &fragment.replace('`', "'")), ("advice", &advice)]))
+    Ok(fill(
+        SHARED_REASON,
+        &[
+            ("rule", rule),
+            ("fragment", &fragment.replace('`', "'")),
+            ("advice", &advice),
+        ],
+    ))
 }
 
 /// Leader `git add` of everything or of a folder: only a task's own files are staged (BASE-7).
 pub fn stage_denied(data: &Data, root: &str) -> R<bool> {
     let (command, cdir) = strip_git_globals(command_of(data)?)?;
-    if STAGE_ALL.is_match(&command)? || STAGE_STATUS.is_match(&command)? || STAGE_LIST.is_match(&command)? {
+    if STAGE_ALL.is_match(&command)?
+        || STAGE_STATUS.is_match(&command)?
+        || STAGE_LIST.is_match(&command)?
+    {
         return Ok(true);
     }
     if COMMIT_ALL.is_match(&QUOTED_TEXT.sub_str(&command, "''")?)? {
@@ -585,7 +684,9 @@ pub fn stage_denied(data: &Data, root: &str) -> R<bool> {
             }
             let path = py::join(&base, arg);
             let rel = py::relpath(&py::abspath(&path)?, root)?;
-            if py::isdir(&path) && (rel.starts_with("..") || !ALLOWED_DIRS.contains(&py::first_part(&rel))) {
+            if py::isdir(&path)
+                && (rel.starts_with("..") || !ALLOWED_DIRS.contains(&py::first_part(&rel)))
+            {
                 return Ok(true);
             }
         }
@@ -602,7 +703,10 @@ pub const STAGE_REASON: &str = concat!(
     "Reaching a denied effect another way counts as resending the denied call (BASE-34)."
 );
 
-py_re!(MERGE_STEP, r"\bgit\s+merge(?![-\w])(?!\s+--(?:abort|quit|continue)\b)");
+py_re!(
+    MERGE_STEP,
+    r"\bgit\s+merge(?![-\w])(?!\s+--(?:abort|quit|continue)\b)"
+);
 pub const CHAINED_MERGE_REASON: &str = concat!(
     "ai-dev-team leader guard: one `git merge` per command (verdict gate item 32). Merge the main branch into ",
     "the worktree first, check it exited clean (`git -C <worktree> diff --name-only --diff-filter=U` empty, ",
@@ -616,7 +720,10 @@ pub fn chained_merge_denied(data: &Data) -> R<bool> {
     Ok(MERGE_STEP.count(&shell::strip_data(&command)?)? > 1)
 }
 
-py_re!(LEADER_CD, r"(?:^|&&|\|\||;|\n|\{|\b(?:then|else|do)\b)\s*cd(?:\s|$)");
+py_re!(
+    LEADER_CD,
+    r"(?:^|&&|\|\||;|\n|\{|\b(?:then|else|do)\b)\s*cd(?:\s|$)"
+);
 py_re!(SUBSHELL, r"\([^()]*\)");
 pub const CD_REASON: &str = concat!(
     "ai-dev-team leader guard: the leader never `cd`s — its shell keeps the directory between calls and the ",
@@ -627,7 +734,8 @@ pub const CD_REASON: &str = concat!(
 /// A leader `cd` outside a subshell changes the directory the user's commands run in.
 pub fn cd_denied(data: &Data) -> R<bool> {
     // a heredoc body, quoted text and a `( … )` / `$( … )` body run in another shell or never run: dropped first
-    let mut command = QUOTED_TEXT.sub_str(&shell::ANY_HEREDOC.sub_str(command_of(data)?, "")?, "''")?;
+    let mut command =
+        QUOTED_TEXT.sub_str(&shell::ANY_HEREDOC.sub_str(command_of(data)?, "")?, "''")?;
     loop {
         let dropped = SUBSHELL.sub_str(&command, " ")?;
         if dropped == command {
@@ -675,7 +783,9 @@ pub fn bash_denied(data: &Data, root: &str) -> R<String> {
 /// Agent edits that re-type text through a python heredoc (COST-8).
 pub fn retype_denied(data: &Data) -> R<bool> {
     let command = command_of(data)?;
-    Ok(PY_HEREDOC.is_match(command)? && PY_WRITES.is_match(command)? && PY_RETYPE.is_match(command)?)
+    Ok(PY_HEREDOC.is_match(command)?
+        && PY_WRITES.is_match(command)?
+        && PY_RETYPE.is_match(command)?)
 }
 
 pub const WRITE_REASON: &str = concat!(
@@ -716,10 +826,15 @@ pub fn extra_script_denied(data: &Data) -> R<bool> {
         _ => py::getcwd()?,
     };
     let (target, body) = if tool_is(data, "Write") {
-        (py::str_or(py::get(ti, "file_path")?, "")?.to_string(), py::str_or(py::get(ti, "content")?, "")?.to_string())
+        (
+            py::str_or(py::get(ti, "file_path")?, "")?.to_string(),
+            py::str_or(py::get(ti, "content")?, "")?.to_string(),
+        )
     } else {
         let command = command_of(data)?;
-        let Some(m) = SCRIPT_TARGET.search(command)? else { return Ok(false) };
+        let Some(m) = SCRIPT_TARGET.search(command)? else {
+            return Ok(false);
+        };
         let target = group(&m, 1).to_string();
         if let Some(lead) = LEAD_CD.match_start(command)? {
             cwd = py::join(&cwd, &py::expanduser(group(&lead, 1)));
@@ -764,8 +879,13 @@ pub fn qc_write_denied(data: &Data, root: &str) -> R<Option<String>> {
     if kind.rsplit(':').next().unwrap_or("") != "qc" {
         return Ok(None);
     }
-    let Some(target) = either(tool_input(data), "file_path", "notebook_path")? else { return Ok(None) };
-    let target = py::abspath(&py::join(cwd_or(data, root)?, py::str_or(Some(target), "")?))?;
+    let Some(target) = either(tool_input(data), "file_path", "notebook_path")? else {
+        return Ok(None);
+    };
+    let target = py::abspath(&py::join(
+        cwd_or(data, root)?,
+        py::str_or(Some(target), "")?,
+    ))?;
     if !inside(&target, root)? || in_team_dirs(&target, root)? {
         return Ok(None);
     }
@@ -779,7 +899,11 @@ pub fn qc_write_denied(data: &Data, root: &str) -> R<Option<String>> {
     for agent in running_agents(&transcript)? {
         let kind = py::str_of_or_empty(agent.meta.get("agentType"));
         if kind == "ai-dev-team:reviewer" || kind == "ai-dev-team:developer" {
-            let name = agent.meta.get("agentType").map(py::py_str).unwrap_or_else(|| "None".into());
+            let name = agent
+                .meta
+                .get("agentType")
+                .map(py::py_str)
+                .unwrap_or_else(|| "None".into());
             if !others.contains(&name) {
                 others.push(name);
             }
@@ -787,7 +911,11 @@ pub fn qc_write_denied(data: &Data, root: &str) -> R<Option<String>> {
     }
     others.sort();
     let joined = others.join(", ");
-    Ok(if joined.is_empty() { None } else { Some(joined) })
+    Ok(if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -797,10 +925,15 @@ pub fn qc_write_denied(data: &Data, root: &str) -> R<Option<String>> {
 py_re!(HISTORY_COMMENT, crate::snippets::HISTORY_COMMENT);
 py_re!(
     COMMENT_LINE,
-    concat!(r"^\s*(//|#(?![!\[{]|include\b|define\b|if|endif|else|pragma\b)|/\*|\*\s|--|<!--)", r"|\s(//|#|--)\s")
+    concat!(
+        r"^\s*(//|#(?![!\[{]|include\b|define\b|if|endif|else|pragma\b)|/\*|\*\s|--|<!--)",
+        r"|\s(//|#|--)\s"
+    )
 );
-const PROSE_EXT: &[&str] =
-    &[".md", ".mdx", ".txt", ".rst", ".json", ".lock", ".csv", ".svg", ".snap", ".golden", ".log", ".patch", ".diff"];
+const PROSE_EXT: &[&str] = &[
+    ".md", ".mdx", ".txt", ".rst", ".json", ".lock", ".csv", ".svg", ".snap", ".golden", ".log",
+    ".patch", ".diff",
+];
 pub const HISTORY_REASON: &str = concat!(
     "ai-dev-team guard (BASE-6): this edit adds a comment that tells history: {line!r}. A comment describes only ",
     "what the code does now, and only where it hides a trap (a non-obvious invariant, a required order, an outside ",
@@ -811,8 +944,13 @@ pub const HISTORY_REASON: &str = concat!(
 /// The edits of an Edit / MultiEdit call (`tool_input` itself for Edit), as the dicts among them.
 fn edits_of(data: &Data) -> R<Vec<&Value>> {
     let ti = tool_input(data);
-    let list: Vec<&Value> =
-        if tool_is(data, "MultiEdit") { py::iter_items(py::get(ti, "edits")?)? } else if py::truthy(Some(ti)) { vec![ti] } else { Vec::new() };
+    let list: Vec<&Value> = if tool_is(data, "MultiEdit") {
+        py::iter_items(py::get(ti, "edits")?)?
+    } else if py::truthy(Some(ti)) {
+        vec![ti]
+    } else {
+        Vec::new()
+    };
     Ok(list.into_iter().filter(|e| e.is_object()).collect())
 }
 
@@ -826,13 +964,20 @@ fn edited_text(data: &Data, current: &str) -> R<String> {
     for edit in edits_of(data)? {
         let old = py::str_of_or_empty(py::get(edit, "old_string")?);
         let new = py::str_of_or_empty(py::get(edit, "new_string")?);
-        text = if py::truthy(py::get(edit, "replace_all")?) { text.replace(&old, &new) } else { text.replacen(&old, &new, 1) };
+        text = if py::truthy(py::get(edit, "replace_all")?) {
+            text.replace(&old, &new)
+        } else {
+            text.replacen(&old, &new, 1)
+        };
     }
     Ok(text)
 }
 
 fn old_lines(data: &Data, current: &str) -> R<std::collections::HashSet<String>> {
-    let mut old: std::collections::HashSet<String> = py::py_splitlines(current).into_iter().map(String::from).collect();
+    let mut old: std::collections::HashSet<String> = py::py_splitlines(current)
+        .into_iter()
+        .map(String::from)
+        .collect();
     for edit in edits_of(data)? {
         let text = py::str_of_or_empty(py::get(edit, "old_string")?);
         old.extend(py::py_splitlines(&text).into_iter().map(String::from));
@@ -846,7 +991,9 @@ fn current_text(target: &str) -> String {
 
 /// The first added comment line of an Edit / Write / MultiEdit on a code file that tells history, else None.
 pub fn history_comment(data: &Data, root: &str) -> R<Option<String>> {
-    let Some(target) = tool_target(data)? else { return Ok(None) };
+    let Some(target) = tool_target(data)? else {
+        return Ok(None);
+    };
     let lower = target.to_lowercase();
     if PROSE_EXT.iter().any(|e| lower.ends_with(e)) {
         return Ok(None);
@@ -899,8 +1046,14 @@ pub const E2E_REASON: &str = concat!(
 
 /// The first added line of an Edit / Write / MultiEdit on an e2e spec file that E2E_LINT matches, else None.
 pub fn e2e_lint_line(data: &Data, root: &str) -> R<Option<String>> {
-    let Some(target) = tool_target(data)? else { return Ok(None) };
-    let rel = if inside(&target, root)? { py::relpath(&target, root)? } else { target.clone() };
+    let Some(target) = tool_target(data)? else {
+        return Ok(None);
+    };
+    let rel = if inside(&target, root)? {
+        py::relpath(&target, root)?
+    } else {
+        target.clone()
+    };
     if !E2E_SPEC.is_match(&rel)? {
         return Ok(None);
     }
@@ -924,8 +1077,14 @@ pub fn e2e_lint_line(data: &Data, root: &str) -> R<Option<String>> {
 // note times, spawns, the team Chrome
 
 const NOTE_FILES: &[&str] = &["02_tasks.md", "decisions.md"];
-py_re!(NOTE_TIME, r#"(?:^|\n|\\n|[/^|'\x22])[ \t]*-[ \t]+([01]\d|2[0-3]):([0-5]\d)\b"#);
-py_re!(NOTE_WRITE, r">>?|\btee\b|\b(?:perl|sed)\b[^\n]*\s-[A-Za-z]*i");
+py_re!(
+    NOTE_TIME,
+    r#"(?:^|\n|\\n|[/^|'\x22])[ \t]*-[ \t]+([01]\d|2[0-3]):([0-5]\d)\b"#
+);
+py_re!(
+    NOTE_WRITE,
+    r">>?|\btee\b|\b(?:perl|sed)\b[^\n]*\s-[A-Za-z]*i"
+);
 // minutes a literal note time may run ahead of the clock
 const NOTE_SLACK: i64 = 2;
 pub const TIME_REASON: &str = concat!(
@@ -935,7 +1094,9 @@ pub const TIME_REASON: &str = concat!(
 );
 
 fn two_digits(text: &str) -> i64 {
-    text.chars().fold(0, |acc, c| acc * 10 + i64::from(c.to_digit(10).unwrap_or(0)))
+    text.chars().fold(0, |acc, c| {
+        acc * 10 + i64::from(c.to_digit(10).unwrap_or(0))
+    })
 }
 
 /// A leader write to the board or decisions that adds a note line whose leading `HH:MM` is ahead of the clock.
@@ -946,12 +1107,19 @@ pub fn future_note_time(data: &Data, now: Option<f64>) -> R<Option<String>> {
     let ti = tool_input(data);
     let (text, targets) = if tool_is(data, "Bash") {
         let text = py::str_or(py::get(ti, "command")?, "")?.to_string();
-        let names: Vec<&str> = NOTE_FILES.iter().copied().filter(|n| text.contains(n)).collect();
+        let names: Vec<&str> = NOTE_FILES
+            .iter()
+            .copied()
+            .filter(|n| text.contains(n))
+            .collect();
         if names.is_empty() || !NOTE_WRITE.is_match(&text)? {
             return Ok(None);
         }
-        let targets: Vec<String> =
-            ABS_PATH.findall1(&text)?.into_iter().filter(|p| names.contains(&py::basename(p))).collect();
+        let targets: Vec<String> = ABS_PATH
+            .findall1(&text)?
+            .into_iter()
+            .filter(|p| names.contains(&py::basename(p)))
+            .collect();
         (text, targets)
     } else {
         let target = py::str_or(py::get(ti, "file_path")?, "")?.to_string();
@@ -960,7 +1128,11 @@ pub fn future_note_time(data: &Data, now: Option<f64>) -> R<Option<String>> {
         }
         let new = py::str_or(either(ti, "new_string", "content")?, "")?;
         let old = py::str_or(py::get(ti, "old_string")?, "")?;
-        let text = new.split('\n').filter(|line| !old.contains(line)).collect::<Vec<_>>().join("\n");
+        let text = new
+            .split('\n')
+            .filter(|line| !old.contains(line))
+            .collect::<Vec<_>>()
+            .join("\n");
         (text, vec![target])
     };
     let mut existing = String::new();
@@ -1000,7 +1172,9 @@ py_re!(TASK_WORD, r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*");
 pub fn resume_denied(data: &Data, root: Option<&str>) -> R<Option<(String, String)>> {
     let ti = tool_input(data);
     let kind = py::str_of_or_empty(py::get(ti, "subagent_type")?);
-    let Some(root) = root.filter(|r| !r.is_empty() && kind == "ai-dev-team:developer") else { return Ok(None) };
+    let Some(root) = root.filter(|r| !r.is_empty() && kind == "ai-dev-team:developer") else {
+        return Ok(None);
+    };
     let ws = py::join_all(&[root, ".ai-dev-team", "workspace"]);
     let prompt = py::str_of_or_empty(py::get(ti, "prompt")?);
     let description = py::str_of_or_empty(py::get(ti, "description")?);
@@ -1010,7 +1184,9 @@ pub fn resume_denied(data: &Data, root: Option<&str>) -> R<Option<(String, Strin
         for n in (1..=parts.len()).rev() {
             let task = parts[..n].join("-");
             let notes = py::join(&ws, &format!("04_dev_{task}.md"));
-            let Ok(size) = py::getsize(&notes) else { continue };
+            let Ok(size) = py::getsize(&notes) else {
+                continue;
+            };
             if size > 0 && !prompt.contains(&format!("04_dev_{task}.md")) {
                 return Ok(Some((task, notes)));
             }
@@ -1052,7 +1228,9 @@ fn process_lines() -> R<String> {
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -1062,20 +1240,28 @@ fn process_lines() -> R<String> {
     }
     let bytes = reader.join().map_err(|_| Fail)?;
     let text = String::from_utf8(bytes).map_err(|_| Fail)?;
-    Ok(if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text })
+    Ok(if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        text
+    })
 }
 
 /// True when the team Chrome whose profile the run's state names (written by team-browser.sh start) runs: its main
 /// process is matched by the profile path, never by a pid file, so a reused pid is never taken for it.
 pub fn team_chrome_running(root: &str) -> R<bool> {
-    let Some(text) = read_optional(&py::join_all(&[root, ".ai-dev-team", "team-chrome"]))? else { return Ok(false) };
+    let Some(text) = read_optional(&py::join_all(&[root, ".ai-dev-team", "team-chrome"]))? else {
+        return Ok(false);
+    };
     let profile = py::py_strip(&text);
     if profile.is_empty() {
         return Ok(false);
     }
     let out = process_lines()?;
     let flag = format!("--user-data-dir={profile} ");
-    Ok(py::py_splitlines(&out).iter().any(|line| format!("{line} ").contains(&flag) && !line.contains("--type=")))
+    Ok(py::py_splitlines(&out)
+        .iter()
+        .any(|line| format!("{line} ").contains(&flag) && !line.contains("--type=")))
 }
 
 pub const CHECKPOINT_REASON: &str = concat!(
@@ -1101,7 +1287,10 @@ const FINAL_MAX_BLOCKS: i128 = 3;
 
 /// Counts the sends-back of this 🏁 text by `check` in a per-session temp file; a new text starts again at 1.
 fn final_block_count(data: &Data, text: &str, check: &str) -> R<i128> {
-    let path = py::join(&py::gettempdir()?, &format!("ai-dev-team-final-{}-{check}", session(data)));
+    let path = py::join(
+        &py::gettempdir()?,
+        &format!("ai-dev-team-final-{}-{check}", session(data)),
+    );
     let digest = digest16(text);
     let count = match py::read_text(&path) {
         Ok(stored) => {
@@ -1150,14 +1339,19 @@ pub fn stop_check(data: &Data, out: &mut Out) -> R<()> {
     }
     if py::truthy(data.get("stop_hook_active")) {
         if let Some(root) = find_run_root(data)? {
-            if !guard_off(&root)? && !hotfix_active(data, None) && running_agents(transcript)?.is_empty() {
+            if !guard_off(&root)?
+                && !hotfix_active(data, None)
+                && running_agents(transcript)?.is_empty()
+            {
                 final_checks(data, &root, transcript, out)?;
             }
         }
         return Ok(());
     }
     // the same lookup as PreToolUse
-    let Some(root) = find_run_root(data)? else { return Ok(()) };
+    let Some(root) = find_run_root(data)? else {
+        return Ok(());
+    };
     if guard_off(&root)? || hotfix_active(data, None) {
         return Ok(());
     }
@@ -1170,7 +1364,10 @@ pub fn stop_check(data: &Data, out: &mut Out) -> R<()> {
         return Ok(());
     }
     if !checkpoint_armed(transcript)? {
-        out.block(&format!("{CHECKPOINT_REASON} Running: {}.", join_names(&agents, 6)?));
+        out.block(&format!(
+            "{CHECKPOINT_REASON} Running: {}.",
+            join_names(&agents, 6)?
+        ));
     }
     Ok(())
 }
@@ -1204,7 +1401,11 @@ py_re!(
     ),
     "I"
 );
-py_re!(LEFT_EXEMPT, r"\b(?:held|blocked|needs user)\b|giữ (?:lại|chờ)|bị chặn|đã (?:làm|chạy|xong|sửa)", "I");
+py_re!(
+    LEFT_EXEMPT,
+    r"\b(?:held|blocked|needs user)\b|giữ (?:lại|chờ)|bị chặn|đã (?:làm|chạy|xong|sửa)",
+    "I"
+);
 py_re!(CLOSING_QUESTION, r"\?[\s*`)]*$");
 pub const LEFT_MAX_BLOCKS: i128 = 3;
 
@@ -1244,7 +1445,10 @@ pub const HANGUP_HOLD: &str = concat!(
 /// The first line of a 🏁 report that leaves in-project work or an offer of more work for the away user (a closing
 /// question included), or ''.
 pub fn left_for_user(text: &str) -> R<String> {
-    let lines: Vec<&str> = py::py_splitlines(text).into_iter().filter(|l| !py::py_strip(l).is_empty()).collect();
+    let lines: Vec<&str> = py::py_splitlines(text)
+        .into_iter()
+        .filter(|l| !py::py_strip(l).is_empty())
+        .collect();
     for line in &lines {
         if LEFT_EXEMPT.is_match(line)? {
             continue;
@@ -1263,12 +1467,24 @@ pub fn left_for_user(text: &str) -> R<String> {
 
 /// Counts the sends-back of this same 🏁 text in the hang-up state; a reworded report starts again at 1.
 fn left_block_count(data: &Data, text: &str) -> R<i128> {
-    let Some(marker) = hangup_marker(data) else { return Ok(LEFT_MAX_BLOCKS + 1) };
+    let Some(marker) = hangup_marker(data) else {
+        return Ok(LEFT_MAX_BLOCKS + 1);
+    };
     let digest = digest16(text);
-    let Ok(stored) = py::read_text(&marker) else { return Ok(LEFT_MAX_BLOCKS + 1) };
-    let Ok(state) = serde_json::from_str::<Value>(&stored) else { return Ok(LEFT_MAX_BLOCKS + 1) };
-    let Value::Object(mut state) = state else { return Err(Fail) };
-    let seen = if py::is_str(state.get("left_hash"), &digest) { state.get("left_blocks").cloned() } else { Some(0.into()) };
+    let Ok(stored) = py::read_text(&marker) else {
+        return Ok(LEFT_MAX_BLOCKS + 1);
+    };
+    let Ok(state) = serde_json::from_str::<Value>(&stored) else {
+        return Ok(LEFT_MAX_BLOCKS + 1);
+    };
+    let Value::Object(mut state) = state else {
+        return Err(Fail);
+    };
+    let seen = if py::is_str(state.get("left_hash"), &digest) {
+        state.get("left_blocks").cloned()
+    } else {
+        Some(0.into())
+    };
     let seen: i128 = match seen {
         Some(Value::Bool(b)) => i128::from(b),
         Some(Value::Number(n)) if n.is_i64() || n.is_u64() => py::py_int(&Value::Number(n))?,
@@ -1276,7 +1492,9 @@ fn left_block_count(data: &Data, text: &str) -> R<i128> {
     };
     let count = seen + 1;
     state.insert("left_hash".into(), Value::String(digest));
-    let stored_count = i64::try_from(count).map(Value::from).unwrap_or_else(|_| Value::from(count as f64));
+    let stored_count = i64::try_from(count)
+        .map(Value::from)
+        .unwrap_or_else(|_| Value::from(count as f64));
     state.insert("left_blocks".into(), stored_count);
     py::write_text(&marker, &py::dumps(&Value::Object(state)))?;
     Ok(count)
@@ -1287,7 +1505,9 @@ fn left_block_count(data: &Data, text: &str) -> R<i128> {
 /// question or idle with nothing running and no checkpoint is sent back once; a 🏁 report that leaves work for the user
 /// to pick is sent back up to LEFT_MAX_BLOCKS times for the same text, also on a stop the hook already sent back.
 pub fn hangup_stop(data: &Data, out: &mut Out) -> R<bool> {
-    let Some(state) = hangup_state(data) else { return Ok(false) };
+    let Some(state) = hangup_state(data) else {
+        return Ok(false);
+    };
     let transcript = py::str_or(data.get("transcript_path"), "")?;
     if !transcript.ends_with(".jsonl") {
         return Ok(false);
@@ -1300,14 +1520,20 @@ pub fn hangup_stop(data: &Data, out: &mut Out) -> R<bool> {
             write_hangup(data, "active")?;
             return Ok(false);
         }
-        if py::truthy(data.get("stop_hook_active")) || opened.starts_with('⏳') || (!tail.is_empty() && ASKS_USER.is_match(&tail)?)
+        if py::truthy(data.get("stop_hook_active"))
+            || opened.starts_with('⏳')
+            || (!tail.is_empty() && ASKS_USER.is_match(&tail)?)
         {
             return Ok(false);
         }
         out.block(HANGUP_STOP_HANDOFF);
         return Ok(true);
     }
-    let left = if opened.starts_with('🏁') { left_for_user(&text)? } else { String::new() };
+    let left = if opened.starts_with('🏁') {
+        left_for_user(&text)?
+    } else {
+        String::new()
+    };
     // before the stop_hook_active test, so a report sent back once is checked again; the count per text ends a loop
     if !left.is_empty() && left_block_count(data, &text)? <= LEFT_MAX_BLOCKS {
         out.block(&format!("{HANGUP_STOP_LEFTOVERS} Matched line: \"{left}\""));
@@ -1367,7 +1593,18 @@ py_re!(
     r"^(?:get|list|search|read|query|find|fetch|whoami|view|describe|extract|browser_snapshot|browser_take_screenshot)",
     "I"
 );
-const GIT_READS: &[&str] = &["status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog", "grep"];
+const GIT_READS: &[&str] = &[
+    "status",
+    "log",
+    "diff",
+    "show",
+    "rev-parse",
+    "ls-files",
+    "blame",
+    "describe",
+    "shortlog",
+    "grep",
+];
 py_re!(PERL_EVAL, r"\bperl\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*[eE]\b");
 // inline code that removes or writes files, and code that reaches the home folder or climbs out of the project
 py_re!(
@@ -1378,11 +1615,20 @@ py_re!(
         r#"|\bunlink\b|\bopen\s*\(?\s*[\w$]*\s*,?\s*['\"]\+?>"#
     )
 );
-py_re!(CODE_HOME, r#"expanduser|\bhome\(\)|homedir\(\)|\benviron\b|\bgetenv\b|process\.env|\$ENV\{|\.\./|['\"]\.\.['\"]"#);
-py_re!(GIT_DIR_OPTION, r"(?:-C\s+|--git-dir[=\s]+|--work-tree[=\s]+)(\S+)");
+py_re!(
+    CODE_HOME,
+    r#"expanduser|\bhome\(\)|homedir\(\)|\benviron\b|\bgetenv\b|process\.env|\$ENV\{|\.\./|['\"]\.\.['\"]"#
+);
+py_re!(
+    GIT_DIR_OPTION,
+    r"(?:-C\s+|--git-dir[=\s]+|--work-tree[=\s]+)(\S+)"
+);
 py_re!(FIRST_WORD, r"\s*(\S+)");
 py_re!(CODE_PATH, r#"['\"]([~/][^'\"\s]*)['\"]"#);
-py_re!(ASSIGNMENT, r#"(?:^|[\s;&|(])(?:export\s+)?([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|)]*)"#);
+py_re!(
+    ASSIGNMENT,
+    r#"(?:^|[\s;&|(])(?:export\s+)?([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|)]*)"#
+);
 py_re!(MOUNT_SOURCE, r"(?:^|,)(?:source|src)=([^,]+)");
 py_re!(VAR_REF, r"\$\{?([A-Za-z_]\w*)\}?");
 
@@ -1395,7 +1641,8 @@ pub fn hangup_bash_held(command: &str, cwd: &str, root: &str) -> R<String> {
         return Ok(py::py_strip(group(&m, 0)).to_string());
     }
     let tmp = py::gettempdir()?;
-    let clear = |p: &str| -> R<bool> { Ok(inside(p, root)? || inside(p, &tmp)? || p.starts_with("/dev/")) };
+    let clear =
+        |p: &str| -> R<bool> { Ok(inside(p, root)? || inside(p, &tmp)? || p.starts_with("/dev/")) };
     // git run on another tree: only a read-only subcommand stays in scope
     for m in GIT_GLOBAL.finditer(command)? {
         let dirs = GIT_DIR_OPTION.findall1(group(&m, 1))?;
@@ -1413,7 +1660,9 @@ pub fn hangup_bash_held(command: &str, cwd: &str, root: &str) -> R<String> {
         }
     }
     // inline python / perl / node code that removes or writes files, unless every path it names is in scope
-    if (PY_INLINE.is_match(command)? || NODE_EVAL.is_match(command)? || PERL_EVAL.is_match(command)?)
+    if (PY_INLINE.is_match(command)?
+        || NODE_EVAL.is_match(command)?
+        || PERL_EVAL.is_match(command)?)
         && CODE_CHANGES.is_match(command)?
     {
         if CODE_HOME.is_match(command)? {
@@ -1433,7 +1682,10 @@ pub fn hangup_bash_held(command: &str, cwd: &str, root: &str) -> R<String> {
     // `NAME=value` set in the command itself stands in for `$NAME` (a leading `export` included)
     let mut assigned: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for m in ASSIGNMENT.finditer(&command)? {
-        assigned.insert(group(&m, 1).to_string(), group(&m, 2).trim_matches(['\'', '"']).to_string());
+        assigned.insert(
+            group(&m, 1).to_string(),
+            group(&m, 2).trim_matches(['\'', '"']).to_string(),
+        );
     }
     let (mut places, mut mounts): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     let flat = shell::split_substitutions(&command)?.0;
@@ -1442,21 +1694,30 @@ pub fn hangup_bash_held(command: &str, cwd: &str, root: &str) -> R<String> {
             let at = shell::command_at(&seg)?;
             if py::basename(&seg[0]) == "env" {
                 // `env -C <dir>` runs the command there, like cd
-                let args = if at > 0 { &seg[1..(at as usize).min(seg.len()).max(1)] } else { &seg[1..] };
+                let args = if at > 0 {
+                    &seg[1..(at as usize).min(seg.len()).max(1)]
+                } else {
+                    &seg[1..]
+                };
                 places.extend(shell::option_values(args, "C", &["--chdir"]));
             }
             let at_ok = at >= 0 && (at as usize) < seg.len();
             if at_ok {
                 let at = at as usize;
                 let base = py::basename(&seg[at]);
-                if (base == "docker" || base == "podman") && seg[at + 1..].iter().any(|a| a == "run" || a == "create") {
-                    for value in shell::option_values(&seg[at + 1..], "v", &["--volume", "--mount"]) {
+                if (base == "docker" || base == "podman")
+                    && seg[at + 1..].iter().any(|a| a == "run" || a == "create")
+                {
+                    for value in shell::option_values(&seg[at + 1..], "v", &["--volume", "--mount"])
+                    {
                         let found = MOUNT_SOURCE.search(&value)?;
                         let source = match &found {
                             Some(c) => group(c, 1).to_string(),
                             None => value.split(':').next().unwrap_or("").to_string(),
                         };
-                        if source.starts_with(['/', '~', '$', '.']) || (found.is_some() && source.contains('/')) {
+                        if source.starts_with(['/', '~', '$', '.'])
+                            || (found.is_some() && source.contains('/'))
+                        {
                             // a host folder the container may change
                             mounts.push(source);
                         }
@@ -1473,10 +1734,17 @@ pub fn hangup_bash_held(command: &str, cwd: &str, root: &str) -> R<String> {
     }
     for raw in places.iter().chain(mounts.iter()).chain(targets.iter()) {
         let target = VAR_REF.sub(raw, |m| {
-            Ok(assigned.get(group(m, 1)).cloned().unwrap_or_else(|| group(m, 0).to_string()))
+            Ok(assigned
+                .get(group(m, 1))
+                .cloned()
+                .unwrap_or_else(|| group(m, 0).to_string()))
         })?;
         let target = py::expand(&target);
-        let label = if places.contains(raw) { "cd " } else { "a write to " };
+        let label = if places.contains(raw) {
+            "cd "
+        } else {
+            "a write to "
+        };
         if target.contains("__SUBST__") {
             return Ok("a path the shell computes ($(…), xargs)".into());
         }
@@ -1510,23 +1778,37 @@ pub fn hangup_permission(data: &Data) -> R<Option<(&'static str, Option<String>)
         if held.is_empty() {
             return Ok(Some(("allow", None)));
         }
-        let note = format!("{HANGUP_HOLD} Held: `{}`.", py::head_chars(&held.replace('`', "'"), 120));
+        let note = format!(
+            "{HANGUP_HOLD} Held: `{}`.",
+            py::head_chars(&held.replace('`', "'"), 120)
+        );
         return Ok(Some(("deny", Some(note))));
     }
     if ["Edit", "Write", "MultiEdit", "NotebookEdit"].contains(&tool.as_str()) {
-        let target = py::expand(&py::str_of_or_empty(either(ti, "file_path", "notebook_path")?));
-        let ok = !target.is_empty() && (inside(&target, &root)? || inside(&target, &py::gettempdir()?)?);
+        let target = py::expand(&py::str_of_or_empty(either(
+            ti,
+            "file_path",
+            "notebook_path",
+        )?));
+        let ok =
+            !target.is_empty() && (inside(&target, &root)? || inside(&target, &py::gettempdir()?)?);
         if ok {
             return Ok(Some(("allow", None)));
         }
-        return Ok(Some(("deny", Some(format!("{HANGUP_HOLD} Held: a write to `{target}`.")))));
+        return Ok(Some((
+            "deny",
+            Some(format!("{HANGUP_HOLD} Held: a write to `{target}`.")),
+        )));
     }
     if tool.starts_with("mcp__") {
         let own = tool.rsplit("__").next().unwrap_or("");
         if MCP_READ.is_match(own)? {
             return Ok(Some(("allow", None)));
         }
-        return Ok(Some(("deny", Some(format!("{HANGUP_HOLD} Held: `{tool}`.")))));
+        return Ok(Some((
+            "deny",
+            Some(format!("{HANGUP_HOLD} Held: `{tool}`.")),
+        )));
     }
     Ok(Some(("allow", None)))
 }
@@ -1542,7 +1824,10 @@ fn permission_request(data: &Data, out: &mut Out) -> R<()> {
         }
         out.emit(&py::obj(vec![(
             "hookSpecificOutput",
-            py::obj(vec![("hookEventName", "PermissionRequest".into()), ("decision", py::obj(decision))]),
+            py::obj(vec![
+                ("hookEventName", "PermissionRequest".into()),
+                ("decision", py::obj(decision)),
+            ]),
         )]));
     }
     Ok(())
@@ -1560,13 +1845,20 @@ fn user_prompt(data: &Data, out: &mut Out) -> R<()> {
     // block one; its note goes only to a team session, or to one the prompt itself makes a leader (AC-T10)
     if let Some(state) = prompt_check(data)? {
         if find_run_root(data)?.is_some() && (team_session(data)? || dev_team_prompt(data)?) {
-            notes.push(if state == "on" { HOTFIX_NOTE_ON } else { HOTFIX_NOTE_OFF });
+            notes.push(if state == "on" {
+                HOTFIX_NOTE_ON
+            } else {
+                HOTFIX_NOTE_OFF
+            });
         }
     }
     if !notes.is_empty() {
         out.emit(&py::obj(vec![(
             "hookSpecificOutput",
-            py::obj(vec![("hookEventName", "UserPromptSubmit".into()), ("additionalContext", notes.join("\n\n").into())]),
+            py::obj(vec![
+                ("hookEventName", "UserPromptSubmit".into()),
+                ("additionalContext", notes.join("\n\n").into()),
+            ]),
         )]));
     }
     Ok(())
@@ -1583,14 +1875,22 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
         return Ok(());
     }
     if team_off_denied(data) {
-        out.deny(if team_switch(data).as_deref() == Some("off") { TEAM_OFF_REASON } else { TEAM_DEFAULT_OFF_REASON });
+        out.deny(if team_switch(data).as_deref() == Some("off") {
+            TEAM_OFF_REASON
+        } else {
+            TEAM_DEFAULT_OFF_REASON
+        });
         return Ok(());
     }
-    if hangup_state(data).as_deref() == Some("active") && tool_in(data, &["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"]) {
+    if hangup_state(data).as_deref() == Some("active")
+        && tool_in(data, &["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"])
+    {
         out.deny(HANGUP_ASK_REASON);
         return Ok(());
     }
-    let Some(root) = find_run_root(data)? else { return Ok(()) };
+    let Some(root) = find_run_root(data)? else {
+        return Ok(());
+    };
     if guard_off(&root)? {
         return Ok(());
     }

@@ -21,7 +21,9 @@ pub fn marketplace(args: &[String]) -> i32 {
         (Ok(f), Ok(r)) => (f, r),
         (Err(c), _) | (_, Err(c)) => return c,
     };
-    let Ok(Value::Object(known)) = load(file) else { return 0 };
+    let Ok(Value::Object(known)) = load(file) else {
+        return 0;
+    };
     let root = py::realpath(root);
     for (name, entry) in &known {
         let Value::Object(entry) = entry else { break };
@@ -51,7 +53,11 @@ pub fn repo_url(args: &[String]) -> i32 {
         Err(e) => return fail(&e),
     };
     let empty = Value::Object(Default::default());
-    let source = known.get(name).unwrap_or(&empty).get("source").unwrap_or(&empty);
+    let source = known
+        .get(name)
+        .unwrap_or(&empty)
+        .get("source")
+        .unwrap_or(&empty);
     if source.get("source").and_then(Value::as_str) == Some("github") {
         match source.get("repo") {
             Some(repo) => println!("https://github.com/{}.git", py::py_str(repo)),
@@ -69,7 +75,11 @@ pub fn repo_url(args: &[String]) -> i32 {
 /// install, else the user-scope one, else the first.
 pub fn installed_version(args: &[String]) -> i32 {
     let usage = "installed-version <installed_plugins.json> <plugin@marketplace> <project dir>";
-    let (file, key, here) = match (arg(args, 0, usage), arg(args, 1, usage), arg(args, 2, usage)) {
+    let (file, key, here) = match (
+        arg(args, 0, usage),
+        arg(args, 1, usage),
+        arg(args, 2, usage),
+    ) {
         (Ok(f), Ok(k), Ok(h)) => (f, k, h),
         (Err(c), _, _) | (_, Err(c), _) | (_, _, Err(c)) => return c,
     };
@@ -77,7 +87,11 @@ pub fn installed_version(args: &[String]) -> i32 {
         Ok(v) => v,
         Err(e) => return fail(&e),
     };
-    let Some(entries) = installed.get("plugins").and_then(|p| p.get(key)).and_then(Value::as_array) else {
+    let Some(entries) = installed
+        .get("plugins")
+        .and_then(|p| p.get(key))
+        .and_then(Value::as_array)
+    else {
         return fail(&format!("KeyError: {}", py::repr(key)));
     };
     let here = py::realpath(here);
@@ -85,10 +99,15 @@ pub fn installed_version(args: &[String]) -> i32 {
         .iter()
         .filter(|e| {
             py::truthy(e.get("projectPath"))
-                && e["projectPath"].as_str().is_some_and(|p| py::realpath(p) == here)
+                && e["projectPath"]
+                    .as_str()
+                    .is_some_and(|p| py::realpath(p) == here)
         })
         .collect();
-    let user: Vec<&Value> = entries.iter().filter(|e| e.get("scope").and_then(Value::as_str) == Some("user")).collect();
+    let user: Vec<&Value> = entries
+        .iter()
+        .filter(|e| e.get("scope").and_then(Value::as_str) == Some("user"))
+        .collect();
     let pick = if !project.is_empty() {
         project
     } else if !user.is_empty() {

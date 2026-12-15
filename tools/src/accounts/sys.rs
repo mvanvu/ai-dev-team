@@ -5,20 +5,32 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub fn cwd() -> String {
-    std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| ".".into())
+    std::env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| ".".into())
 }
 
 /// Python's `os.path.abspath`: absolute and normalized, symbolic links left as they are.
 #[cfg(not(windows))]
 pub fn abspath(path: &str) -> String {
-    let joined = if path.starts_with('/') { path.to_string() } else { format!("{}/{}", cwd(), path) };
+    let joined = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("{}/{}", cwd(), path)
+    };
     normpath(&joined)
 }
 
 #[cfg(windows)]
 pub fn abspath(path: &str) -> String {
-    let p = if path.is_empty() { cwd() } else { path.to_string() };
-    std::path::absolute(&p).map(|a| a.to_string_lossy().into_owned()).unwrap_or(p)
+    let p = if path.is_empty() {
+        cwd()
+    } else {
+        path.to_string()
+    };
+    std::path::absolute(&p)
+        .map(|a| a.to_string_lossy().into_owned())
+        .unwrap_or(p)
 }
 
 /// posixpath.normpath
@@ -57,7 +69,9 @@ pub fn normpath(path: &str) -> String {
 pub fn dirname(path: &str) -> String {
     #[cfg(windows)]
     {
-        Path::new(path).parent().map_or_else(|| path.to_string(), |p| p.to_string_lossy().into_owned())
+        Path::new(path)
+            .parent()
+            .map_or_else(|| path.to_string(), |p| p.to_string_lossy().into_owned())
     }
     #[cfg(not(windows))]
     {
@@ -216,14 +230,22 @@ pub fn merge_into(src: &Path, dst: &Path) -> io::Result<bool> {
     for entry in entries(src)? {
         let target = dst.join(entry.file_name().unwrap_or_default());
         let entry_file = fs::symlink_metadata(&entry).is_ok_and(|m| m.is_file());
-        if !is_link(&entry) && is_real_dir(&entry) && target.is_dir() && !fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+        if !is_link(&entry)
+            && is_real_dir(&entry)
+            && target.is_dir()
+            && !fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink())
+        {
             whole = merge_into(&entry, &target)? && whole;
         } else if !lexists(&target) {
             move_entry(&entry, &target)?;
         } else if entry_file && target.is_file() && same_content(&entry, &target) {
             fs::remove_file(&entry)?;
         } else {
-            eprintln!("ai-dev-team: {} differs from {}; left in place", entry.display(), target.display());
+            eprintln!(
+                "ai-dev-team: {} differs from {}; left in place",
+                entry.display(),
+                target.display()
+            );
             whole = false;
         }
     }

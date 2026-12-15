@@ -29,7 +29,12 @@ fn open_rows(lines: &[&str]) -> (BTreeSet<String>, bool) {
             continue;
         }
         let row = l.replace("\\|", "\0");
-        let cells: Vec<String> = row.trim().trim_matches('|').split('|').map(|c| c.trim().to_string()).collect();
+        let cells: Vec<String> = row
+            .trim()
+            .trim_matches('|')
+            .split('|')
+            .map(|c| c.trim().to_string())
+            .collect();
         let Some(head) = &header else {
             has_status |= cells.iter().any(|c| c == "ID") && cells.iter().any(|c| c == "Status");
             header = Some(cells);
@@ -42,7 +47,9 @@ fn open_rows(lines: &[&str]) -> (BTreeSet<String>, bool) {
         let done = head.iter().position(|c| c == "Status").is_some_and(|at| {
             cells.len() == head.len() && {
                 let status = strip_marks(&cells[at]).to_lowercase();
-                ["done", "cancel", "dropped", "merged"].iter().any(|w| status.starts_with(w))
+                ["done", "cancel", "dropped", "merged"]
+                    .iter()
+                    .any(|w| status.starts_with(w))
             }
         });
         if !row_id.is_empty() && !done {
@@ -61,7 +68,11 @@ enum Kind {
 
 pub fn compact_board(args: &[String]) -> i32 {
     let usage = "compact-board <board> <log> <keep>";
-    let (board, log, keep) = match (arg(args, 0, usage), arg(args, 1, usage), arg(args, 2, usage)) {
+    let (board, log, keep) = match (
+        arg(args, 0, usage),
+        arg(args, 1, usage),
+        arg(args, 2, usage),
+    ) {
         (Ok(b), Ok(l), Ok(k)) => (b, l, k),
         (Err(c), _, _) | (_, Err(c), _) | (_, _, Err(c)) => return c,
     };
@@ -69,9 +80,10 @@ pub fn compact_board(args: &[String]) -> i32 {
         eprintln!("usage: ai-dev-team-tool snippet {usage}");
         return 64;
     };
-    let text = match std::fs::read(board).map_err(|e| py::oserror(&e, board)).and_then(|b| {
-        String::from_utf8(b).map_err(|_| format!("{board}: not UTF-8 text"))
-    }) {
+    let text = match std::fs::read(board)
+        .map_err(|e| py::oserror(&e, board))
+        .and_then(|b| String::from_utf8(b).map_err(|_| format!("{board}: not UTF-8 text")))
+    {
         Ok(t) => t,
         Err(e) => {
             eprintln!("compact-board: {e}");
@@ -83,7 +95,9 @@ pub fn compact_board(args: &[String]) -> i32 {
         println!("COST-22 compact-board: no `## Notes` section; nothing moved");
         return 0;
     };
-    let end = (notes + 1..lines.len()).find(|&i| lines[i].starts_with("## ")).unwrap_or(lines.len());
+    let end = (notes + 1..lines.len())
+        .find(|&i| lines[i].starts_with("## "))
+        .unwrap_or(lines.len());
     let (open_ids, has_status) = open_rows(&lines[..notes]);
 
     let timed_re = re(r"^- ([01]\d|2[0-3]):[0-5]\d\b");
@@ -91,14 +105,20 @@ pub fn compact_board(args: &[String]) -> i32 {
     let keyed_re = re(
         r"^- (?:\d\d:\d\d )?(?:(resume add|eta|presence|hand-off|resume|running)(?: add)?:|(TEAM_BIN)=)",
     );
-    let pinned_re = re(r"(?i)^- (?:\d\d:\d\d )?(phase0:|Needs your decision|waiting on user|held for user)");
-    const LATEST: [&str; 6] = ["eta", "presence", "hand-off", "resume", "running", "TEAM_BIN"];
+    let pinned_re =
+        re(r"(?i)^- (?:\d\d:\d\d )?(phase0:|Needs your decision|waiting on user|held for user)");
+    const LATEST: [&str; 6] = [
+        "eta", "presence", "hand-off", "resume", "running", "TEAM_BIN",
+    ];
 
     let mut blocks: Vec<(Kind, Option<String>, &[&str])> = Vec::new();
     let mut i = notes + 1;
     while i < end {
         let mut j = i + 1;
-        while j < end && (lines[j].starts_with(' ') || lines[j].starts_with('\t')) && !lines[j].trim().is_empty() {
+        while j < end
+            && (lines[j].starts_with(' ') || lines[j].starts_with('\t'))
+            && !lines[j].trim().is_empty()
+        {
             j += 1;
         }
         let head = lines[i];
@@ -109,7 +129,10 @@ pub fn compact_board(args: &[String]) -> i32 {
         } else if matches(&pinned_re, head) {
             blocks.push((Kind::Pinned, None, body));
         } else if let Some(c) = keyed {
-            let key = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str().to_string());
+            let key = c
+                .get(1)
+                .or_else(|| c.get(2))
+                .map(|m| m.as_str().to_string());
             blocks.push((Kind::Note, key, body));
         } else if matches(&timed_re, head) {
             blocks.push((Kind::Timed, None, body));
@@ -122,12 +145,27 @@ pub fn compact_board(args: &[String]) -> i32 {
     let mut ids: Vec<&String> = open_ids.iter().collect();
     ids.sort_by_key(|s| std::cmp::Reverse(s.len()));
     let names_open = (!ids.is_empty()).then(|| {
-        let alt: Vec<String> = ids.iter().map(|s| fancy_regex::escape(s).into_owned()).collect();
+        let alt: Vec<String> = ids
+            .iter()
+            .map(|s| fancy_regex::escape(s).into_owned())
+            .collect();
         re(&format!(r"(?<![\w-])({})(?![\w-])", alt.join("|")))
     });
-    let names = |body: &[&str]| names_open.as_ref().is_some_and(|r| matches(r, &body.join("\n")));
-    let timed: Vec<usize> = blocks.iter().enumerate().filter(|(_, b)| b.0 == Kind::Timed).map(|(n, _)| n).collect();
-    let recent: BTreeSet<usize> = timed[timed.len().saturating_sub(keep)..].iter().copied().collect();
+    let names = |body: &[&str]| {
+        names_open
+            .as_ref()
+            .is_some_and(|r| matches(r, &body.join("\n")))
+    };
+    let timed: Vec<usize> = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.0 == Kind::Timed)
+        .map(|(n, _)| n)
+        .collect();
+    let recent: BTreeSet<usize> = timed[timed.len().saturating_sub(keep)..]
+        .iter()
+        .copied()
+        .collect();
     let mut last: HashMap<&str, usize> = HashMap::new();
     for (n, b) in blocks.iter().enumerate() {
         if let Some(k) = b.1.as_deref().filter(|k| LATEST.contains(k)) {
@@ -143,16 +181,19 @@ pub fn compact_board(args: &[String]) -> i32 {
         } else if key.as_deref() == Some("resume add") {
             last.get("resume").is_some_and(|&r| n < r)
         } else {
-            key.as_deref().and_then(|k| last.get(k)).is_some_and(|&l| {
-                n != l && !(key.as_deref() == Some("running") && names(body))
-            })
+            key.as_deref()
+                .and_then(|k| last.get(k))
+                .is_some_and(|&l| n != l && !(key.as_deref() == Some("running") && names(body)))
         };
         if go {
             moved.push(n);
         }
     }
     if moved.is_empty() {
-        println!("COST-22 compact-board: {} notes, none to move", blocks.len());
+        println!(
+            "COST-22 compact-board: {} notes, none to move",
+            blocks.len()
+        );
         return 0;
     }
 
@@ -187,7 +228,10 @@ pub fn compact_board(args: &[String]) -> i32 {
          for the ETA basis or a question about past work)",
         before + moved.len() as u64
     );
-    let first = body.iter().position(|l| matches(&timed_re, l)).unwrap_or(body.len());
+    let first = body
+        .iter()
+        .position(|l| matches(&timed_re, l))
+        .unwrap_or(body.len());
     body.insert(first, &pointer);
     let mut out: Vec<&str> = lines[..=notes].to_vec();
     out.extend(body);

@@ -76,11 +76,12 @@ agents/                  developer, reviewer, qc
 skills/dev-team/         the leader (orchestrator) and its references
 skills/<skill>/          role procedures and scripts
 hooks/                   leader guard and the hooks module (hang-up label, accounts, auto-continue watchdog)
-scripts/                 ai-dev-team launchers and check-plugin.py
+scripts/                 ai-dev-team launchers and build-tools.sh
+tools/                   Rust source of the prebuilt tool (bin/) and the check-plugin checker
 install.sh, install.ps1  installers
 ```
 
-After a change run `python3 scripts/check-plugin.py`, `claude plugin validate .` and `claude --plugin-dir . plugin details ai-dev-team`. The QR encoder `skills/project-profiling/references/qr.mjs` is adapted from Project Nayuki's QR Code generator (MIT), see `THIRD-PARTY-NOTICES.md`.
+After a change run `cargo run --quiet --manifest-path tools/Cargo.toml --bin check-plugin`, `cargo test --manifest-path tools/Cargo.toml`, `claude plugin validate .` and `claude --plugin-dir . plugin details ai-dev-team`. The QR encoder `skills/project-profiling/references/qr.mjs` is adapted from Project Nayuki's QR Code generator (MIT), see `THIRD-PARTY-NOTICES.md`.
 
 ## License
 

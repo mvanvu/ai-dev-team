@@ -17,13 +17,13 @@ pub const HISTORY_COMMENT: &str = concat!(
 );
 
 /// Unlike the guard's comment-line check, this also takes an inline ` # ` comment.
-const COMMENT: &str =
-    r"^\s*(//|#(?![!\[{]|include\b|define\b|if|endif|else|pragma\b)|/\*|\*\s|--|<!--)|\s(//|#|--)\s";
-const PROSE: [&str; 13] =
-    [".md", ".mdx", ".txt", ".rst", ".json", ".lock", ".csv", ".svg", ".snap", ".golden", ".log", ".patch", ".diff"];
+const COMMENT: &str = r"^\s*(//|#(?![!\[{]|include\b|define\b|if|endif|else|pragma\b)|/\*|\*\s|--|<!--)|\s(//|#|--)\s";
+const PROSE: [&str; 13] = [
+    ".md", ".mdx", ".txt", ".rst", ".json", ".lock", ".csv", ".svg", ".snap", ".golden", ".log",
+    ".patch", ".diff",
+];
 
-const SPEC: &str =
-    r"(^|/)(e2e|playwright|cypress|integration_test)(/|$)|[._-](spec|test|e2e|cy)\.[cm]?[jt]sx?$|_test\.dart$";
+const SPEC: &str = r"(^|/)(e2e|playwright|cypress|integration_test)(/|$)|[._-](spec|test|e2e|cy)\.[cm]?[jt]sx?$|_test\.dart$";
 /// The patterns up to `force` are the guard's E2E-7 edit check; keep the two in step.
 const BAD: &str = concat!(
     r"\bwaitForTimeout\s*\(|\bpage\.waitFor\s*\(\s*\d|\bcy\.wait\s*\(\s*\d",
@@ -60,7 +60,10 @@ fn walk(keep: impl Fn(&str) -> bool, flag: impl Fn(&str) -> bool) -> i32 {
             path = if name == "/dev/null" {
                 None
             } else {
-                let p = name.strip_prefix("a/").or_else(|| name.strip_prefix("b/")).unwrap_or(name);
+                let p = name
+                    .strip_prefix("a/")
+                    .or_else(|| name.strip_prefix("b/"))
+                    .unwrap_or(name);
                 keep(p).then(|| p.to_string())
             };
         } else if raw.starts_with("@@") {
@@ -123,7 +126,9 @@ mod tests {
         assert!(hit(&bad, "page.locator('//div')"));
         assert!(!hit(&bad, "await page.getByRole('button').click();"));
         let spec = re(SPEC);
-        assert!(hit(&spec, "e2e/a.ts") && hit(&spec, "src/a.spec.ts") && hit(&spec, "test/a_test.dart"));
+        assert!(
+            hit(&spec, "e2e/a.ts") && hit(&spec, "src/a.spec.ts") && hit(&spec, "test/a_test.dart")
+        );
         assert!(!hit(&spec, "src/a.ts"));
     }
 }
