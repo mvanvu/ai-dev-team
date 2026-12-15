@@ -3,7 +3,7 @@
 # turn ends on a usage limit, starts it again on another account with the same conversation resumed.
 # Each account keeps its own login in its own folder; every other entry of the Claude folder is linked to the shared
 # one, so skills, plugins, settings, memory and conversations are the same on every account and no other session is
-# touched by a switch. The plugin (a user's switch or a context hand-off) or the helper's limit watcher writes the
+# touched by a switch. The plugin (a user's switch or a context hand-off) or the tool's limit watcher writes the
 # switch request to $AI_DEV_TEAM_SWITCH; this script alone acts on it.
 set -u
 
@@ -11,14 +11,15 @@ STATE="${AI_DEV_TEAM_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/ai-dev-team/ac
 SHARED="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then GLOBAL="$CLAUDE_CONFIG_DIR/.claude.json"; else GLOBAL="$HOME/.claude.json"; fi
 BIN="${AI_DEV_TEAM_BIN:-claude}"
-# the helper sits beside the real script; ~/.local/bin/ai-dev-team is a link to it (no readlink -f on older macOS)
+# the plugin's tool sits in the plugin root above the real script; ~/.local/bin/ai-dev-team is a link to it (no
+# readlink -f on older macOS)
 src=${BASH_SOURCE[0]}
 while [ -L "$src" ]; do
   dir=$(cd -P "$(dirname "$src")" && pwd)
   src=$(readlink "$src")
   case $src in /*) ;; *) src="$dir/$src" ;; esac
 done
-HELPER="$(cd -P "$(dirname "$src")" && pwd)/team-accounts.py"
+TOOL="$(cd -P "$(dirname "$src")/.." && pwd)/bin/run"
 src="$(cd -P "$(dirname "$src")" && pwd)/${src##*/}"
 # bash keeps the loop below as it read it: an update of this file reaches a running launcher at its next restart
 OWN=$(cksum <"$src")
@@ -74,27 +75,15 @@ signed_in() {
   return 1
 }
 valid_name() { [[ ${1-} =~ $NAME_RE ]] && [ "$1" != default ]; }
-names() { python3 -I "$HELPER" "$STATE" "$GLOBAL" "$@"; }
+names() { "$TOOL" accounts "$STATE" "$GLOBAL" "$@"; }
 
 # `ai-dev-team update` updates the plugin; this launcher is a file of the marketplace copy, so it is updated too
 # a folder marketplace is not copied: the launcher then sits in the marketplace's install location
 market() {
   case $src in */plugins/marketplaces/*/scripts/ai-dev-team) local m=${src%/scripts/ai-dev-team}; printf '%s' "${m##*/}"; return ;; esac
-  python3 -I -c 'import json, os, sys
-try:
-    for name, m in json.load(open(sys.argv[1])).items():
-        if os.path.realpath(m.get("installLocation", "")) == os.path.realpath(sys.argv[2]):
-            print(name, end=""); break
-except Exception:
-    pass' "$SHARED/plugins/known_marketplaces.json" "${src%/scripts/ai-dev-team}"
+  "$TOOL" snippet marketplace "$SHARED/plugins/known_marketplaces.json" "${src%/scripts/ai-dev-team}" 2>/dev/null
 }
-plugin_version() {
-  python3 -I -c 'import json, sys
-try:
-    print(json.load(open(sys.argv[1]))["plugins"][sys.argv[2]][0]["version"])
-except Exception:
-    pass' "$SHARED/plugins/installed_plugins.json" "ai-dev-team@$1"
-}
+plugin_version() { names plugin-version "$SHARED/plugins/installed_plugins.json" "ai-dev-team@$1" 2>/dev/null; }
 # update_plugin <seconds, 0 for no limit>: print "<old> → <new>", "<version> is the newest" or why nothing ran;
 # each step is announced on stderr first, since the marketplace refresh alone can take minutes on a slow network
 update_plugin() {
@@ -232,7 +221,7 @@ case ${1-} in
     CLAUDE_CONFIG_DIR="$dir" "$BIN" auth login || die "sign-in failed" 1
     signed_in "$id" || die "still not signed in" 1
     case $id in account-*) id=$(names settle "$id") || die "cannot name the account folder" 1 ;; esac
-    # the shared login's Claude account keeps no folder of its own: the helper removed the new one
+    # the shared login's Claude account keeps no folder of its own: the tool removed the new one
     [ "$id" != default ] || die "that is the Claude account of the shared login (⭐): no second folder is kept; start it with: ai-dev-team --account default" 1
     if [ -n "$label" ] && [ "$(names resolve "$label" 2>/dev/null)" != "$id" ]; then
       names rename "$id" "$label" >/dev/null || die "signed in, but the name was refused" 1
@@ -248,7 +237,7 @@ case ${1-} in
   remove)
     id=$(names resolve "${*:2}") || die "no account ${*:2}" 1
     [ "$id" = default ] && die "the shared login is not removed here"
-    # the helper drops the folder (links removed, never followed), its quota note, its name and its default mark
+    # the tool drops the folder (links removed, never followed), its quota note, its name and its default mark
     names remove "$id" || die "cannot remove ${*:2}" 1
     printf 'ai-dev-team: removed %s\n' "${*:2}"
     exit 0 ;;
@@ -396,8 +385,8 @@ while :; do
   fi
   watch_switch &
   watcher=$!
-  # a turn that ends on a usage limit: the helper picks another account and writes the switch request
-  python3 -I "$HELPER" "$STATE" "$GLOBAL" watch-limit "$account" "$switch" "$PWD" "$SHARED" "$(($(date +%s) * 1000 - 2000))" "$$" </dev/null >/dev/null 2>&1 &
+  # a turn that ends on a usage limit: the tool picks another account and writes the switch request
+  "$TOOL" accounts "$STATE" "$GLOBAL" watch-limit "$account" "$switch" "$PWD" "$SHARED" "$(($(date +%s) * 1000 - 2000))" "$$" </dev/null >/dev/null 2>&1 &
   limiter=$!
   started=$(date +%s)
   env -u CLAUDE_CONFIG_DIR "${envs[@]}" "$BIN" ${run[@]+"${run[@]}"}

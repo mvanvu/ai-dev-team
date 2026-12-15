@@ -21,7 +21,7 @@ export const WATCHDOG = {
   blockingMin: 65, // the same while a tool that waits by design (Monitor, TaskOutput, Workflow) runs
   waitingMin: 5, // hang-up: a prompt or dialog in a turn that nobody answers
   nearStallMin: 3, // launcher, quota at NEAR or past it: the least wait before a retry, past watch-limit's silence
-  near: 90, // team-accounts.py NEAR: with a stalled API error, a window this full counts as the limit
+  near: 90, // the accounts tool's NEAR: with a stalled API error, a window this full counts as the limit
   tickMs: 30_000,
 }
 // errors that waiting does not clear: still retried, at the long period, and flagged
