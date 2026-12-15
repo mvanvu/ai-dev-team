@@ -794,20 +794,7 @@ pub fn qc_write_denied(data: &Data, root: &str) -> R<Option<String>> {
 // BASE-6 and E2E-7: what an edit adds
 
 // BASE-6: a new comment line in a code file may not tell history (what the code was, which task or round changed it).
-// Keep in step with HISTORY in check_comments of project-profiling/references/rule-checks.sh.
-py_re!(
-    HISTORY_COMMENT,
-    concat!(
-        r"\b(previously|used to|no longer|anymore|bug ?fix(es)?|hotfix|workaround for (the )?(old|previous)",
-        r"|fixed (a |the |this )?(bug|issue|crash|regression)",
-        r"|was (changed|renamed|moved|removed|replaced|broken|wrong)",
-        r"|(changed|switched|migrated|renamed|moved) from",
-        r"|now (uses|returns|calls|handles|checks|supports|reads|writes)",
-        r"|(old|earlier|previous) (code|version|implementation|behaviou?r|logic)",
-        r"|(fix |review |qc )?round \d+|quick pass|T\d{1,3})\b",
-    ),
-    "I"
-);
+py_re!(HISTORY_COMMENT, crate::snippets::HISTORY_COMMENT);
 py_re!(
     COMMENT_LINE,
     concat!(r"^\s*(//|#(?![!\[{]|include\b|define\b|if|endif|else|pragma\b)|/\*|\*\s|--|<!--)", r"|\s(//|#|--)\s")
@@ -888,7 +875,7 @@ pub fn history_comment(data: &Data, root: &str) -> R<Option<String>> {
 }
 
 // E2E-7: new lines of an e2e spec file may not add a fixed wait, a focused test or a forced action.
-// Keep in step with check_e2e_lint in project-profiling/references/rule-checks.sh (its patterns up to `force`).
+// Keep in step with BAD in snippets/lint.rs (its patterns up to `force`).
 // Drafts under .ai-dev-team/**/qa-artifacts/ count as specs too; the path is matched relative to the repository.
 py_re!(
     E2E_SPEC,

@@ -63,7 +63,7 @@ An account with no name shows its Claude e-mail; ⭐ marks the shared login (`de
 
 - `.ai-dev-team/` in your repo: project profile, spec, plan, task board, notes and QC reports. Commit it with the work; screenshots are ignored.
 - `.ai-dev-team/local.md`: per-machine settings such as how many agents and builds may run at once; edit it to suit your machine. `leader_guard: off` there turns the guard off.
-- The plugin's one hook, the **leader guard** (`hooks/leader-guard.py`), keeps a run safe: the leader does not edit code itself, agents do not discard each other's work, and no tool call touches your account logins.
+- The plugin's one hook, the **leader guard** (`tools/src/guard/`, run as `bin/run guard`), keeps a run safe: the leader does not edit code itself, agents do not discard each other's work, and no tool call touches your account logins.
 
 ## Optional companions
 

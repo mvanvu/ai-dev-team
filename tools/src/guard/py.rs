@@ -713,9 +713,7 @@ pub fn expandvars(path: &str) -> String {
     }
     let mut path = path.to_string();
     let mut i = 0;
-    loop {
-        let Some(found) = find_var(&path, i) else { break };
-        let (start, end, name) = found;
+    while let Some((start, end, name)) = find_var(&path, i) {
         let value = if name.is_empty() || name.contains(['=', '\0']) {
             None
         } else {

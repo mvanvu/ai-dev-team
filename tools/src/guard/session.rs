@@ -1085,10 +1085,7 @@ pub fn launcher_handoff(data: &Data, out: &mut Out) -> R<bool> {
         ("prompt", "/ai-dev-team:on continue".into()),
         ("mode", "clear".into()),
     ]);
-    if py::write_text(&switch, &py::dumps(&request)).is_err() {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(py::write_text(&switch, &py::dumps(&request)).is_ok())
 }
 
 /// `open(path).read()` of a small text file where only an OSError counts as "no file".

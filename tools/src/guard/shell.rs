@@ -591,9 +591,7 @@ fn line_write_targets(tokens: &[String], removes: bool) -> R<Vec<String>> {
         let args = &words[1..];
         let plain: Vec<String> = args.iter().filter(|a| !a.starts_with('-')).cloned().collect();
         let runner = |a: &String| RUNNERS.contains(&py::basename(a));
-        if base == "tee" {
-            targets.extend(plain);
-        } else if removes && REMOVE_PROGRAMS.contains(&base) {
+        if base == "tee" || (removes && REMOVE_PROGRAMS.contains(&base)) {
             targets.extend(plain);
         } else if removes
             && base == "find"

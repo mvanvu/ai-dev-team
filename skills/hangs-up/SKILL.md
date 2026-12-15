@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # /hangs-up — leave the machine running
 
-The user typed `/hangs-up`. The leader guard (`hooks/leader-guard.py`) recorded it for this session as **hand-off**; only the user's own `/hangs-up` and `/iam-back` prompts set or clear that state, and no tool call may touch it.
+The user typed `/hangs-up`. The leader guard (`tools/src/guard/`) recorded it for this session as **hand-off**; only the user's own `/hangs-up` and `/iam-back` prompts set or clear that state, and no tool call may touch it.
 
 **Language**: every question, header, option label and description, the ready message, the final report and the return summary are written in the user's language — the language of the user's own messages in this conversation (else of their CLAUDE.md instructions), never the English of this skill or of the guard's notes; only code, paths, commands and rule IDs stay as they are.
 
