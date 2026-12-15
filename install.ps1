@@ -67,15 +67,6 @@ if ($Uninstall) {
 }
 
 if (-not (Has-Command 'git')) { Fail 'git is needed: install Git for Windows first (winget install Git.Git)' }
-# python3.exe may be the Windows Store stub (it only opens the Store): each candidate is asked for its major version
-$python = $null
-foreach ($cand in @(@('py', '-3'), @('python3'), @('python'))) {
-  if ((Has-Command $cand[0]) -and [string](Invoke-Quiet $cand[0] (@($cand | Select-Object -Skip 1) + @('-c', 'import sys; print(sys.version_info[0])'))) -eq '3') {
-    $python = $cand[0]
-    break
-  }
-}
-if (-not $python) { Say 'warning: no Python found; the plugin hooks need python3 (winget install Python.Python.3.12)' }
 
 # 1. Claude Code
 if (-not (Has-Command $Claude)) {

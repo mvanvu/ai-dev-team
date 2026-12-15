@@ -21,27 +21,17 @@ $Bin = if ($env:AI_DEV_TEAM_BIN) { $env:AI_DEV_TEAM_BIN } else { 'claude' }
 $NameRe = '^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$'
 $SessionRe = '^[A-Za-z0-9][A-Za-z0-9-]{7,63}$'
 $Mark = '.team-signed-in'
-$Helper = Join-Path $PSScriptRoot 'team-accounts.py'
+# the plugin's prebuilt tool, in the plugin root above this script
+$Tool = if ($env:AI_DEV_TEAM_TOOL) { $env:AI_DEV_TEAM_TOOL } else {
+  Join-Path (Split-Path -Parent $PSScriptRoot) 'bin\x86_64-pc-windows-gnu\ai-dev-team-tool.exe'
+}
+if (-not (Test-Path -LiteralPath $Tool)) { [Console]::Error.WriteLine("ai-dev-team: the plugin's tool is missing: $Tool"); exit 1 }
 # a native command run with its stderr dropped: Windows PowerShell 5.1 turns stderr lines into errors, which the Stop
 # preference above makes fatal
 function Invoke-Quiet([string]$Exe, [string[]]$Arguments) {
   $ErrorActionPreference = 'Continue'
   try { return (& $Exe @Arguments 2>$null) } catch { return $null }
 }
-# Python 3: `py -3` first, then python3 and python; each is asked for its major version, since python3.exe may be the
-# Windows Store stub that only opens the Store (exit 9009)
-$Py = $null
-$PyPre = @()
-foreach ($cand in @(@('py', '-3'), @('python3'), @('python'))) {
-  if (-not (Get-Command $cand[0] -ErrorAction SilentlyContinue)) { continue }
-  $pre = @($cand | Select-Object -Skip 1)
-  if ([string](Invoke-Quiet $cand[0] ($pre + @('-c', 'import sys; print(sys.version_info[0])'))) -eq '3') {
-    $Py = $cand[0]
-    $PyPre = $pre
-    break
-  }
-}
-if (-not $Py) { [Console]::Error.WriteLine('ai-dev-team: Python 3 is needed (winget install Python.Python.3.12)'); exit 1 }
 # options whose value is the next argument; kept on a restart with their value
 $ValueOpts = @('--model', '--permission-mode', '--plugin-dir', '--settings', '--setting-sources', '--agent', '--agents',
   '--effort', '--fallback-model', '--append-system-prompt', '--system-prompt', '--name', '-n', '--debug-file',
@@ -114,9 +104,9 @@ function Update-Plugin([int]$Seconds) {
   return "$(if ($new) { $new } else { $old }) is the newest"
 }
 
-# account names, ids and e-mails: scripts/team-accounts.py, shared with the bash launcher
+# account names, ids and e-mails: the tool's accounts command, shared with the bash launcher
 function Invoke-Names {
-  $out = & $Py @PyPre -I $Helper $State $Global @args
+  $out = & $Tool accounts $State $Global @args
   $script:NamesCode = $LASTEXITCODE
   return $out
 }
@@ -307,7 +297,7 @@ rename <name>, auto on|off).
     if ($code -ne 0) { Fail 'sign-in failed' 1 }
     if (-not (Test-SignedIn $id)) { Fail 'still not signed in' 1 }
     if ($id -like 'account-*') { $id = [string](Invoke-Names settle $id) }
-    # the shared login's Claude account keeps no folder of its own: the helper removed the new one
+    # the shared login's Claude account keeps no folder of its own: the tool removed the new one
     if ($id -eq 'default') {
       Fail ('that is the Claude account of the shared login (' + [char]::ConvertFromUtf32(0x2B50) +
         '): no second folder is kept; start it with: ai-dev-team --account default') 1
@@ -332,7 +322,7 @@ rename <name>, auto on|off).
     $second = [string](Invoke-Names resolve $tail)
     if (-not $second) { Fail "no account $tail" 1 }
     if ($second -eq 'default') { Fail 'the shared login is not removed here' }
-    # the helper drops the folder (links removed, never followed), its quota note, its name and its default mark
+    # the tool drops the folder (links removed, never followed), its quota note, its name and its default mark
     Invoke-Names remove $second | Out-Null
     if ($script:NamesCode -ne 0) { Fail "cannot remove $tail" 1 }
     "ai-dev-team: removed $tail"
@@ -460,18 +450,22 @@ while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
   $watcher = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -PassThru -ArgumentList @(
     '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand',
     [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($watch)))
-  # a turn that ends on a usage limit: the helper picks another account and writes the switch request
+  # a turn that ends on a usage limit: the tool picks another account and writes the switch request; it runs from a
+  # copy, since Windows locks a running program and a plugin update could not replace the tool while it watches
   $since = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 2000
-  $limiter = Start-Process -FilePath $Py -WindowStyle Hidden -PassThru -ArgumentList (@($PyPre) + @('-I',
-    (ConvertTo-Arg $Helper), (ConvertTo-Arg $State), (ConvertTo-Arg $Global), 'watch-limit', $account,
-    (ConvertTo-Arg $switchFile), (ConvertTo-Arg (Get-Location).Path), (ConvertTo-Arg $Shared), "$since", "$PID"))
+  $limiterExe = Join-Path ([IO.Path]::GetTempPath()) "ai-dev-team-tool-$PID-$since.exe"
+  Copy-Item -Force -LiteralPath $Tool -Destination $limiterExe
+  $limiter = Start-Process -FilePath $limiterExe -WindowStyle Hidden -PassThru -ArgumentList @('accounts',
+    (ConvertTo-Arg $State), (ConvertTo-Arg $Global), 'watch-limit', $account,
+    (ConvertTo-Arg $switchFile), (ConvertTo-Arg (Get-Location).Path), (ConvertTo-Arg $Shared), "$since", "$PID")
   $started = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
   & $Bin @run
   $code = $LASTEXITCODE
   $ran = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $started
   if ($watcher -and -not $watcher.HasExited) { Stop-Process -Id $watcher.Id -Force -ErrorAction SilentlyContinue }
-  # the watcher's whole tree: after a plugin update it runs the new code as its child
   if ($limiter -and -not $limiter.HasExited) { Invoke-Quiet 'taskkill.exe' @('/PID', "$($limiter.Id)", '/T', '/F') | Out-Null }
+  if ($limiter) { $limiter.WaitForExit(5000) | Out-Null }
+  Remove-Item -Force -LiteralPath $limiterExe -ErrorAction SilentlyContinue
   Set-Config $OrigConfig
   $requestFile = $switchFile
   if (-not (Test-Path -LiteralPath $switchFile)) {
