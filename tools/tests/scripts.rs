@@ -1,0 +1,552 @@
+//! The team scripts that call the tool, run as the skills run them (`$TEAM_BIN/tool …`, `rule-checks.sh <mode>`),
+//! with `AI_DEV_TEAM_TOOL` pointing the `tool` wrapper at this build.
+
+#![cfg(unix)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const TOOL: &str = env!("CARGO_BIN_EXE_ai-dev-team-tool");
+
+fn refs() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../skills/project-profiling/references")
+}
+
+struct Tmp(PathBuf);
+
+impl Tmp {
+    fn new() -> Tmp {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir()
+            .join(format!("ai-dev-team-scripts-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Tmp(dir.canonicalize().unwrap())
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = Command::new(program);
+    for (k, _) in std::env::vars() {
+        if k.starts_with("GIT_") || k == "CLAUDE_CONFIG_DIR" {
+            c.env_remove(k);
+        }
+    }
+    c.env("AI_DEV_TEAM_TOOL", TOOL)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@e")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@e")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    c
+}
+
+fn script(name: &str) -> Command {
+    let mut c = cmd("bash");
+    c.arg(refs().join(name));
+    c
+}
+
+fn text(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = cmd("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { 0xedb8_8320 ^ (crc >> 1) } else { crc >> 1 };
+        }
+    }
+    crc ^ 0xffff_ffff
+}
+
+fn png(rows: &[Vec<u8>], width: u32, depth: u8, ctype: u8) -> Vec<u8> {
+    let chunk = |kind: &[u8], body: &[u8]| {
+        let mut c = (body.len() as u32).to_be_bytes().to_vec();
+        let mut kb = kind.to_vec();
+        kb.extend_from_slice(body);
+        c.extend_from_slice(&kb);
+        c.extend_from_slice(&crc32(&kb).to_be_bytes());
+        c
+    };
+    let mut raw = Vec::new();
+    for r in rows {
+        raw.push(0);
+        raw.extend_from_slice(r);
+    }
+    let mut ihdr = width.to_be_bytes().to_vec();
+    ihdr.extend_from_slice(&(rows.len() as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[depth, ctype, 0, 0, 0]);
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    out.extend(chunk(b"IHDR", &ihdr));
+    if ctype == 3 {
+        out.extend(chunk(b"PLTE", &[0, 0, 0, 255, 255, 255]));
+    }
+    out.extend(chunk(b"IDAT", &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6)));
+    out.extend(chunk(b"IEND", b""));
+    out
+}
+
+fn rgba(px: [u8; 4], w: usize, h: usize) -> Vec<Vec<u8>> {
+    vec![px.repeat(w); h]
+}
+
+#[test]
+fn golden_diff_from_a_subfolder_reads_odd_names_and_flags_unreadable_images() {
+    let t = Tmp::new();
+    let goldens = t.path().join("app/goldens");
+    fs::create_dir_all(&goldens).unwrap();
+    let plain = rgba([10, 20, 30, 255], 4, 4);
+    fs::write(goldens.join("home é shot.png"), png(&plain, 4, 8, 6)).unwrap();
+    fs::write(goldens.join("icon.png"), png(&vec![vec![0x12]; 4], 2, 4, 3)).unwrap();
+    fs::write(goldens.join("broken.png"), b"\x89PNG\r\n\x1a\nbroken").unwrap();
+    git(t.path(), &["init", "-q"]);
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-qm", "base"]);
+    let mut changed = plain.clone();
+    changed[0] = [10, 20, 31, 255].repeat(4);
+    fs::write(goldens.join("home é shot.png"), png(&changed, 4, 8, 6)).unwrap();
+    fs::write(goldens.join("icon.png"), png(&vec![vec![0x21]; 4], 2, 4, 3)).unwrap();
+    fs::write(goldens.join("broken.png"), b"\x89PNG\r\n\x1a\nbroken too").unwrap();
+    let out = t.path().join("out");
+    let got = cmd(refs().join("tool"))
+        .args(["golden-diff", "--base", "HEAD", "--out"])
+        .arg(&out)
+        .current_dir(t.path().join("app"))
+        .output()
+        .unwrap();
+    let so = text(&got);
+    assert_eq!(got.status.code(), Some(1), "{so}");
+    assert!(so.contains(" 25.00%  -                  goldens/home é shot.png  box=(0, 0, 3, 0)"), "{so}");
+    assert!(so.lines().any(|l| l.starts_with("SKIP goldens/icon.png:") && l.contains("flagged")), "{so}");
+    assert!(so.lines().any(|l| l.starts_with("SKIP goldens/broken.png:") && l.contains("flagged")), "{so}");
+    assert!(so.contains("2 flagged") && !so.contains("GONE"), "{so}");
+    assert!(out.join("goldens_home_é_shot.png").is_file());
+}
+
+#[test]
+fn golden_diff_flags_new_gone_size_unexpected_and_outliers() {
+    let t = Tmp::new();
+    let g = t.path().join("g");
+    fs::create_dir_all(&g).unwrap();
+    let solid = |v: u8, w: usize, h: usize| png(&rgba([v, v, v, 255], w, h), w as u32, 8, 6);
+    for (name, img) in [("a_1x.png", solid(1, 8, 8)), ("a_2x.png", solid(2, 8, 8)), ("a_3x.png", solid(3, 8, 8))] {
+        fs::write(g.join(name), img).unwrap();
+    }
+    fs::write(g.join("print.png"), solid(9, 4, 4)).unwrap();
+    fs::write(g.join("gone.png"), solid(9, 4, 4)).unwrap();
+    git(t.path(), &["init", "-q"]);
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-qm", "base"]);
+    let one_changed = |v: u8| {
+        let mut rows = rgba([v, v, v, 255], 8, 8);
+        rows[0][..4].copy_from_slice(&[0, 0, 0, 255]);
+        png(&rows, 8, 8, 6)
+    };
+    fs::write(g.join("a_1x.png"), one_changed(1)).unwrap();
+    fs::write(g.join("a_2x.png"), one_changed(2)).unwrap();
+    fs::write(g.join("a_3x.png"), solid(7, 8, 8)).unwrap();
+    fs::write(g.join("print.png"), solid(9, 5, 4)).unwrap();
+    fs::remove_file(g.join("gone.png")).unwrap();
+    fs::write(g.join("new.png"), solid(5, 2, 2)).unwrap();
+    let got = cmd(refs().join("tool"))
+        .args(["golden-diff", "--base", "HEAD", "--expect-unchanged", "*print*", "--out", "o"])
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    let so = text(&got);
+    assert_eq!(got.status.code(), Some(1), "{so}");
+    for want in [
+        "100.00%  OUTLIER            g/a_3x.png  box=(0, 0, 7, 7)",
+        "  1.56%  -                  g/a_1x.png  box=(0, 0, 0, 0)",
+        "100.00%  GONE               g/gone.png",
+        "100.00%  NEW                g/new.png",
+        " 20.00%  UNEXPECTED SIZE    g/print.png  box=(4, 0, 4, 3)",
+        "sheet o/g_a.png (3 images, median 1.56%)",
+        "summary: 6 images, 4 sheets, 4 flagged",
+    ] {
+        assert!(so.contains(want), "missing {want:?} in\n{so}");
+    }
+    let usage = cmd(refs().join("tool")).args(["golden-diff"]).current_dir(t.path()).output().unwrap();
+    assert_eq!(usage.status.code(), Some(64));
+    let bad = cmd(refs().join("tool")).args(["golden-diff", "--pa", "x"]).current_dir(t.path()).output().unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("ambiguous option: --pa could match --pair, --pair-map"));
+}
+
+#[test]
+fn golden_diff_pair_mode_matches_by_stem_and_map() {
+    let t = Tmp::new();
+    let (r, b) = (t.path().join("ref"), t.path().join("build"));
+    fs::create_dir_all(&r).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    fs::write(r.join("home_dark.png"), png(&rgba([0, 0, 0, 255], 4, 8), 4, 8, 6)).unwrap();
+    fs::write(b.join("home_dark.png"), png(&rgba([255, 255, 255, 255], 4, 8), 4, 8, 6)).unwrap();
+    fs::write(r.join("design-login.png"), png(&rgba([9, 9, 9, 255], 8, 4), 8, 8, 6)).unwrap();
+    fs::write(b.join("login.png"), png(&rgba([9, 9, 9, 255], 8, 4), 8, 8, 6)).unwrap();
+    fs::write(b.join("extra.png"), png(&rgba([9, 9, 9, 255], 2, 2), 2, 8, 6)).unwrap();
+    fs::write(b.join("shot.jpg"), b"x").unwrap();
+    fs::write(t.path().join("map"), "# build reference\nlogin design-login  # renamed\n").unwrap();
+    let got = cmd(refs().join("tool"))
+        .args(["golden-diff", "--pair"])
+        .arg(&r)
+        .arg("--pair-map")
+        .arg(t.path().join("map"))
+        .args(["--out", "o"])
+        .arg(&b)
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    let so = text(&got);
+    assert_eq!(got.status.code(), Some(0), "{so}");
+    assert!(so.contains(&format!("100.00  ref {}/home_dark.png 4x8  build {}/home_dark.png 4x8", r.display(), b.display())), "{so}");
+    assert!(so.contains("  0.00  ref ") && so.contains("not a PNG"), "{so}");
+    assert!(so.contains("unmatched build ") && so.contains("extra.png"), "{so}");
+    assert!(so.contains("summary: 2 pairs, 2 sheets, 1 unmatched build, 0 unmatched reference"), "{so}");
+    assert!(t.path().join("o/home-pair.png").is_file() && t.path().join("o/login-pair.png").is_file());
+    let missing = cmd(refs().join("tool")).args(["golden-diff", "--pair"]).arg(&r).current_dir(t.path()).output().unwrap();
+    assert_eq!(missing.status.code(), Some(64));
+}
+
+#[test]
+fn e2e_lint_and_history_comments_read_added_lines_only() {
+    let t = Tmp::new();
+    git(t.path(), &["init", "-q"]);
+    fs::create_dir_all(t.path().join("e2e")).unwrap();
+    fs::create_dir_all(t.path().join("src")).unwrap();
+    fs::write(t.path().join("e2e/a.spec.ts"), "await page.waitForTimeout(1);\n").unwrap();
+    fs::write(t.path().join("src/b.ts"), "const a = 1; // previously 0\n").unwrap();
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-qm", "base"]);
+    fs::write(
+        t.path().join("e2e/a.spec.ts"),
+        "await page.waitForTimeout(1);\n// test.only( in a comment\nawait save.click({ force: true });\ntest.only('x', f);\n",
+    )
+    .unwrap();
+    fs::write(t.path().join("src/b.ts"), "const a = 1; // previously 0\nconst b = 2; // fix round 2\n// plain note\n").unwrap();
+    fs::write(t.path().join("src/c.spec.ts"), "page.locator('//div').nth(1);\n").unwrap();
+    fs::write(t.path().join("notes.md"), "used to be here # previously\n").unwrap();
+    let files = ["e2e/a.spec.ts", "src/b.ts", "src/c.spec.ts", "notes.md"];
+    let lint = script("rule-checks.sh").args(["e2e-lint", "--"]).args(files).current_dir(t.path()).output().unwrap();
+    assert_eq!(
+        text(&lint),
+        "E2E-7 e2e/a.spec.ts:3: await save.click({ force: true });\nE2E-7 e2e/a.spec.ts:4: test.only('x', f);\n\
+         E2E-7 src/c.spec.ts:1: page.locator('//div').nth(1);\n"
+    );
+    assert_eq!(lint.status.code(), Some(1));
+    let comments = script("rule-checks.sh").args(["comments", "--"]).args(files).current_dir(t.path()).output().unwrap();
+    assert_eq!(text(&comments), "BASE-6 src/b.ts:2: const b = 2; // fix round 2\n");
+    let clean = script("rule-checks.sh").args(["comments", "--", "e2e/a.spec.ts"]).current_dir(t.path()).output().unwrap();
+    assert_eq!((clean.status.code(), text(&clean)), (Some(0), "BASE-6 ok\n".to_string()));
+}
+
+#[test]
+fn history_pattern_is_shared() {
+    let re = fancy_regex::Regex::new(ai_dev_team_tool::snippets::HISTORY_COMMENT).unwrap();
+    assert!(re.is_match("no longer needed").unwrap() && !re.is_match("reads the newest entry").unwrap());
+}
+
+#[test]
+fn compact_board_moves_finished_and_superseded_notes_in_order() {
+    let t = Tmp::new();
+    let ws = t.path();
+    let board = [
+        "# Task board", "", "| ID | Title | Status | Rounds |", "|---|---|---|---|", "| T1 | one | done | 0 |",
+        "| T2 | two | in progress | 1 |", "| T10 | ten | done | 0 |", "", "## Notes", "- phase0: paths ok",
+        "- eta: ~14:00 (set 10:00)", "- 10:01 spawn T1", "  detail of T1", "- resume: (10:30) old plan", "  1. old step",
+        "- resume add: 2. old extra", "- 10:40 DONE gate T10", "- 10:50 spawn T2 (fix round 1)", "- eta: ~15:00 (set 11:00)",
+        "- resume: (11:05) new plan", "- resume add: 3. new extra", "- 11:10 commit T1", "- held for user: logo", "",
+        "## Other", "kept",
+    ]
+    .join("\n")
+        + "\n";
+    fs::write(ws.join("02_tasks.md"), &board).unwrap();
+    let run = || script("rule-checks.sh").arg("compact-board").arg(ws).arg("1").output().unwrap();
+    let out = run();
+    let kept = fs::read_to_string(ws.join("02_tasks.md")).unwrap();
+    let log = fs::read_to_string(ws.join("02_tasks-log.md")).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    for want in [
+        "- phase0: paths ok", "- 10:50 spawn T2 (fix round 1)", "- eta: ~15:00", "- resume: (11:05) new plan",
+        "- resume add: 3. new extra", "- 11:10 commit T1", "- held for user: logo", "- log: 5 earlier notes",
+        "## Other\nkept", "| T2 | two | in progress | 1 |",
+    ] {
+        assert!(kept.contains(want), "{want:?} left the board:\n{kept}");
+    }
+    for moved in [
+        "- eta: ~14:00", "- 10:01 spawn T1\n  detail of T1", "- resume: (10:30) old plan\n  1. old step",
+        "- resume add: 2. old extra", "- 10:40 DONE gate T10",
+    ] {
+        assert!(log.contains(moved) && !kept.contains(moved), "{moved:?} not moved:\n{kept}\n---\n{log}");
+    }
+    assert!(log.find("10:01") < log.find("10:40"));
+    for line in board.lines() {
+        assert!(kept.lines().any(|l| l == line) || log.lines().any(|l| l == line), "lost {line:?}");
+    }
+    assert!(text(&run()).contains("none to move"));
+    assert_eq!(fs::read_to_string(ws.join("02_tasks.md")).unwrap(), kept);
+    let none = script("rule-checks.sh").arg("compact-board").arg(ws.join("none")).output().unwrap();
+    assert_eq!(none.status.code(), Some(64));
+}
+
+#[test]
+fn compact_board_keeps_open_tasks_pinned_notes_and_plain_log_notes() {
+    let t = Tmp::new();
+    let ws = t.path();
+    let board = [
+        "# Task board", "", "| ID | Title | Verify | Status |", "|---|---|---|---|",
+        "| T1 | one | go test \\| tee x | in progress |", "| **T2** | two | make | review |", "| T3 | three | make | done |",
+        "", "| Fix | Owner |", "|---|---|", "| F1 | be |", "", "## Notes", "- 09:00 phase0: paths ok", "- 09:10 spawn T1",
+        "- 09:20 spawn T2", "- 09:25 Needs your decision: logo", "- log: qa log of T3 at qa-artifacts/T3", "  second line",
+        "- 09:30 resume: old", "- 09:40 done T3", "- 09:45 resume: new", "- 09:46 resume qc T2 at DONE",
+        "- 09:47 running T1 fix round 1", "- running: T3 qc", "- running: T1 qc", "- 09:50 commit T3", "",
+    ]
+    .join("\n")
+        + "\n";
+    fs::write(ws.join("02_tasks.md"), &board).unwrap();
+    let out = script("rule-checks.sh").arg("compact-board").arg(ws).arg("1").output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let kept = fs::read_to_string(ws.join("02_tasks.md")).unwrap();
+    let log = fs::read_to_string(ws.join("02_tasks-log.md")).unwrap_or_default();
+    for stay in [
+        "- 09:00 phase0", "- 09:10 spawn T1", "- 09:20 spawn T2", "- 09:25 Needs your decision", "- log: qa log of T3",
+        "  second line", "- 09:45 resume: new", "- 09:46 resume qc T2", "- 09:47 running T1 fix", "- running: T1 qc",
+        "- 09:50 commit T3",
+    ] {
+        assert!(kept.contains(stay), "{stay:?} left the board:\n{kept}");
+    }
+    for go in ["- 09:30 resume: old", "- 09:40 done T3", "- running: T3 qc"] {
+        assert!(!kept.contains(go) && log.contains(go), "{go:?} not moved:\n{kept}\n---\n{log}");
+    }
+    fs::write(ws.join("02_tasks.md"), "## Notes\n- 09:00 a\n- 09:10 b\n- 09:20 c\n").unwrap();
+    let out = script("rule-checks.sh").arg("compact-board").arg(ws).arg("1").output().unwrap();
+    assert!(text(&out).contains("none to move"), "{}", text(&out));
+}
+
+#[test]
+fn compact_board_keeps_the_newest_timeline_entries_when_fewer_than_keep() {
+    let t = Tmp::new();
+    let ws = t.path();
+    let board = "| ID | Status |\n|---|---|\n| T1 | done |\n\n## Notes\n- 09:00 done T1\n- 09:10 commit T1\n";
+    fs::write(ws.join("02_tasks.md"), board).unwrap();
+    let out = script("rule-checks.sh").arg("compact-board").arg(ws).arg("3").output().unwrap();
+    assert!(text(&out).contains("none to move"), "{}", text(&out));
+}
+
+#[test]
+fn agent_context_finds_a_project_path_with_underscore_and_space() {
+    let t = Tmp::new();
+    let proj = t.path().join("my_app v2");
+    fs::create_dir_all(&proj).unwrap();
+    let slug: String =
+        proj.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let sub = t.path().join("cfg/projects").join(&slug).join("s1/subagents");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(
+        sub.join("agent-a1.jsonl"),
+        "{\"message\": {\"role\": \"assistant\", \"usage\": {\"input_tokens\": 1, \"cache_read_input_tokens\": 260000}}}\n",
+    )
+    .unwrap();
+    fs::write(sub.join("agent-a1.meta.json"), "{\"description\": \"Build T4\"}").unwrap();
+    fs::write(t.path().join("cfg/projects").join(&slug).join("s1.jsonl"), "{}\n").unwrap();
+    let got = script("rule-checks.sh")
+        .arg("agent-context")
+        .arg(&proj)
+        .env("CLAUDE_CONFIG_DIR", t.path().join("cfg"))
+        .output()
+        .unwrap();
+    let so = text(&got);
+    assert_eq!(got.status.code(), Some(0), "{so}");
+    assert!(so.starts_with("agent-context a1 260k turns=1 idle=0m Build T4 HANDOVER\n"), "{so}");
+    assert!(so.ends_with("agent-context summary: 1 agent(s) active in the last 30 min\n"), "{so}");
+    let cost = script("rule-checks.sh")
+        .arg("run-cost")
+        .arg(&proj)
+        .env("CLAUDE_CONFIG_DIR", t.path().join("cfg"))
+        .output()
+        .unwrap();
+    let so = text(&cost);
+    assert!(so.contains("run-cost agent agent T4 Build T4") && so.contains("in=0k cache_w=0k cache_r=260k"), "{so}");
+    assert!(so.contains("run-cost task T4") && so.contains("run-cost total (1 session(s))"), "{so}");
+    let bad = script("rule-checks.sh").arg("run-cost").arg(&proj).arg("someday").env("CLAUDE_CONFIG_DIR", t.path().join("cfg")).output().unwrap();
+    assert_eq!((bad.status.code(), text(&bad)), (Some(64), "run-cost: since must be an ISO date-time, got 'someday'\n".into()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn end_clean_stops_only_this_sessions_orphans_in_the_repository() {
+    if Command::new("setsid").arg("--version").stdout(Stdio::null()).status().is_err() {
+        return;
+    }
+    let t = Tmp::new();
+    let (repo, sib) = (t.path().join("proj"), t.path().join("proj-api"));
+    for d in [&repo, &sib] {
+        fs::create_dir_all(d).unwrap();
+        git(d, &["init", "-q"]);
+    }
+    let mut other = Command::new("sleep").arg("60").spawn().unwrap();
+    let me = std::process::id().to_string();
+    let orphan = |cwd: &Path, extra: &[(&str, String)]| -> i32 {
+        let mut c = cmd("setsid");
+        c.args(["-f", "sh", "-c", "echo $$ > pid; exec sleep 60"])
+            .current_dir(cwd)
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_PID", &me)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for (k, v) in extra {
+            c.env(k, v);
+        }
+        c.status().unwrap();
+        let pid_file = cwd.join("pid");
+        for _ in 0..100 {
+            if fs::read_to_string(&pid_file).is_ok_and(|s| !s.trim().is_empty()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let pid = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        fs::remove_file(&pid_file).unwrap();
+        pid
+    };
+    let pids = [
+        ("own", orphan(&repo, &[])),
+        ("sibling", orphan(&sib, &[])),
+        ("kept", orphan(&repo, &[("AI_DEV_TEAM_KEEP_CHILDREN", "1".into())])),
+        ("other session", orphan(&repo, &[("CLAUDE_PID", other.id().to_string())])),
+    ];
+    let run = script("rule-checks.sh")
+        .arg("end-clean")
+        .arg(&repo)
+        .arg("--fix")
+        .env("AI_DEV_TEAM_SSH_AGENTS", "0")
+        .env("CLAUDE_PID", &me)
+        .env("AI_DEV_TEAM_LOCK", t.path().join("heavy.lock"))
+        .output()
+        .unwrap();
+    let alive: Vec<(&str, bool)> = pids
+        .iter()
+        .map(|(k, pid)| {
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            let running = stat.rsplit_once(')').is_some_and(|(_, rest)| !rest[..3.min(rest.len())].contains('Z'));
+            (*k, running)
+        })
+        .collect();
+    for (_, pid) in &pids {
+        unsafe { libc::kill(*pid, libc::SIGKILL) };
+    }
+    let _ = other.kill();
+    let _ = other.wait();
+    assert_eq!(
+        alive,
+        vec![("own", false), ("sibling", true), ("kept", true), ("other session", true)],
+        "{}",
+        text(&run)
+    );
+    assert!(text(&run).contains("COST-39 end-clean: stopped 1 leaked process(es)"), "{}", text(&run));
+}
+
+fn fake_plugin(t: &Tmp) -> (PathBuf, PathBuf, PathBuf) {
+    let folder = t.path().join("src");
+    let refs_copy = folder.join("skills/project-profiling/references");
+    fs::create_dir_all(&refs_copy).unwrap();
+    for f in ["plugin-update.sh", "tool"] {
+        fs::copy(refs().join(f), refs_copy.join(f)).unwrap();
+    }
+    fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+    fs::write(folder.join(".claude-plugin/plugin.json"), "{\"version\": \"1.0.1\"}").unwrap();
+    let home = t.path().join("home");
+    let plugins = home.join(".claude/plugins");
+    fs::create_dir_all(&plugins).unwrap();
+    fs::write(
+        plugins.join("known_marketplaces.json"),
+        format!(
+            "{{\"mvanvu\": {{\"source\": {{\"source\": \"directory\", \"path\": \"{0}\"}}, \"installLocation\": \"{0}\"}}}}",
+            folder.display()
+        ),
+    )
+    .unwrap();
+    fs::write(plugins.join("installed_plugins.json"), "{\"plugins\": {\"ai-dev-team@mvanvu\": [{\"version\": \"1.0.2\"}]}}")
+        .unwrap();
+    let bin = t.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("claude");
+    fs::write(&fake, "#!/usr/bin/env bash\necho \"$*\" >> \"$LOG\"\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    (refs_copy, home, bin)
+}
+
+#[test]
+fn plugin_update_reads_a_folder_marketplace_in_place() {
+    let t = Tmp::new();
+    let (refs_copy, home, bin) = fake_plugin(&t);
+    let log = t.path().join("log");
+    let run = |args: &[&str]| {
+        let mut c = cmd("bash");
+        c.arg(refs_copy.join("plugin-update.sh"))
+            .args(args)
+            .env("HOME", &home)
+            .env("LOG", &log)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env_remove("XDG_STATE_HOME")
+            .current_dir(t.path());
+        c.output().unwrap()
+    };
+    let up = run(&["update", "--force"]);
+    assert_eq!(up.status.code(), Some(0));
+    assert_eq!(text(&up), "plugin update: downloaded 1.0.1 → 1.0.2 · /reload-plugins (or a new session) loads it\n");
+    assert!(fs::read_to_string(&log).unwrap().contains("plugin update ai-dev-team@mvanvu -y"));
+    let version = run(&["version"]);
+    assert_eq!(text(&version), "plugin: installed 1.0.1 · upstream 1.0.1 · up to date\n");
+}
+
+#[test]
+fn team_browser_without_a_browser_and_url_quoting() {
+    let t = Tmp::new();
+    let run = |args: &[&str]| {
+        script("team-browser.sh")
+            .args(args)
+            .env("TEAM_TOOLS", t.path())
+            .env("AI_DEV_TEAM_CDP_PORT", "1")
+            .env("AI_DEV_TEAM_CHROME", "/nonexistent/chrome")
+            .output()
+            .unwrap()
+    };
+    for action in ["status", "stop"] {
+        let got = run(&[action]);
+        assert_eq!(got.status.code(), Some(1));
+        assert!(text(&got).contains("not running"), "{}", text(&got));
+    }
+    assert_eq!(run(&["open", "http://x"]).status.code(), Some(1));
+    let started = run(&["start"]);
+    assert_eq!(started.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&started.stderr).contains("no Chrome"));
+    let bogus = run(&["bogus"]);
+    assert_eq!(bogus.status.code(), Some(64));
+    assert!(text(&bogus).contains("Usage"));
+    let quoted = cmd(refs().join("tool"))
+        .args(["snippet", "url-quote", "http://h:1/a b?x=é&y=[1]#top;~+,@%20"])
+        .output()
+        .unwrap();
+    assert_eq!(text(&quoted), "http://h:1/a%20b?x=%C3%A9&y=%5B1%5D%23top;~+,@%20\n");
+}

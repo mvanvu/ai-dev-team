@@ -82,7 +82,7 @@ headless() {
 open_tabs() {
   local url enc p; p=$(port)
   for url in "$@"; do
-    enc=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=":/?=&%@+,;~"))' "$url" 2>/dev/null \
+    enc=$("$(dirname "$0")/tool" snippet url-quote "$url" 2>/dev/null \
       || printf '%s' "$url" | sed 's/#/%23/g')
     curl -fsS --max-time 5 -X PUT "http://127.0.0.1:$p/json/new?$enc" >/dev/null 2>&1 \
       || echo "team-browser: could not open $url" >&2
