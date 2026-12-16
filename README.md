@@ -96,7 +96,7 @@ claude plugin validate .
 claude --plugin-dir . plugin details ai-dev-team
 ```
 
-Before a push that bumps the version, run `scripts/build-tools.sh` (needs `cargo-zigbuild`). It rebuilds the prebuilt tool in `bin/` and records the source hash.
+After a `tools/` change, run `scripts/build-tools.sh` (needs `cargo-zigbuild`) before the push. It rebuilds the prebuilt tool in `bin/` and records the source hash. The version is bumped only with a new `bin/` build.
 
 The QR encoder `skills/project-profiling/references/qr.mjs` is adapted from Project Nayuki's QR Code generator (MIT), see `THIRD-PARTY-NOTICES.md`.
 
