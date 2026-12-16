@@ -3,6 +3,10 @@
 # cross linker; `rustup target add` each target once). Run right before a push that bumps the version.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+if [ -n "$(git -C "$root" status --porcelain --untracked-files=all -- tools/src)" ]; then
+  echo "build-tools: commit or remove the uncommitted files under tools/src first (bin/SOURCE_HASH hashes tracked files only)" >&2
+  exit 1
+fi
 targets=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-gnu)
 for t in "${targets[@]}"; do
   cargo zigbuild --quiet --release --manifest-path "$root/tools/Cargo.toml" --bin ai-dev-team-tool --target "$t"
