@@ -15,7 +15,7 @@
 #                               A hung test runner or build is killed instead of holding the slot and its
 #                               caller forever; needs `timeout` (coreutils), else the command runs unlimited.
 #        AI_DEV_TEAM_JOBS       parallel jobs inside the command (default: `heavy_workers` in local.md, else
-#                               max(2, CPU threads / 4)); exported as CARGO_BUILD_JOBS, CMAKE_BUILD_PARALLEL_LEVEL,
+#                               max(2, min(CPU threads / slots, memory cap GB / 2))); exported as CARGO_BUILD_JOBS, CMAKE_BUILD_PARALLEL_LEVEL,
 #                               MAKEFLAGS=-jN and RUST_TEST_THREADS unless the caller set them.
 #        AI_DEV_TEAM_MIN_FREE_GB  available RAM a second or later concurrent heavy command needs before it starts
 #                               (default: `heavy_min_free_gb` in local.md, else 4); the first one always starts.
@@ -85,12 +85,6 @@ fi
 [ "$slots" -ge 1 ] 2>/dev/null || slots=1
 command -v flock >/dev/null 2>&1 || slots=1
 
-jobs="${AI_DEV_TEAM_JOBS:-$(local_value heavy_workers)}"
-if [ -z "$jobs" ]; then jobs=$(( threads / 4 )); [ "$jobs" -ge 2 ] || jobs=2; fi
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$jobs}"
-export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-$jobs}"
-export RUST_TEST_THREADS="${RUST_TEST_THREADS:-$jobs}"
-[ -n "${MAKEFLAGS:-}" ] || export MAKEFLAGS="-j$jobs"
 cpu_pct="${AI_DEV_TEAM_CPU_PCT:-$(local_value heavy_cpu_pct)}"
 [ -n "$cpu_pct" ] || cpu_pct=0
 max_gb="${AI_DEV_TEAM_MAX_GB:-$(local_value heavy_max_gb)}"
@@ -103,6 +97,17 @@ if [ -z "$max_gb" ]; then
     max_gb=0
   fi
 fi
+jobs="${AI_DEV_TEAM_JOBS:-$(local_value heavy_workers)}"
+if [ -z "$jobs" ]; then
+  # The slots together use every thread, each job ~2 GB within the command's memory cap.
+  jobs=$(( threads / slots ))
+  [ "$max_gb" -gt 0 ] 2>/dev/null && [ $(( max_gb / 2 )) -lt "$jobs" ] && jobs=$(( max_gb / 2 ))
+  [ "$jobs" -ge 2 ] || jobs=2
+fi
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$jobs}"
+export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-$jobs}"
+export RUST_TEST_THREADS="${RUST_TEST_THREADS:-$jobs}"
+[ -n "${MAKEFLAGS:-}" ] || export MAKEFLAGS="-j$jobs"
 keep="${AI_DEV_TEAM_KEEP:-GradleDaemon|KotlinCompileDaemon|kotlin-daemon|sccache|ccache|flutter_tools|dart.*frontend_server}"
 
 io_max="${AI_DEV_TEAM_IO_MAX:-40}"

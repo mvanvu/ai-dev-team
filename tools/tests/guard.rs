@@ -1448,6 +1448,26 @@ fn hook_entry_point() {
     );
     write(&local_md, "heavy_slots: 2\n");
     expect_hook(&bash(&dev, "pkill -f vite"), true, "without the off line");
+    for (command, denied) in [
+        ("sleep 240; tail -3 qa-artifacts/T1/build.log", true),
+        ("cd /w && sleep 30 && tail build.log", true),
+        ("sleep 2m", true),
+        ("sleep 30s", true),
+        ("sleep 240s; tail build.log", true),
+        ("sleep 2m30s", true),
+        ("sleep infinity", true),
+        ("cat > t.sh <<'EOF'\nsleep 60\nEOF", true),
+        ("sleep 29s", false),
+        ("if true; then sleep 90; fi", true),
+        ("sleep 5 && curl -s localhost:8080", false),
+        ("sleep 0.5; ls", false),
+        ("grep -n 'sleep 240' notes.md", false),
+        ("echo sleep 300 > /tmp/x", false),
+    ] {
+        expect_hook(&bash(&dev, command), denied, command);
+    }
+    expect_hook(&bash(&lead, "sleep 60"), true, "leader long sleep");
+    expect_hook(&bash(&plain, "sleep 60"), false, "plain session long sleep");
     for tool in ["Bash", "Write"] {
         expect_hook(
             &with(

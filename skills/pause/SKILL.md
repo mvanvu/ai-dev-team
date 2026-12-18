@@ -28,5 +28,6 @@ user's language.
    Pre-run changes the board lists go into the pause commit too; the report names them.
    Exit 1: nothing to commit (or push). Exit 2 names files that look like secrets, or git has no user identity (or no
    remote for `--push`): tell the user and change nothing. Exit 4 is reported with the error.
-4. **Report** in a few lines: the tasks and their state, what was committed or pushed, and that
+4. **Report** in a few lines: the tasks and their state, what was committed or pushed (after a push: whether the branch's last CI
+   was red before it, from `gh run list --branch <b> --limit 1`, and that the new run is not watched, `COST-14`), and that
    `/ai-dev-team:continue` goes on from here. Then wait.

@@ -61,9 +61,19 @@ py_re!(
     r"\b(while|until|for)\b[^;\n]*[;\n]?\s*do\b(?:(?!\bdone\b).)*?\bsleep\b",
     "S"
 );
+py_re!(
+    WAIT_SLEEP,
+    concat!(
+        r"(?:^|[;&|(\n]|\bthen\b|\bdo\b)\s*sleep\s+(?:0*(?:[3-9]\d|[1-9]\d{2,})(?:\.\d+)?s?",
+        r"|\d+(?:\.\d+)?[mhd](?:\d+(?:\.\d+)?[smhd])*|inf(?:inity)?)(?=$|[\s;&|)])"
+    ),
+    "S"
+);
 pub const WAIT_REASON: &str = concat!(
-    "ai-dev-team guard (BASE-14, COST-3): a loop with `sleep` that waits on another process or a file is not allowed ",
-    "(a `pgrep -f` loop can match its own command line and never end). Run the command itself through ",
+    "ai-dev-team guard (BASE-14, COST-3): a loop with `sleep`, or a `sleep` of 30 s or more, that waits on another ",
+    "process or a file is not allowed: each poll re-reads the whole context, and a `pgrep -f` loop can match its ",
+    "own command line and never end. A script that needs a long sleep is written with the Write tool. ",
+    "Run the command itself through ",
     "$TEAM_BIN/run-heavy.sh (it applies a timeout) in the foreground, or with run_in_background and end your turn: ",
     "you are resumed when it finishes. The leader waits with one ScheduleWakeup checkpoint."
 );
@@ -1947,7 +1957,8 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
             out.deny(&shared_reason(&found)?);
             return Ok(());
         }
-        if WAIT_LOOP.is_match(command_of(data)?)? {
+        let command = command_of(data)?;
+        if WAIT_LOOP.is_match(command)? || WAIT_SLEEP.is_match(command)? {
             out.deny(WAIT_REASON);
             return Ok(());
         }

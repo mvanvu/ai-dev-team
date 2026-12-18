@@ -223,6 +223,7 @@ pub fn patterns() -> Vec<(&'static str, &'static pyre::Re)> {
         ("PY_RETYPE", &rules::PY_RETYPE),
         ("SHARED_TREE", &rules::SHARED_TREE),
         ("WAIT_LOOP", &rules::WAIT_LOOP),
+        ("WAIT_SLEEP", &rules::WAIT_SLEEP),
         ("AGENT_GIT", &rules::AGENT_GIT),
         ("FILE_GIT", &rules::FILE_GIT),
         ("TEAM_WRITE", &rules::TEAM_WRITE),
