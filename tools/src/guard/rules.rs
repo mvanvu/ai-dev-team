@@ -1008,34 +1008,62 @@ fn current_text(target: &str) -> String {
     py::read_text_ignore(target).unwrap_or_default()
 }
 
-/// The first added comment line of an Edit / Write / MultiEdit on a code file that tells history, else None.
 pub const USER_WORDS_REASON: &str = concat!(
     "ai-dev-team guard (BASE-52): this note records a user request or rule ({why}): {line!r}. What the user means is ",
-    "never guessed and never parked in their own words: ask them now with AskUserQuestion, one question per unclear ",
-    "point with the readings you see as options, then write the line in plain English (literals such as on-screen ",
-    "text, error messages and paths stay quoted). While the user is away, that part waits as `blocked: needs user` ",
+    "never guessed and never kept in their own words: ask them now with AskUserQuestion, one question per unclear ",
+    "point with the readings you see as options (a team agent reports the point to the leader instead), then write ",
+    "the line in plain English. Literals stay quoted after the word naming them (on-screen text \"…\", error ",
+    "message \"…\") or in backticks. While the user is away, that part waits as `blocked: needs user` on the board ",
     "and other work goes on."
 );
-py_re!(USER_ENTRY, r"\b(?:REQ|USER)-\d+");
+py_re!(USER_ENTRY, r"^[\s\-*|>#]*(?:\d+\.\s+)?(?:\d\d:\d\d\s+)?(?:REQ|USER)-\d+");
+// the end of an entry's block: a blank line or a heading
+py_re!(BLOCK_END, r"^\s*(?:#|$)");
+// a source tag right after the entry ID, `(user)` or `(user, 15:40)`
+py_re!(SOURCE_TAG, r"^\s*(?:\([^)]*\))?\s*:?");
+py_re!(
+    USER_SAID,
+    r"\buser(?:'s)?\s+(?:said|asked|wrote|message|words)\b|\b(?:said|asked|wrote|prompt)\b|\bnói\b|\byêu cầu\b",
+    "I"
+);
+// in a shell command the entry may also open an echoed or printed string
+py_re!(USER_ENTRY_CMD, r#"(?:^|['"]|\\n)[\s\-*|>#]*(?:\d+\.\s+)?(?:\d\d:\d\d\s+)?(?:REQ|USER)-\d+"#);
 py_re!(
     GUESSED_READING,
     concat!(
-        r"\breading\s*:|\binterpreted as\b|\bassum(?:e|ed|ing)\b|\bprobably (?:means|wants)\b|\bmost likely\b",
+        r"\breading\s*:|\binterpreted as\b|\bprobably (?:means|wants)\b|\bmost likely\b|\bmy guess\b",
         r"|\bhiểu là\b|\bcó lẽ\b|\bchắc là\b|\bđoán\b"
     ),
     "I"
 );
-py_re!(QUOTED_SPAN, r#"["“]([^"”\n]{20,})["”]"#);
+py_re!(QUOTED_SPAN, r#"`([^`\n]*)`|["“«]([^"”»\n]*)["”»]"#);
+py_re!(
+    LITERAL_KIND,
+    r"\b(?:text|label|message|error|title|button|toast|string|placeholder|heading|caption|banner|copy|value|name)\s*:?\s*$",
+    "I"
+);
 
-/// The first new `REQ-n` / `USER-n` line of a team note that guesses the user's meaning or quotes their message
-/// (eight words or more with non-English letters), with which of the two, or None.
+fn unquoted(text: &str) -> R<String> {
+    QUOTED_SPAN.sub(text, |_| Ok(" ".to_string()))
+}
+
+fn foreign_words(text: &str) -> usize {
+    text.split_whitespace()
+        .filter(|w| w.chars().any(|c| c.is_alphabetic() && !c.is_ascii()))
+        .count()
+}
+
+/// The first new line of a team note that opens a `REQ-n` / `USER-n` entry and guesses the user's meaning, is
+/// not in English outside its quotes, or quotes a long non-English sentence that no literal word introduces;
+/// with which of the three, or None.
 pub fn user_words_line(data: &Data, root: &str) -> R<Option<(String, &'static str)>> {
-    let lines: Vec<String> = if tool_is(data, "Bash") {
+    // every line with whether it is new: the block of an entry is tracked over the whole text, only new lines judged
+    let lines: Vec<(String, bool)> = if tool_is(data, "Bash") {
         let command = command_of(data)?;
         if !command.contains(".ai-dev-team") {
             return Ok(None);
         }
-        py::py_splitlines(command).into_iter().map(String::from).collect()
+        py::py_splitlines(command).into_iter().map(|l| (l.to_string(), true)).collect()
     } else {
         let Some(target) = tool_target(data)? else {
             return Ok(None);
@@ -1047,28 +1075,60 @@ pub fn user_words_line(data: &Data, root: &str) -> R<Option<(String, &'static st
         let old = old_lines(data, &current)?;
         py::py_splitlines(&edited_text(data, &current)?)
             .into_iter()
-            .filter(|l| !old.contains(*l))
-            .map(String::from)
+            .map(|l| (l.to_string(), !old.contains(l)))
             .collect()
     };
-    for line in &lines {
-        if !USER_ENTRY.is_match(line)? {
+    let mut in_block = false;
+    for (line, new) in &lines {
+        let entry = if tool_is(data, "Bash") {
+            USER_ENTRY_CMD.search(line)?
+        } else {
+            USER_ENTRY.match_start(line)?
+        };
+        let shown = py::head_chars(py::py_strip(line), 160).to_string();
+        let Some(entry) = entry else {
+            // a goal or part line under the entry's header is held to the same English rule
+            if in_block && BLOCK_END.match_start(line)?.is_some() {
+                in_block = false;
+            } else if in_block && *new && foreign_words(&unquoted(line)?) >= 3 {
+                return Ok(Some((shown, "not in English")));
+            }
+            continue;
+        };
+        in_block = true;
+        if !*new {
             continue;
         }
-        let shown = py::head_chars(py::py_strip(line), 160).to_string();
-        if GUESSED_READING.is_match(line)? {
+        let mut body = &line[entry.get(0).map(|m| m.end()).unwrap_or(0)..];
+        if let Some(tag) = SOURCE_TAG.match_start(body)? {
+            body = &body[tag.get(0).map(|m| m.end()).unwrap_or(0)..];
+        }
+        let mut quoted_sentence = false;
+        for caps in QUOTED_SPAN.finditer(body)? {
+            let (Some(whole), Some(span)) = (caps.get(0), caps.get(1).or_else(|| caps.get(2))) else {
+                continue;
+            };
+            let named = LITERAL_KIND.is_match(&body[..whole.start()])?
+                && !USER_SAID.is_match(&body[..whole.start()])?;
+            if !named && foreign_words(span.as_str()) >= 1 && span.as_str().split_whitespace().count() >= 8 {
+                quoted_sentence = true;
+            }
+        }
+        let outside = unquoted(body)?;
+        if GUESSED_READING.is_match(&outside)? {
             return Ok(Some((shown, "a guessed reading")));
         }
-        for span in QUOTED_SPAN.findall1(line)? {
-            let foreign = span.chars().any(|c| c.is_alphabetic() && !c.is_ascii());
-            if foreign && span.split_whitespace().count() >= 8 {
-                return Ok(Some((shown, "the user's message quoted")));
-            }
+        if foreign_words(&outside) >= 3 {
+            return Ok(Some((shown, "not in English")));
+        }
+        if quoted_sentence {
+            return Ok(Some((shown, "the user's message quoted")));
         }
     }
     Ok(None)
 }
 
+/// The first added comment line of an Edit / Write / MultiEdit on a code file that tells history, else None.
 pub fn history_comment(data: &Data, root: &str) -> R<Option<String>> {
     let Some(target) = tool_target(data)? else {
         return Ok(None);
@@ -1495,10 +1555,26 @@ py_re!(
     concat!(
         r"\b(?:chờ|đợi) (?:anh|bạn|chị|em|user|người dùng) (?:quyết|chọn|xác nhận|duyệt|trả lời)",
         r"|\bwaiting (?:for|on) (?:your|the user'?s?) (?:decision|answer|approval|confirmation|reply)",
-        r"|\b(?:you|the user) (?:need|needs|have|has) to (?:decide|choose|confirm|approve)\b"
+        r"|\byou (?:need|have) to (?:decide|choose|confirm|approve)\b"
     ),
     "I"
 );
+py_re!(
+    NEGATED_BEFORE,
+    r"\b(?:no|nothing|none|không(?: còn| có)?(?: gì| mục nào| việc nào)?)\s+(?:[^\s,.;:!?]+\s+){0,3}$",
+    "I"
+);
+
+/// Whether the message parks work on the user, a negated phrase ("nothing is waiting for your decision") aside.
+fn waits_on_user(text: &str) -> R<bool> {
+    for caps in WAITS_ON_USER.finditer(text)? {
+        let Some(m) = caps.get(0) else { continue };
+        if !NEGATED_BEFORE.is_match(&text[..m.start()])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 py_re!(
     LEFT_HEADING,
     concat!(
@@ -1531,13 +1607,15 @@ pub const LEFT_MAX_BLOCKS: i128 = 3;
 pub const HANGUP_ASK_REASON: &str = concat!(
     "ai-dev-team hang-up: the user is away and no question may reach them until /iam-back. Take the Recommended ",
     "option yourself, log it in decisions.md (`confirm-on-return` when it narrows access or is hard to undo) and go on; ",
-    "an outward or irreversible step is added to `held for user:` on the board instead."
+    "an outward or irreversible step is added to `held for user:` on the board instead. What the user meant by their ",
+    "words is never guessed (BASE-52): that part waits as `blocked: needs user` on the board and other work goes on."
 );
 pub const HANGUP_STOP_QUESTION: &str = concat!(
     "ai-dev-team hang-up: this turn asks the user or lists work waiting on them, but they are away until /iam-back. ",
     "Do not ask: take the Recommended option for each reversible in-project choice, log it in decisions.md and go on ",
     "in this turn. Decisions already logged are not waiting; an outward or irreversible step stays only on the ",
-    "board's `held for user:` line, never in a progress message."
+    "board's `held for user:` line and a point whose meaning only the user knows (BASE-52) only as `blocked: needs ",
+    "user`, never in a progress message."
 );
 pub const HANGUP_STOP_HANDOFF: &str = concat!(
     "ai-dev-team hang-up: the /hangs-up hand-off is still open and this turn ends without the ready message, so hang-up ",
@@ -1555,7 +1633,8 @@ pub const HANGUP_STOP_LEFTOVERS: &str = concat!(
     "(leftover findings, defects found, polish, test or guard fixes, cleanup of the run's build output and leftover ",
     "processes) as a task with the Recommended option, log it in `decisions.md` and run it; only steps that ",
     "`references/hang-up.md` item 5 never decides while away go under `held for user`. A new decision takes the ",
-    "Recommended option, never waits for the user's return. Held steps and blocked tasks go on lines that say ",
+    "Recommended option, never waits for the user's return, except what the user meant by their words (BASE-52, ",
+    "`blocked: needs user`). Held steps and blocked tasks go on lines that say ",
     "`held for user` or `blocked: needs user`. This check repeats until the 🏁 report leaves nothing to pick."
 );
 pub const HANGUP_HOLD: &str = concat!(
@@ -1664,7 +1743,7 @@ pub fn hangup_stop(data: &Data, out: &mut Out) -> R<bool> {
         return Ok(false);
     }
     if !opened.starts_with('🏁')
-        && ((!tail.is_empty() && ASKS_USER.is_match(&tail)?) || WAITS_ON_USER.is_match(&text)?)
+        && ((!tail.is_empty() && ASKS_USER.is_match(&tail)?) || waits_on_user(&text)?)
     {
         out.block(HANGUP_STOP_QUESTION);
         return Ok(true);

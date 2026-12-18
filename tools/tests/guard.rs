@@ -419,6 +419,12 @@ fn hang_up_mode() {
     ] {
         assert!(hang_stop(&hang, t, json!({})).contains("lists work waiting on them"), "{t}");
     }
+    for t in ["Build không lỗi, chờ anh duyệt bản này.", "PT2 not started, waiting on your approval."] {
+        assert!(hang_stop(&hang, t, json!({})).contains("lists work waiting on them"), "{t}");
+    }
+    for t in ["PT1 is done. Nothing is waiting for your decision.", "Xong PT1, không còn mục nào chờ anh quyết."] {
+        assert!(!hang_stop(&hang, t, json!({})).contains("lists work waiting on them"), "{t}");
+    }
     assert!(!hang_stop(&hang, "PT1 is done.\nheld for user: delete data/api", json!({}))
         .contains("lists work waiting on them"));
     assert!(hang_stop(
@@ -1833,6 +1839,37 @@ fn history_comments_and_e2e_specs() {
     assert!(hook_reason(&ed(&dev, board, "# board", quoted)).contains("the user's message quoted"));
     assert!(hook_reason(&ed(&dev, board, "# board", guessed)).contains("a guessed reading"));
     expect_hook(&ed(&dev, board, "# board", plain_req), false, "BASE-52 English line, short UI literal");
+    let pasted = "# board\n- REQ-5 (user): Giới hạn phải từ media APIs dùng chung cho tất cả các tools";
+    assert!(hook_reason(&ed(&dev, board, "# board", pasted)).contains("not in English"));
+    for (body, why) in [
+        ("# board\n### REQ-7 (15:40)\nGoal: Giới hạn phải từ media APIs dùng chung cho tất cả các tools", "not in English"),
+        ("# board\n1. REQ-8 (user): `Giới hạn phải từ media APIs dùng chung cho tất cả các tools gọi tới`", "quoted"),
+        ("# board\n- REQ-9 the user said message: \"Giới hạn phải từ media APIs dùng chung cho tất cả các tools\"", "quoted"),
+    ] {
+        assert!(hook_reason(&ed(&dev, board, "# board", body)).contains(why), "{body}");
+    }
+    expect_hook(
+        &ed(&dev, board, "# board", "# board\n### REQ-7 (15:40)\nGoal: one limit set for every caller\n\nGhi chú: đang chạy các bước còn lại"),
+        false,
+        "BASE-52 the block ends at a blank line",
+    );
+    expect_hook(
+        &ed(&dev, board, "# board", "# board\n- REQ-10 user profile title \"Thông tin tài khoản của bạn và các thiết lập riêng\""),
+        false,
+        "BASE-52 user as a feature word",
+    );
+    write(format!("{root}/{board}"), "# board\n### REQ-11 (15:40)\n");
+    assert!(hook_reason(&ed(&dev, board, "### REQ-11 (15:40)", "### REQ-11 (15:40)\nGoal: Giới hạn phải dùng chung cho tất cả các tools"))
+        .contains("not in English"));
+    write(format!("{root}/{board}"), "# board\n");
+    for (body, label) in [
+        ("# board\n- REQ-6.1 error message \"Số điện thoại không hợp lệ, vui lòng nhập lại ngay\"", "named literal"),
+        ("# board\n- REQ-6.2 import must not assume UTF-8", "assume as a constraint"),
+        ("# board\n- REQ-6.3 title `Dự đoán doanh thu theo tháng của cửa hàng này`", "backtick literal"),
+        ("# board\n`15:36 · đang chạy REQ-2 và REQ-3 · chờ duyệt`", "status line"),
+    ] {
+        expect_hook(&ed(&dev, board, "# board", body), false, &format!("BASE-52 {label}"));
+    }
     let echo = with(&dev, json!({"tool_name": "Bash", "tool_input": {"command":
         format!("echo '- USER-7 (user): \"Phải bắt buộc hỏi cho thực sự hiểu rõ ý user không tự đoán\"' >> {root}/.ai-dev-team/user-rules.md")}}));
     assert!(hook_reason(&echo).contains("BASE-52"));

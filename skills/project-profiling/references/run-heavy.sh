@@ -199,15 +199,19 @@ others_busy() {
   done
   echo "$n"
 }
-# Live callers that queued before this one; a ticket not refreshed for 10 s or of a gone process does not count.
+# Live callers that queued before this one and could start now (their own slot count above the slots in use); a
+# ticket not refreshed for 10 s or of a gone process does not count.
 waiters_ahead() {
-  local f t p n=0 now
+  local f t p w n=0 now busy
   [ -n "${ticket:-}" ] || { echo 0; return; }
   now=$(date +%s)
+  busy=$(others_busy 0)
   for f in "$queue"/*; do
     [ -f "$f" ] && [ "$f" != "$ticket" ] || continue
-    read -r t p < "$f" 2>/dev/null || continue
+    read -r t p w < "$f" 2>/dev/null || continue
     case "$t$p" in *[!0-9]*|'') continue ;; esac
+    case "$w" in ''|*[!0-9]*) w=1 ;; esac
+    [ "$w" -gt "$busy" ] || continue
     if ! kill -0 "$p" 2>/dev/null; then rm -f "$f"; continue; fi
     [ $(( now - $(stat -c %Y "$f" 2>/dev/null || echo 0) )) -le 10 ] || continue
     if [ "$t" -lt "$start" ] || { [ "$t" -eq "$start" ] && [ "$p" -lt $$ ]; }; then n=$(( n + 1 )); fi
@@ -230,10 +234,16 @@ if [ "${AI_DEV_TEAM_HEAVY_HELD:-0}" = "1" ]; then
   "$@"
   exit $?
 fi
+# Only a script the team wrote (team workspace or temp folder) is checked: project wrappers (gradlew, getopts loops)
+# are the stack's own build commands.
 loop_script=""
 case "$1" in
   bash|sh) [ -f "${2:-}" ] && loop_script="$2" ;;
   *) [ -f "$1" ] && loop_script="$1" ;;
+esac
+case "$loop_script" in
+  */.ai-dev-team/*|.ai-dev-team/*|"${TMPDIR:-/tmp}"/*|/tmp/*) ;;
+  *) loop_script="" ;;
 esac
 if [ -n "$loop_script" ] && grep -Eq '(^|[;&|[:space:]])(for|while|until)[[:space:]]' "$loop_script" 2>/dev/null; then
   echo "run-heavy: $loop_script loops; wrapped whole it holds one slot for every round while other agents wait." >&2
@@ -364,16 +374,24 @@ if command -v flock >/dev/null 2>&1; then
   queue="$lock.queue"
   mkdir -p "$queue" 2>/dev/null
   ticket="$queue/$$"
-  echo "$start $$" > "$ticket" 2>/dev/null || ticket=""
+  echo "$start $$ $slots" > "$ticket" 2>/dev/null || ticket=""
   trap '[ -n "$ticket" ] && rm -f "$ticket"' EXIT
   announced=0
   mem_announced=0
   io_announced=0
+  queued_announced=0
   got=0
   while [ "$got" -eq 0 ]; do
     [ -n "$ticket" ] && touch "$ticket" 2>/dev/null
     i=1
-    [ "$(waiters_ahead)" -gt 0 ] && i=$(( slots + 1 ))
+    ahead=$(waiters_ahead)
+    if [ "$ahead" -gt 0 ]; then
+      i=$(( slots + 1 ))
+      if [ "$queued_announced" -eq 0 ]; then
+        echo "run-heavy: queued behind $ahead earlier caller(s) that can start first" >&2
+        queued_announced=1
+      fi
+    fi
     while [ "$i" -le "$slots" ]; do
       exec 9>>"$(slot_lock "$i")"
       if flock -n 9; then got=$i; break; fi
@@ -404,7 +422,9 @@ if command -v flock >/dev/null 2>&1; then
       fi
     fi
     [ "$got" -ne 0 ] && break
-    if [ "$announced" -eq 0 ] && [ "$mem_announced" -eq 0 ] && [ "$io_announced" -eq 0 ]; then say_waiting; announced=1; fi
+    if [ "$announced" -eq 0 ] && [ "$mem_announced" -eq 0 ] && [ "$io_announced" -eq 0 ] && [ "$queued_announced" -eq 0 ]; then
+      say_waiting; announced=1
+    fi
     if [ $(( $(date +%s) - start )) -ge "$wait_s" ]; then
       echo "run-heavy: waited ${wait_s}s for a heavy slot" >&2
       exit 75
