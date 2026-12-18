@@ -1009,25 +1009,17 @@ fn current_text(target: &str) -> String {
 }
 
 pub const USER_WORDS_REASON: &str = concat!(
-    "ai-dev-team guard (BASE-52): this note records a user request or rule ({why}): {line!r}. What the user means is ",
-    "never guessed and never kept in their own words: ask them now with AskUserQuestion, one question per unclear ",
+    "ai-dev-team guard (BASE-52; BASE-6: notes in English): this team note is not in plain English ({why}), ",
+    "{lines}. ",
+    "What the user means is never guessed and never kept in their own words: ask them now with AskUserQuestion, one question per unclear ",
     "point with the readings you see as options (a team agent reports the point to the leader instead), then write ",
     "the line in plain English. Literals stay quoted after the word naming them (on-screen text \"…\", error ",
     "message \"…\") or in backticks. While the user is away, that part waits as `blocked: needs user` on the board ",
     "and other work goes on."
 );
 py_re!(USER_ENTRY, r"^[\s\-*|>#]*(?:\d+\.\s+)?(?:\d\d:\d\d\s+)?(?:REQ|USER)-\d+");
-// the end of an entry's block: a blank line or a heading
-py_re!(BLOCK_END, r"^\s*(?:#|$)");
 // a source tag right after the entry ID, `(user)` or `(user, 15:40)`
 py_re!(SOURCE_TAG, r"^\s*(?:\([^)]*\))?\s*:?");
-py_re!(
-    USER_SAID,
-    r"\buser(?:'s)?\s+(?:said|asked|wrote|message|words)\b|\b(?:said|asked|wrote|prompt)\b|\bnói\b|\byêu cầu\b",
-    "I"
-);
-// in a shell command the entry may also open an echoed or printed string
-py_re!(USER_ENTRY_CMD, r#"(?:^|['"]|\\n)[\s\-*|>#]*(?:\d+\.\s+)?(?:\d\d:\d\d\s+)?(?:REQ|USER)-\d+"#);
 py_re!(
     GUESSED_READING,
     concat!(
@@ -1049,84 +1041,159 @@ fn unquoted(text: &str) -> R<String> {
 
 fn foreign_words(text: &str) -> usize {
     text.split_whitespace()
-        .filter(|w| w.chars().any(|c| c.is_alphabetic() && !c.is_ascii()))
+        .filter(|w| {
+            w.chars().filter(|c| c.is_alphabetic()).count() >= 2
+                && w.chars().any(|c| c.is_alphabetic() && !c.is_ascii())
+        })
         .count()
 }
 
-/// The first new line of a team note that opens a `REQ-n` / `USER-n` entry and guesses the user's meaning, is
-/// not in English outside its quotes, or quotes a long non-English sentence that no literal word introduces;
-/// with which of the three, or None.
-pub fn user_words_line(data: &Data, root: &str) -> R<Option<(String, &'static str)>> {
-    // every line with whether it is new: the block of an entry is tracked over the whole text, only new lines judged
-    let lines: Vec<(String, bool)> = if tool_is(data, "Bash") {
-        let command = command_of(data)?;
-        if !command.contains(".ai-dev-team") {
-            return Ok(None);
+/// The text a shell command writes into a team note: heredoc bodies and `echo` / `printf` arguments whose target is
+/// a Markdown file under the team folders.
+fn note_text_of_command(command: &str) -> R<Vec<String>> {
+    let lines = py::py_splitlines(command);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        i += 1;
+        if !TEAM_NOTE_TARGET.is_match(line)? && !SED_INPLACE.is_match(line)? {
+            continue;
         }
-        py::py_splitlines(command).into_iter().map(|l| (l.to_string(), true)).collect()
+        if let Some(caps) = HEREDOC_START.search(line)? {
+            let end = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            while i < lines.len() && py::py_strip(lines[i]) != end {
+                out.push(lines[i].to_string());
+                i += 1;
+            }
+            continue;
+        }
+        let edits = SED_INPLACE.finditer(line)?;
+        if !edits.is_empty() {
+            for edit in &edits {
+                out.extend(SED_REPLACEMENT.findall1(edit.get(0).map(|m| m.as_str()).unwrap_or(""))?);
+            }
+            continue;
+        }
+        for caps in ECHO_ARG.finditer(line)? {
+            let arg = py::py_strip(caps.get(1).map(|m| m.as_str()).unwrap_or(""));
+            let inner = match (arg.chars().next(), arg.chars().last()) {
+                (Some(a), Some(b)) if arg.len() >= 2 && a == b && (a == '\'' || a == '"') => &arg[1..arg.len() - 1],
+                _ => arg,
+            };
+            out.push(inner.replace("\\\"", "\"").replace("\\'", "'"));
+        }
+    }
+    Ok(out)
+}
+
+/// The new lines of a team note (a Markdown file under the team folders, or the text a shell command writes into
+/// one) that are not in English outside literals, quote the user's words, quote a long unnamed non-English sentence,
+/// or open a `REQ-n` / `USER-n` entry with a guessed reading: (line, why) for each.
+pub fn user_words_lines(data: &Data, root: &str) -> R<Vec<(String, &'static str)>> {
+    let lines: Vec<String> = if tool_is(data, "Bash") {
+        let command = command_of(data)?;
+        if !command.contains(".ai-dev-team") && !command.contains("TEAM_") {
+            return Ok(Vec::new());
+        }
+        note_text_of_command(command)?
     } else {
         let Some(target) = tool_target(data)? else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        if !inside(&target, root)? || !in_team_dirs(&target, root)? {
-            return Ok(None);
+        if !inside(&target, root)? || !in_team_dirs(&target, root)? || !target.ends_with(".md") {
+            return Ok(Vec::new());
         }
         let current = current_text(&target);
         let old = old_lines(data, &current)?;
         py::py_splitlines(&edited_text(data, &current)?)
             .into_iter()
-            .map(|l| (l.to_string(), !old.contains(l)))
+            .filter(|l| !old.contains(*l))
+            .map(String::from)
             .collect()
     };
-    let mut in_block = false;
-    for (line, new) in &lines {
-        let entry = if tool_is(data, "Bash") {
-            USER_ENTRY_CMD.search(line)?
-        } else {
-            USER_ENTRY.match_start(line)?
-        };
+    let mut found = Vec::new();
+    for line in &lines {
         let shown = py::head_chars(py::py_strip(line), 160).to_string();
-        let Some(entry) = entry else {
-            // a goal or part line under the entry's header is held to the same English rule
-            if in_block && BLOCK_END.match_start(line)?.is_some() {
-                in_block = false;
-            } else if in_block && *new && foreign_words(&unquoted(line)?) >= 3 {
-                return Ok(Some((shown, "not in English")));
+        let entry = USER_ENTRY.match_start(line)?;
+        let mut body: &str = line;
+        if let Some(entry) = &entry {
+            body = &line[entry.get(0).map(|m| m.end()).unwrap_or(0)..];
+            if let Some(tag) = SOURCE_TAG.match_start(body)? {
+                if USER_TAG.is_match(tag.get(0).map(|m| m.as_str()).unwrap_or(""))? {
+                    body = &body[tag.get(0).map(|m| m.end()).unwrap_or(0)..];
+                }
             }
-            continue;
-        };
-        in_block = true;
-        if !*new {
-            continue;
         }
-        let mut body = &line[entry.get(0).map(|m| m.end()).unwrap_or(0)..];
-        if let Some(tag) = SOURCE_TAG.match_start(body)? {
-            body = &body[tag.get(0).map(|m| m.end()).unwrap_or(0)..];
-        }
-        let mut quoted_sentence = false;
+        let mut quoted: Option<&'static str> = None;
+        let mut outside = unquoted(body)?;
         for caps in QUOTED_SPAN.finditer(body)? {
-            let (Some(whole), Some(span)) = (caps.get(0), caps.get(1).or_else(|| caps.get(2))) else {
-                continue;
+            let Some(whole) = caps.get(0) else { continue };
+            let before = &body[..whole.start()];
+            let named = LITERAL_KIND.is_match(before)?;
+            let (span, backtick) = match (caps.get(1), caps.get(2)) {
+                (Some(s), _) => (s.as_str(), true),
+                (None, Some(s)) => (s.as_str(), false),
+                _ => continue,
             };
-            let named = LITERAL_KIND.is_match(&body[..whole.start()])?
-                && !USER_SAID.is_match(&body[..whole.start()])?;
-            if !named && foreign_words(span.as_str()) >= 1 && span.as_str().split_whitespace().count() >= 8 {
-                quoted_sentence = true;
+            let words = foreign_words(span);
+            if words >= 2 && USER_QUOTE.is_match(before)? {
+                quoted = Some("the user's words quoted");
+            } else if named {
+                continue;
+            } else if backtick {
+                // a long backtick span with no code characters is the writer's own prose, held to the English rule
+                if span.split_whitespace().count() >= 8 && !span.contains(['(', '=', '/', '{']) {
+                    outside.push(' ');
+                    outside.push_str(span);
+                }
+            } else if words >= 1 && span.split_whitespace().count() >= 8 {
+                quoted = Some("the user's message quoted");
             }
         }
-        let outside = unquoted(body)?;
-        if GUESSED_READING.is_match(&outside)? {
-            return Ok(Some((shown, "a guessed reading")));
-        }
-        if foreign_words(&outside) >= 3 {
-            return Ok(Some((shown, "not in English")));
-        }
-        if quoted_sentence {
-            return Ok(Some((shown, "the user's message quoted")));
+        if entry.is_some() && GUESSED_READING.is_match(&outside)? {
+            found.push((shown, "a guessed reading"));
+        } else if foreign_words(&outside) >= 3 {
+            found.push((shown, "not in English"));
+        } else if let Some(why) = quoted {
+            found.push((shown, why));
         }
     }
-    Ok(None)
+    Ok(found)
 }
+
+// a line that writes a Markdown file under the team folders
+py_re!(
+    TEAM_NOTE_TARGET,
+    r#"(?:>>?|\btee\s+(?:-a\s+)?)\s*["']?(?:\S*\.ai-dev-team/|\$\{?TEAM_(?:WS|STATE)\}?/)\S*\.md\b"#
+);
+py_re!(HEREDOC_START, r#"(?<!<)<<(?!<)-?\s*["']?(\w+)["']?"#);
+// an in-place edit of a team note: its whole line is judged, the replacement text included
+py_re!(
+    SED_INPLACE,
+    concat!(
+        r"\b(?:sed|perl)\s+(?:-[a-zA-Z]+\s+)*(?:-[a-zA-Z]*i\b|--in-place)",
+        r"[^;&|]*?(?:\.ai-dev-team/|\$\{?TEAM_(?:WS|STATE)\}?/)[^\s;&|]*\.md\b"
+    )
+);
+// the replacement of an `s/old/new/` expression: only the new text lands in the note
+py_re!(SED_REPLACEMENT, r"\bs/(?:[^/\\]|\\.)*/((?:[^/\\]|\\.)*)/");
+py_re!(
+    ECHO_ARG,
+    r#"\b(?:echo|printf)\s+(?:-[a-zA-Z]+\s+)*(.*?)\s*>>?\s*["']?(?:\S*\.ai-dev-team/|\$\{?TEAM_(?:WS|STATE)\}?/)\S*\.md"#
+);
+// a source tag that names the user, `(user)` or `(user, 15:40)`
+py_re!(USER_TAG, r"\buser\b", "I");
+// the text right before a quote that attributes it to the user: `user: "`, `(user, verbatim): "`, `the user said "`
+py_re!(
+    USER_QUOTE,
+    concat!(
+        r"(?:\buser\b|\bngười dùng\b)(?:\s*\([^)]*\))?\s*[:,]?\s*$|\([^)]*\buser\b[^)]*\)\s*:?\s*$",
+        r"|\b(?:said|asked|wrote|verbatim|relayed)\s*[:,]?\s*$",
+        r"|\buser(?:'s)?\s+(?:request|prompt|message|words)\s*[:,]?\s*$|(?:\bnói|\byêu cầu)\s*[:,]?\s*$"
+    ),
+    "I"
+);
 
 /// The first added comment line of an Edit / Write / MultiEdit on a code file that tells history, else None.
 pub fn history_comment(data: &Data, root: &str) -> R<Option<String>> {
@@ -2132,8 +2199,14 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
         }
     }
     if tool_in(data, &["Bash", "Edit", "Write", "MultiEdit"]) && (agent || leading_run(data, true)?) {
-        if let Some((line, why)) = user_words_line(data, &root)? {
-            out.deny(&fill(USER_WORDS_REASON, &[("why", why), ("line", &line)]));
+        let found = user_words_lines(data, &root)?;
+        if let Some((_, why)) = found.first() {
+            let mut shown: Vec<String> = found.iter().take(3).map(|(l, _)| format!("{l:?}")).collect();
+            if found.len() > 3 {
+                shown.push(format!("and {} more", found.len() - 3));
+            }
+            let lines = format!("{} line(s): {}", found.len(), shown.join("; "));
+            out.deny(&fill(USER_WORDS_REASON, &[("why", why), ("lines", &lines)]));
             return Ok(());
         }
     }

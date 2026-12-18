@@ -1844,15 +1844,58 @@ fn history_comments_and_e2e_specs() {
     for (body, why) in [
         ("# board\n### REQ-7 (15:40)\nGoal: Giới hạn phải từ media APIs dùng chung cho tất cả các tools", "not in English"),
         ("# board\n1. REQ-8 (user): `Giới hạn phải từ media APIs dùng chung cho tất cả các tools gọi tới`", "quoted"),
-        ("# board\n- REQ-9 the user said message: \"Giới hạn phải từ media APIs dùng chung cho tất cả các tools\"", "quoted"),
+        ("# board\n- REQ-8: `Giới hạn phải từ media APIs dùng chung cho tất cả các tools gọi tới.`", "not in English"),
+        ("# board\n- REQ-9 the user's message: \"Làm cho hết rồi push\"", "quoted"),
     ] {
         assert!(hook_reason(&ed(&dev, board, "# board", body)).contains(why), "{body}");
     }
-    expect_hook(
-        &ed(&dev, board, "# board", "# board\n### REQ-7 (15:40)\nGoal: one limit set for every caller\n\nGhi chú: đang chạy các bước còn lại"),
-        false,
-        "BASE-52 the block ends at a blank line",
-    );
+    assert!(hook_reason(&ed(&dev, board, "# board", "# board\n`15:36 · đang chạy REQ-2 và REQ-3 · chờ duyệt`")).contains("BASE-52"));
+    assert!(hook_reason(&ed(&dev, board, "# board", "# board\n\nGhi chú: đang chạy các bước còn lại")).contains("not in English"));
+    let note = |line: &str| with(&dev, json!({"tool_name": "Bash", "tool_input": {"command":
+        format!("cat >> {root}/{board} <<'EOF'\n{line}\nEOF")}}));
+    for line in [
+        "- $(date +%H:%M) user: \"Làm cho hết rồi push chờ CI\" → plan unchanged",
+        "source: user 10:02 (multi-tab request dropped by the user: \"Bỏ chế độ nhiều tab\")",
+        "REQ-3 (user, verbatim): \"Giới hạn được ghi trong cài đặt admin\"",
+    ] {
+        assert!(hook_reason(&note(line)).contains("BASE-52"), "{line}");
+    }
+    for line in [
+        "- the \"Đang tạo ảnh xem trước\" placeholder stays for ever on short videos",
+        "- AC-21: letters with two marks (ấ ầ ẩ ẫ ậ) compose in one keystroke",
+        "- the command \"treo máy\" turns hang-up on",
+        "- AC-4: a request without a name returns error \"Tên không được để trống\"",
+        "- T5 asked qc to check toast \"Đã lưu thay đổi\"",
+        "- the `Đang tạo ảnh xem trước` placeholder stays for ever",
+        "- AC-3: `getByText('Thêm vào giỏ hàng')` finds the button",
+    ] {
+        expect_hook(&note(line), false, &format!("BASE-52 literal: {line}"));
+    }
+    let prefix = format!("export TEAM_STATE={root}/.ai-dev-team TEAM_WS={root}/.ai-dev-team/workspace; ");
+    for command in [
+        format!("{prefix}grep -rn 'Không tìm thấy món ăn nào' src >/dev/null && echo ok"),
+        format!("{prefix}cat > $TEAM_WS/qa-artifacts/T3/probe.mjs <<EOF\nawait page.getByText('Thêm vào giỏ hàng ngay').click()\nEOF"),
+        format!("{prefix}sed -i 's/Đặt bàn ngay bây giờ/Đặt bàn/' src/i18n/vi.json"),
+        format!("{prefix}sed -i 's/Đặt bàn ngay bây giờ/Đặt bàn/' src/i18n/vi.json && echo \"T3 done\" >> \"$TEAM_WS/notes/T3.md\""),
+        format!("{prefix}sed -i 's/Làm cho hết rồi push/Finish everything, then push/' \"$TEAM_WS/board.md\""),
+        format!("{prefix}psql -c \"INSERT INTO dish VALUES ('Phở bò tái chín đặc biệt nhất của quán hôm nay')\" > $TEAM_WS/qa-artifacts/T3/seed.log"),
+    ] {
+        let event = with(&dev, json!({"tool_name": "Bash", "tool_input": {"command": command}}));
+        expect_hook(&event, false, &format!("BASE-52 not a note: {command}"));
+    }
+    let echoed = with(&dev, json!({"tool_name": "Bash", "tool_input": {"command":
+        format!("{prefix}echo \"- 16:18 user: 'Làm cho hết rồi push chờ CI'\" >> $TEAM_WS/02_tasks.md")}}));
+    assert!(hook_reason(&echoed).contains("BASE-52"));
+    for command in [
+        format!("{prefix}echo \"- user: \\\"Làm cho hết rồi push\\\"\" >> \"$TEAM_WS/board.md\""),
+        format!("{prefix}echo a >> $TEAM_WS/board.md; echo '- Làm cho hết rồi push chờ CI' >> $TEAM_WS/board.md"),
+        format!("{prefix}sed -i 's/x/Làm cho hết rồi push chờ CI/' \"$TEAM_WS/board.md\""),
+        format!("{prefix}sed -E -i 's/x/Làm cho hết rồi push chờ CI/' \"$TEAM_WS/board.md\""),
+        format!("{prefix}echo \"- user: \\\"Làm cho hết rồi push\\\" -> plan\" >> \"$TEAM_WS/board.md\""),
+    ] {
+        let event = with(&dev, json!({"tool_name": "Bash", "tool_input": {"command": command}}));
+        assert!(hook_reason(&event).contains("BASE-52"), "{command}");
+    }
     expect_hook(
         &ed(&dev, board, "# board", "# board\n- REQ-10 user profile title \"Thông tin tài khoản của bạn và các thiết lập riêng\""),
         false,
@@ -1866,7 +1909,6 @@ fn history_comments_and_e2e_specs() {
         ("# board\n- REQ-6.1 error message \"Số điện thoại không hợp lệ, vui lòng nhập lại ngay\"", "named literal"),
         ("# board\n- REQ-6.2 import must not assume UTF-8", "assume as a constraint"),
         ("# board\n- REQ-6.3 title `Dự đoán doanh thu theo tháng của cửa hàng này`", "backtick literal"),
-        ("# board\n`15:36 · đang chạy REQ-2 và REQ-3 · chờ duyệt`", "status line"),
     ] {
         expect_hook(&ed(&dev, board, "# board", body), false, &format!("BASE-52 {label}"));
     }
