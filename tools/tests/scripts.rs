@@ -1037,3 +1037,44 @@ fn team_browser_watch_stops_only_this_profiles_idle_or_hung_browser() {
         "running records no use"
     );
 }
+
+#[test]
+fn run_heavy_runs_nested_calls_inline_queues_in_order_and_warns_on_loop_scripts() {
+    let t = Tmp::new();
+    let lock = t.path().join("heavy.lock");
+    let rh = refs().join("run-heavy.sh");
+    let heavy = |args: &[&str]| {
+        let mut c = script("run-heavy.sh");
+        c.args(args)
+            .current_dir(t.path())
+            .env("AI_DEV_TEAM_LOCK", &lock)
+            .env("AI_DEV_TEAM_SLOTS", "1")
+            .env("AI_DEV_TEAM_LOCK_WAIT", "3")
+            .env("AI_DEV_TEAM_KEEP_CHILDREN", "1")
+            .env("AI_DEV_TEAM_MIN_DISK_GB", "0")
+            .env("AI_DEV_TEAM_IO_MAX", "100")
+            .env("AI_DEV_TEAM_MIN_FREE_GB", "0")
+            .env("RH", &rh)
+            .env_remove("AI_DEV_TEAM_HEAVY_HELD");
+        c.output().unwrap()
+    };
+    let nested = heavy(&["bash", "-c", "bash \"$RH\" echo inner"]);
+    assert_eq!(nested.status.code(), Some(0), "{}", String::from_utf8_lossy(&nested.stderr));
+    assert_eq!(text(&nested).trim(), "inner");
+
+    let mut waiter = Command::new("sleep").arg("30").spawn().unwrap();
+    let queue = t.path().join("heavy.lock.queue");
+    fs::create_dir_all(&queue).unwrap();
+    fs::write(queue.join(waiter.id().to_string()), format!("1 {}\n", waiter.id())).unwrap();
+    let behind = heavy(&["true"]);
+    assert_eq!(behind.status.code(), Some(75), "an earlier live waiter goes first");
+    waiter.kill().unwrap();
+    waiter.wait().unwrap();
+    assert_eq!(heavy(&["true"]).status.code(), Some(0), "a gone waiter's ticket is dropped");
+
+    let looped = t.path().join("loop.sh");
+    fs::write(&looped, "for i in 1 2; do true; done\n").unwrap();
+    let warned = heavy(&["bash", looped.to_str().unwrap()]);
+    assert_eq!(warned.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&warned.stderr).contains("COST-23"));
+}

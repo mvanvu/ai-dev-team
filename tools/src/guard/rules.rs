@@ -75,7 +75,8 @@ pub const WAIT_REASON: &str = concat!(
     "own command line and never end. A script that needs a long sleep is written with the Write tool. ",
     "Run the command itself through ",
     "$TEAM_BIN/run-heavy.sh (it applies a timeout) in the foreground, or with run_in_background and end your turn: ",
-    "you are resumed when it finishes. The leader waits with one ScheduleWakeup checkpoint."
+    "you are resumed when it finishes; a shorter sleep repeated call after call is the same poll. Send no hand-back ",
+    "or report while it runs. The leader waits with one ScheduleWakeup checkpoint."
 );
 py_re!(
     AGENT_GIT,
@@ -883,6 +884,12 @@ pub const QC_WRITE_REASON: &str = concat!(
     "leader as a proposed file in your report."
 );
 
+pub const SUBAGENT_REASON: &str = concat!(
+    "ai-dev-team guard (BASE-18): a team agent starts no agents of its own (Agent, Workflow): only the leader spawns, ",
+    "so heavy slots, context and hand-backs stay counted. Do the work yourself one part after another, or report to ",
+    "the leader which parts could run in parallel and stop there."
+);
+
 /// A qc agent editing a project file outside the team folders while a reviewer or developer of the session runs.
 ///
 /// Returns the other agents' types, else None.
@@ -1002,6 +1009,66 @@ fn current_text(target: &str) -> String {
 }
 
 /// The first added comment line of an Edit / Write / MultiEdit on a code file that tells history, else None.
+pub const USER_WORDS_REASON: &str = concat!(
+    "ai-dev-team guard (BASE-52): this note records a user request or rule ({why}): {line!r}. What the user means is ",
+    "never guessed and never parked in their own words: ask them now with AskUserQuestion, one question per unclear ",
+    "point with the readings you see as options, then write the line in plain English (literals such as on-screen ",
+    "text, error messages and paths stay quoted). While the user is away, that part waits as `blocked: needs user` ",
+    "and other work goes on."
+);
+py_re!(USER_ENTRY, r"\b(?:REQ|USER)-\d+");
+py_re!(
+    GUESSED_READING,
+    concat!(
+        r"\breading\s*:|\binterpreted as\b|\bassum(?:e|ed|ing)\b|\bprobably (?:means|wants)\b|\bmost likely\b",
+        r"|\bhiểu là\b|\bcó lẽ\b|\bchắc là\b|\bđoán\b"
+    ),
+    "I"
+);
+py_re!(QUOTED_SPAN, r#"["“]([^"”\n]{20,})["”]"#);
+
+/// The first new `REQ-n` / `USER-n` line of a team note that guesses the user's meaning or quotes their message
+/// (eight words or more with non-English letters), with which of the two, or None.
+pub fn user_words_line(data: &Data, root: &str) -> R<Option<(String, &'static str)>> {
+    let lines: Vec<String> = if tool_is(data, "Bash") {
+        let command = command_of(data)?;
+        if !command.contains(".ai-dev-team") {
+            return Ok(None);
+        }
+        py::py_splitlines(command).into_iter().map(String::from).collect()
+    } else {
+        let Some(target) = tool_target(data)? else {
+            return Ok(None);
+        };
+        if !inside(&target, root)? || !in_team_dirs(&target, root)? {
+            return Ok(None);
+        }
+        let current = current_text(&target);
+        let old = old_lines(data, &current)?;
+        py::py_splitlines(&edited_text(data, &current)?)
+            .into_iter()
+            .filter(|l| !old.contains(*l))
+            .map(String::from)
+            .collect()
+    };
+    for line in &lines {
+        if !USER_ENTRY.is_match(line)? {
+            continue;
+        }
+        let shown = py::head_chars(py::py_strip(line), 160).to_string();
+        if GUESSED_READING.is_match(line)? {
+            return Ok(Some((shown, "a guessed reading")));
+        }
+        for span in QUOTED_SPAN.findall1(line)? {
+            let foreign = span.chars().any(|c| c.is_alphabetic() && !c.is_ascii());
+            if foreign && span.split_whitespace().count() >= 8 {
+                return Ok(Some((shown, "the user's message quoted")));
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub fn history_comment(data: &Data, root: &str) -> R<Option<String>> {
     let Some(target) = tool_target(data)? else {
         return Ok(None);
@@ -1034,8 +1101,8 @@ pub fn history_comment(data: &Data, root: &str) -> R<Option<String>> {
 }
 
 pub const RESTATE_REASON: &str = concat!(
-    "ai-dev-team guard (BASE-6): this edit adds a comment that breaks the comment rule ({tag}: a block over 3 lines ",
-    "of text, or one that opens with the name the next line defines): {line!r}. A comment is written only where the ",
+    "ai-dev-team guard (BASE-6): this edit adds a comment that breaks the comment rule ({tag}: {why}): ",
+    "{line!r}. A comment is written only where the ",
     "code hides a trap (a non-obvious invariant, a required order, an outside quirk), in at most 3 lines, and never ",
     "opens with the name of what it documents. Drop it, or keep only the trap sentence."
 );
@@ -1422,6 +1489,16 @@ py_re!(
     r"\?\s*(?:\*+|`+|\)+)?\s*$|^\s*(?:\*\*)?(?:needs your decision|cần (?:anh|bạn|chị|em) (?:quyết|chọn|xác nhận|trả lời))",
     "IM"
 );
+// a mid-run message that parks work on the away user, wherever it stands in the message
+py_re!(
+    WAITS_ON_USER,
+    concat!(
+        r"\b(?:chờ|đợi) (?:anh|bạn|chị|em|user|người dùng) (?:quyết|chọn|xác nhận|duyệt|trả lời)",
+        r"|\bwaiting (?:for|on) (?:your|the user'?s?) (?:decision|answer|approval|confirmation|reply)",
+        r"|\b(?:you|the user) (?:need|needs|have|has) to (?:decide|choose|confirm|approve)\b"
+    ),
+    "I"
+);
 py_re!(
     LEFT_HEADING,
     concat!(
@@ -1457,8 +1534,10 @@ pub const HANGUP_ASK_REASON: &str = concat!(
     "an outward or irreversible step is added to `held for user:` on the board instead."
 );
 pub const HANGUP_STOP_QUESTION: &str = concat!(
-    "ai-dev-team hang-up: this turn ends with a question or a wait for the user, who is away until /iam-back. Do not ",
-    "ask: take the Recommended option, log it in decisions.md, and continue the work in this turn."
+    "ai-dev-team hang-up: this turn asks the user or lists work waiting on them, but they are away until /iam-back. ",
+    "Do not ask: take the Recommended option for each reversible in-project choice, log it in decisions.md and go on ",
+    "in this turn. Decisions already logged are not waiting; an outward or irreversible step stays only on the ",
+    "board's `held for user:` line, never in a progress message."
 );
 pub const HANGUP_STOP_HANDOFF: &str = concat!(
     "ai-dev-team hang-up: the /hangs-up hand-off is still open and this turn ends without the ready message, so hang-up ",
@@ -1584,7 +1663,9 @@ pub fn hangup_stop(data: &Data, out: &mut Out) -> R<bool> {
     if py::truthy(data.get("stop_hook_active")) {
         return Ok(false);
     }
-    if !tail.is_empty() && ASKS_USER.is_match(&tail)? && !opened.starts_with('🏁') {
+    if !opened.starts_with('🏁')
+        && ((!tail.is_empty() && ASKS_USER.is_match(&tail)?) || WAITS_ON_USER.is_match(&text)?)
+    {
         out.block(HANGUP_STOP_QUESTION);
         return Ok(true);
     }
@@ -1946,6 +2027,10 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
         out.deny(MARKER_REASON);
         return Ok(());
     }
+    if agent && tool_in(data, &["Agent", "Workflow"]) {
+        out.deny(SUBAGENT_REASON);
+        return Ok(());
+    }
     if agent {
         if let Some(size) = context_nudge(data)? {
             out.deny(&CONTEXT_REASON.replace("{k}", &size.to_string()));
@@ -1964,6 +2049,12 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
         }
         if substitution_denied(data)? {
             out.deny(SUBST_REASON);
+            return Ok(());
+        }
+    }
+    if tool_in(data, &["Bash", "Edit", "Write", "MultiEdit"]) && (agent || leading_run(data, true)?) {
+        if let Some((line, why)) = user_words_line(data, &root)? {
+            out.deny(&fill(USER_WORDS_REASON, &[("why", why), ("line", &line)]));
             return Ok(());
         }
     }
@@ -1987,7 +2078,12 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
             return Ok(());
         }
         if let Some((tag, line)) = restating_comment(data, &root)? {
-            out.deny(&fill(RESTATE_REASON, &[("tag", &tag), ("line", &line)]));
+            let why = if tag == "names-next-line" {
+                "it opens with the name the next line defines"
+            } else {
+                "a block over 3 lines of text"
+            };
+            out.deny(&fill(RESTATE_REASON, &[("tag", &tag), ("why", why), ("line", &line)]));
             return Ok(());
         }
         if let Some(line) = e2e_lint_line(data, &root)? {

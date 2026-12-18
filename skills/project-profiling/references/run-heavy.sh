@@ -34,6 +34,7 @@
 #        AI_DEV_TEAM_KEEP       regex of process names left running after the command (default: build daemons and
 #                               compiler caches); every other process the command leaves behind is stopped.
 #        AI_DEV_TEAM_KEEP_CHILDREN=1  leave every leftover process running (a command meant to start a daemon).
+#        AI_DEV_TEAM_HEAVY_HELD=1  set for the command: a run-heavy.sh call inside it runs inline, taking no slot.
 # Exit:  the command's exit code, 75 when the wait for a slot timed out, 76 when the disk stayed too full to start,
 #        124 when the command ran past the timeout.
 # While waiting it prints, once to stderr, what holds each slot (command, directory = project, start time).
@@ -198,6 +199,21 @@ others_busy() {
   done
   echo "$n"
 }
+# Live callers that queued before this one; a ticket not refreshed for 10 s or of a gone process does not count.
+waiters_ahead() {
+  local f t p n=0 now
+  [ -n "${ticket:-}" ] || { echo 0; return; }
+  now=$(date +%s)
+  for f in "$queue"/*; do
+    [ -f "$f" ] && [ "$f" != "$ticket" ] || continue
+    read -r t p < "$f" 2>/dev/null || continue
+    case "$t$p" in *[!0-9]*|'') continue ;; esac
+    if ! kill -0 "$p" 2>/dev/null; then rm -f "$f"; continue; fi
+    [ $(( now - $(stat -c %Y "$f" 2>/dev/null || echo 0) )) -le 10 ] || continue
+    if [ "$t" -lt "$start" ] || { [ "$t" -eq "$start" ] && [ "$p" -lt $$ ]; }; then n=$(( n + 1 )); fi
+  done
+  echo "$n"
+}
 say_waiting() {
   echo "run-heavy: all $slots heavy slot(s) busy, waiting; held by:" >&2
   status | sed 's/^/  /' >&2
@@ -206,6 +222,22 @@ say_waiting() {
 if [ "$1" = "--status" ]; then
   status
   exit 0
+fi
+
+# Called from inside a command that already holds a slot: a second slot would starve others (or, with one slot,
+# wait on itself), so the command runs inline under the outer call's slot and limits.
+if [ "${AI_DEV_TEAM_HEAVY_HELD:-0}" = "1" ]; then
+  "$@"
+  exit $?
+fi
+loop_script=""
+case "$1" in
+  bash|sh) [ -f "${2:-}" ] && loop_script="$2" ;;
+  *) [ -f "$1" ] && loop_script="$1" ;;
+esac
+if [ -n "$loop_script" ] && grep -Eq '(^|[;&|[:space:]])(for|while|until)[[:space:]]' "$loop_script" 2>/dev/null; then
+  echo "run-heavy: $loop_script loops; wrapped whole it holds one slot for every round while other agents wait." >&2
+  echo "run-heavy: call run-heavy.sh for each heavy command inside the script instead (COST-23)" >&2
 fi
 
 if disk_low; then
@@ -325,14 +357,23 @@ timed_out() {
 }
 
 if command -v flock >/dev/null 2>&1; then
-  # Take the first free slot; check again every 2 s until AI_DEV_TEAM_LOCK_WAIT.
+  # Take the first free slot; check again every 2 s until AI_DEV_TEAM_LOCK_WAIT. Callers queue in arrival order:
+  # one that finds an earlier live waiter does not take a freed slot, or an agent calling again right after its own
+  # command ended would win every slot back before a waiter polls.
   start=$(date +%s)
+  queue="$lock.queue"
+  mkdir -p "$queue" 2>/dev/null
+  ticket="$queue/$$"
+  echo "$start $$" > "$ticket" 2>/dev/null || ticket=""
+  trap '[ -n "$ticket" ] && rm -f "$ticket"' EXIT
   announced=0
   mem_announced=0
   io_announced=0
   got=0
   while [ "$got" -eq 0 ]; do
+    [ -n "$ticket" ] && touch "$ticket" 2>/dev/null
     i=1
+    [ "$(waiters_ahead)" -gt 0 ] && i=$(( slots + 1 ))
     while [ "$i" -le "$slots" ]; do
       exec 9>>"$(slot_lock "$i")"
       if flock -n 9; then got=$i; break; fi
@@ -370,11 +411,13 @@ if command -v flock >/dev/null 2>&1; then
     fi
     sleep 2
   done
+  [ -n "$ticket" ] && rm -f "$ticket"
   printf "%s  [%s, since %s]\n" "$*" "$PWD" "$(date +%H:%M:%S)" > "$(slot_lock "$got").owner" 2>/dev/null
   trap 'on_signal 130' INT
   trap 'on_signal 143' TERM
   # 9>&-: the command does not inherit the lock, so daemons it keeps (Gradle, Flutter, test containers)
   # cannot hold the slot after it exits.
+  export AI_DEV_TEAM_HEAVY_HELD=1
   run_command "$@" 9>&-
   exec 9>&-
   if [ "$oom" -eq 1 ]; then
@@ -443,6 +486,7 @@ printf "%s  [%s, since %s]\n" "$*" "$PWD" "$(date +%H:%M:%S)" > "$owner_file" 2>
 trap release EXIT
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
+export AI_DEV_TEAM_HEAVY_HELD=1
 run_command "$@"
 [ "$rc" -eq 124 ] && [ -n "$limit" ] && timed_out "$@"
 exit "$rc"

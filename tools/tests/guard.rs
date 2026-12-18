@@ -413,6 +413,14 @@ fn hang_up_mode() {
     assert_eq!(guard::hangup_state(&hd).as_deref(), Some("active"));
     assert!(hang_stop(&hang, "Which option do you prefer?", json!({})).contains("\"block\""));
     assert!(hang_stop(&hang, "Which option?", json!({"stop_hook_active": true})).is_empty());
+    for t in [
+        "`15:36 · đang chạy: O1`\n\n**Vẫn chờ anh quyết** (anh đang treo máy):\n- D82\n\nĐã hẹn kiểm tra lúc 15:52.",
+        "PT1 is done.\nWaiting for your decision on the PIN reset flow.\nCheckpoint at 15:52.",
+    ] {
+        assert!(hang_stop(&hang, t, json!({})).contains("lists work waiting on them"), "{t}");
+    }
+    assert!(!hang_stop(&hang, "PT1 is done.\nheld for user: delete data/api", json!({}))
+        .contains("lists work waiting on them"));
     assert!(hang_stop(
         &hang,
         "🏁 Run complete. All tasks done and pushed.",
@@ -1004,7 +1012,9 @@ fn running_agents_after_restart() {
         );
     };
     let busy = json!({"type": "assistant", "timestamp": "2026-01-01T10:30:00.000Z", "message": {"content": []}}).to_string();
-    agent("old", "2026-01-01T09:00:00.000Z", &busy);
+    let quiet = json!({"type": "assistant", "timestamp": "2026-01-01T09:30:00.000Z", "message": {"content": []}}).to_string();
+    agent("old", "2026-01-01T09:00:00.000Z", &quiet);
+    agent("resumed", "2026-01-01T09:00:00.000Z", &busy);
     let cut = json!({"type": "user", "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]}});
     agent("cut", "2026-01-01T10:10:00.000Z", &cut.to_string());
     agent("live", "2026-01-01T10:20:00.000Z", &busy);
@@ -1013,12 +1023,13 @@ fn running_agents_after_restart() {
     let prompt = json!({"type": "last-prompt", "lastPrompt": "Every agent and background task of the previous process was stopped."});
     let lead = tmp.join("lead.jsonl");
     write(&lead, &format!("{restart}\n{prompt}\n"));
-    let names: Vec<Value> = guard::running_agents(&s(&lead))
+    let mut names: Vec<Value> = guard::running_agents(&s(&lead))
         .unwrap()
         .into_iter()
         .map(|a| a.name)
         .collect();
-    assert_eq!(names, vec![json!("live")]);
+    names.sort_by_key(|n| n.to_string());
+    assert_eq!(names, vec![json!("live"), json!("resumed")]);
 }
 
 #[test]
@@ -1815,6 +1826,18 @@ fn history_comments_and_e2e_specs() {
         expect_hook(&event, denied, &format!("BASE-6 {label}"));
     }
     assert!(hook_reason(&ed(&dev, "a.py", "x = 1", "x = 1  # previously 0")).contains("BASE-6"));
+    let board = ".ai-dev-team/workspace/02_tasks.md";
+    let quoted = "# board\n- REQ-2 (user): \"Giới hạn phải từ media APIs dùng chung cho tất cả các tools gọi tới\"";
+    let guessed = "# board\n- REQ-3 (user): shared limits → reading: one window per person";
+    let plain_req = "# board\n- REQ-4 (user): show the frame while \"Đang tạo ảnh xem trước\" is gone";
+    assert!(hook_reason(&ed(&dev, board, "# board", quoted)).contains("the user's message quoted"));
+    assert!(hook_reason(&ed(&dev, board, "# board", guessed)).contains("a guessed reading"));
+    expect_hook(&ed(&dev, board, "# board", plain_req), false, "BASE-52 English line, short UI literal");
+    let echo = with(&dev, json!({"tool_name": "Bash", "tool_input": {"command":
+        format!("echo '- USER-7 (user): \"Phải bắt buộc hỏi cho thực sự hiểu rõ ý user không tự đoán\"' >> {root}/.ai-dev-team/user-rules.md")}}));
+    assert!(hook_reason(&echo).contains("BASE-52"));
+    let spawn = with(&dev, json!({"tool_name": "Agent", "tool_input": {"description": "fork", "prompt": "x"}}));
+    assert!(hook_reason(&spawn).contains("BASE-18"));
     write(format!("{root}/c.py"), "x = 1\n# a\n# b\n# c\ny = 2\n");
     write(format!("{root}/d.py"), "def f():\n    pass\n# a\n# b\n# c\n# d\nz = 1\n");
     let named = "x = 1\n\n# make_key <user>: the key.\ndef make_key(user):\n    pass";

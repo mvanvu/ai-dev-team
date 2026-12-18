@@ -791,7 +791,8 @@ fn rstrip_ascii(s: &[u8]) -> &[u8] {
     &s[..end]
 }
 
-/// An agent whose run ended without its meta saying so: started before the last restart, or interrupted.
+/// An agent whose run ended without its meta saying so: started before the last restart and silent since it (a
+/// `SendMessage` resume keeps writing the same log), or interrupted.
 fn agent_stopped(log: &str, restarted: i64) -> R<bool> {
     let Ok(bytes) = py::read_bytes(log) else {
         return Ok(false);
@@ -813,7 +814,16 @@ fn agent_stopped(log: &str, restarted: i64) -> R<bool> {
     if restarted != 0 {
         if let Some(started) = started {
             if started < restarted {
-                return Ok(true);
+                let mut latest = None;
+                for line in tail.split(|b| *b == b'\n').rev() {
+                    if let Some(raw) = timestamp_value(line) {
+                        latest = decode_ts(raw)?;
+                        break;
+                    }
+                }
+                if latest.map_or(true, |t| t < restarted) {
+                    return Ok(true);
+                }
             }
         }
     }
