@@ -371,8 +371,10 @@ fn e2e_lint_and_history_comments_read_added_lines_only() {
         .unwrap();
     assert_eq!(
         text(&comments),
-        "BASE-6 src/b.ts:2: const b = 2; // fix round 2\n"
+        "BASE-6 e2e/a.spec.ts:2: [other] // test.only( in a comment\nBASE-6 src/b.ts:2: [history] const b = 2; // fix round 2\n\
+         BASE-6 src/b.ts:3: [other] // plain note\n"
     );
+    assert_eq!(comments.status.code(), Some(1));
     let clean = script("rule-checks.sh")
         .args(["comments", "--", "e2e/a.spec.ts"])
         .current_dir(t.path())
@@ -380,7 +382,22 @@ fn e2e_lint_and_history_comments_read_added_lines_only() {
         .unwrap();
     assert_eq!(
         (clean.status.code(), text(&clean)),
-        (Some(0), "BASE-6 ok\n".to_string())
+        (Some(0), "BASE-6 e2e/a.spec.ts:2: [other] // test.only( in a comment\n".to_string())
+    );
+    fs::write(t.path().join("src/d.ts"), "x();\n// one\n// two\n// three\n// four\nlet a = 1;\n").unwrap();
+    let long = script("rule-checks.sh")
+        .args(["comments", "--", "src/d.ts"])
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        (long.status.code(), text(&long)),
+        (
+            Some(1),
+            "BASE-6 src/d.ts:2: [long-block] // one\nBASE-6 src/d.ts:3: [other] // two\n\
+             BASE-6 src/d.ts:4: [other] // three\nBASE-6 src/d.ts:5: [other] // four\n"
+                .to_string()
+        )
     );
 }
 

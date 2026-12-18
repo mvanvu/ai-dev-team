@@ -39,6 +39,8 @@ flags: has_ui=<true|false>, security_sensitive=<true|false>, platforms=<web|ios|
 - Q1: … (proposed default: …)
 ```
 
+A bug or follow-up spec in a workspace that already has criteria continues at the next free `AC-n`, so IDs stay unique and the scripts read them.
+
 A spec written with `superpowers:brainstorming` gets the `flags:` line and `AC-n` numbering added by the leader; the rest of its structure stays.
 
 Bug fix: replace "Goal" with "Current behavior / Expected behavior / Steps to reproduce".

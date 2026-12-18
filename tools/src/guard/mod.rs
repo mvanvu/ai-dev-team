@@ -8,11 +8,11 @@
 //! everyone, a leader spawn of a team agent without an explicit `model` is denied, as are shell writes into the team
 //! files that still expand a backtick. Agents may not write project files through inline node / python scripts or
 //! run `sed -i` over several files (COST-8). A qc agent may not write project files while a reviewer or developer of
-//! the session runs (BASE-50). An edit that adds a comment line telling history (previously, fixed, now uses, task or
-//! round IDs) to a code file is denied (BASE-6), as is one that adds a fixed wait, focused test or forced action to
-//! an e2e spec (E2E-7). A leader note line in the board or decisions whose leading time is ahead of the clock is
-//! denied (note times come from `date`). Agents may not add a third browser script to a task's `qa-artifacts/`
-//! folder within 90 minutes. A developer spawn for a task whose notes file exists must name it, so the task resumes
+//! the session runs (BASE-50). An edit that adds to a code file a comment telling history (what changed, or which task
+//! or round did it), a block over 3 lines or one opening with the name it documents is denied (BASE-6), as is one
+//! that adds a fixed wait, focused test or forced action to an e2e spec (E2E-7). A leader note line in the board or
+//! decisions whose leading time is ahead of the clock is denied (note times come from `date`).
+//! Agents may not add a third browser script to a task's `qa-artifacts/` folder within 90 minutes. A developer spawn for a task whose notes file exists must name it, so the task resumes
 //! where it stopped. A team agent whose context passed ~250k tokens has its next call refused once, so it writes its
 //! notes and hands over (COST-16); a leader past ~250k with no agent running has one turn end sent back, to hand
 //! off, and past ~320k spawns no new agent so the running ones drain (dev-team Phase 0 step 7): in a launcher

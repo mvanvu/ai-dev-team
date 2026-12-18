@@ -963,7 +963,16 @@ fn watch_limit_reruns_itself_on_a_new_binary() {
     fs::copy(TOOL, &copy).unwrap();
     let args_out = l.lw.join("args");
     // a folder with no session, so nothing switches first
-    let mut child = l.command(&copy, &l.lw, None).spawn().unwrap();
+    // A thread that forks while fs::copy holds the file open leaves it busy for exec (ETXTBSY) for a moment.
+    let mut child = (0..50)
+        .find_map(|_| match l.command(&copy, &l.lw, None).spawn() {
+            Err(e) if e.raw_os_error() == Some(26) => {
+                sleep(Duration::from_millis(20));
+                None
+            }
+            other => Some(other.unwrap()),
+        })
+        .expect("the copied tool stays busy");
     sleep(Duration::from_millis(200));
     let fresh = l.lw.join("tool-new");
     script(

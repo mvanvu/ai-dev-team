@@ -111,7 +111,7 @@ Row actions (the `⋮` menu), the active switch and the bulk bar follow `ai-dev-
 
 ## 7. Screen states and mobile layout
 
-- States: loading (skeleton rows matching columns), empty (with a create action on the page), **empty because of filters** (message + Reset filters), error (message + Retry), offline (`connectivity.md`).
+- States: loading (skeleton rows matching columns), empty (one next action: create, when the user may create; else the message alone), **empty because of filters** (message + Reset filters as its one action), error (message + Retry), offline (`connectivity.md`).
 - Below `md` the table becomes a card list: the `title` column as the heading, `subtitle` under it, `meta` columns as small key–value lines, actions as a `⋮` button at the card's top right, ID in the meta line. The column chooser applies to the card fields.
 - Wide tables scroll horizontally inside the list container with the identifying column sticky on the left; the page itself never scrolls sideways.
 

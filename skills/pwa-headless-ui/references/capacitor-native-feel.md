@@ -54,7 +54,7 @@ const config: CapacitorConfig = {
 - Default to `Keyboard.resize: 'none'` and react to the keyboard yourself: on `keyboardWillShow` set `--keyboard-height` on `<html>` from `info.keyboardHeight`, animate the bottom bar / composer with `transform: translateY(calc(-1 * var(--keyboard-height)))`, add matching `padding-bottom` to the active scroll container, and `scrollIntoView({ block: 'center' })` the focused input. Reset on `keyboardWillHide`. This moves with the keyboard instead of reflowing the whole WebView.
 - If a screen is form-heavy and the custom handling is not worth it, `resize: 'body'` is the simpler fallback; never `'native'` with a fixed shell (the whole WebView resizes and every layout reflows).
 - Hide the iOS accessory bar (`Keyboard.setAccessoryBarVisible({ isVisible: false })`) only when the form has its own next/done controls.
-- Set `inputmode`, `enterkeyhint` and `autocomplete` on every input so the right native keyboard appears.
+- Input keyboard attributes: `native-feel.md` §8.
 
 ## 5. Navigation
 

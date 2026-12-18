@@ -2,7 +2,7 @@ use crate::{output, Checker};
 use std::path::Path;
 use std::process::Command;
 
-const CODE_EXT: [&str; 6] = [".py", ".sh", ".tsx", ".ts", ".ps1", ".rs"];
+const CODE_EXT: [&str; 8] = [".py", ".sh", ".tsx", ".ts", ".ps1", ".rs", ".mjs", ".js"];
 
 /// Files whose pattern lists and test cases quote history words inside string literals.
 fn quotes_patterns(path: &str) -> bool {
@@ -35,6 +35,7 @@ fn is_code(root: &Path, rel: &str) -> bool {
 fn quoted(hit: &str) -> bool {
     let path = hit.split(':').next().unwrap_or("");
     let text = hit.split_once(": ").map_or("", |x| x.1);
+    let text = text.split_once("] ").map_or(text, |x| x.1);
     let (code, quotes): (&str, &[char]) = if path.ends_with(".rs") {
         (text.split("//").next().unwrap_or(""), &['"'])
     } else {
@@ -43,8 +44,8 @@ fn quoted(hit: &str) -> bool {
     quotes_patterns(path) && code.contains(quotes)
 }
 
-/// BASE-6 on the plugin itself: changed or new code files (shebang scripts too) add no history comment, checked
-/// by the shipped `rule-checks.sh comments`.
+/// BASE-6 on the plugin itself, through the shipped `rule-checks.sh comments`; its `[other]` lines are the
+/// reviewer's to rule on, not failures.
 pub fn check(c: &mut Checker) {
     let root = c.root.clone();
     let rule_checks = c.tools_dir().join("rule-checks.sh");
@@ -71,13 +72,18 @@ pub fn check(c: &mut Checker) {
     let hits: Vec<&str> = res
         .stdout
         .lines()
-        .filter(|h| h.starts_with("BASE-6 ") && h.contains(':') && !quoted(&h["BASE-6 ".len()..]))
+        .filter(|h| {
+            h.starts_with("BASE-6 ")
+                && !h.contains(": [other] ")
+                && h.contains(": [")
+                && !quoted(&h["BASE-6 ".len()..])
+        })
         .collect();
     if !hits.is_empty() {
         c.problem(
             &rule_checks,
             format!(
-                "BASE-6: history comments added to the plugin's code (before commit):\n{}",
+                "BASE-6: comments that tell history or restate the code added to the plugin's code (before commit):\n{}",
                 hits.join("\n")
             ),
         );

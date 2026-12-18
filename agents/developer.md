@@ -37,7 +37,7 @@ The brief says which side the task is (`Owner` on the board): **server** (`be`: 
 - Reads: several files or patterns per command, or the Read and Grep tools; no long chains of one-line `sed -n` / `grep` calls (`COST-8`).
 - Waits: anything that may outlast the foreground limit goes to a background task, whose end is announced to you: work on or end the turn meanwhile, then read the output once. Never poll it (`until grep …; do sleep`, `timeout … bash -c 'until …'`, a Monitor loop), `nohup` or a trailing `&` (`BASE-14`).
 - Git: never `git add`, `rm`, `stash` or `checkout --`; the leader stages and commits (`BASE-24`).
-- Comments say what the code does, never its history (`BASE-6`).
+- A comment only where the code hides a trap, at most 3 lines, never opening with the name it documents and never telling history (`BASE-6`).
 - Past ~250k tokens of context: notes in full, then `HANDOVER T{id}` (`COST-16`).
 
 ## Communication

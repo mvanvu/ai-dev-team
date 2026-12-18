@@ -14,7 +14,7 @@ In UI design mode follow `references/design-gate.md` (pack `DESIGN`) around thes
 2. **Flows**: map each acceptance criterion to the screens and steps the user goes through.
 3. **Screen inventory**: one entry per screen/modal/sheet.
 4. **Wireframes** per screen (ASCII, `references/design-gate.md` §3). Always include loading, empty, error, success and disabled states; for mobile apps using online data also `offline` and `reconnecting` (`ai-dev-team:pwa-headless-ui` → `references/connectivity.md` §3).
-5. **Tokens**: reuse existing tokens; only add new ones with a reason. New palettes and typography follow `references/authentic-design.md` §1 and §4.
+5. **Tokens**: reuse existing tokens; only add new ones with a reason. New palettes and typography follow `references/authentic-design.md` §1 and §4, starting from a style preset of `references/presets.md` when one fits.
 6. **Components**: name, props, variants, interactions, and which existing component it extends.
 7. **Platform rules**: web breakpoints (e.g. 360 / 768 / 1024 / 1440), hover vs touch, keyboard navigation; mobile safe areas, native navigation patterns (iOS back swipe, Android back), keyboard covering inputs. The rules of `ai-dev-team:pwa-headless-ui` apply to the spec as to the build — lists and pickers (`references/list-page.md`), the status filter, active switch, row menu and bulk bar (`ai-dev-team:technical-design` → `references/record-lifecycle.md`), pull to refresh with its indicator style, threshold haptic and the data each tab refreshes (`references/pull-to-refresh.md`), phone space, text overflow, touch targets and instruction text (`references/compact-layout.md`; every text element states truncate / clamp / wrap, wireframes use worst-case content).
 8. **Accessibility**: contrast ≥ 4.5:1 for text, visible focus, labels for icons/inputs, logical reading order, no information by color alone.
@@ -26,6 +26,7 @@ Every screen looks designed for this product, not generated: rules, process and 
 
 ```markdown
 # UI Spec: <feature>
+direction / primary + accent (light, dark) / density: (new product or template only, `references/design-gate.md` §1)
 platforms: web | ios | android (as the spec's flag); mobile stack: flutter | capacitor | native | none
 ## Main tasks
 | Task | Start point | Steps |

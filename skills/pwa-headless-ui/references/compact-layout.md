@@ -53,7 +53,8 @@ No text may be clipped by its container without an ellipsis, overlap a neighbor,
 - Unbreakable strings — emails, URLs, IDs, tokens, file names, long words in German/Finnish-style locales — get `[overflow-wrap:anywhere]` (Tailwind 4.1+: `wrap-anywhere`; `break-words` is `overflow-wrap: break-word`, which does not shrink min-content in flex or grid items) or middle truncation when both ends matter.
 - Numbers and money are never truncated: use `tabular-nums`, `shrink-0`, `whitespace-nowrap`, and let the label next to them truncate instead. Compact notation (`1.2M`) when the full number cannot fit.
 - Buttons: a label that does not fit on one line means the layout is wrong — shorten the copy, stack the pair (§2) or switch to an icon button; do not let it wrap to three lines or clip.
-- Badges and chips have a `max-w-*` and truncate; table cells on mobile become cards (`list-page.md`) instead of a horizontally scrolling page.
+- A list row or card carries at most one status badge (the state the user must act on) and any other tag stays neutral; its secondary facts form one muted line joined by ` · ` that truncates from the end, never wrapping mid-item (filter chip rows are §2's).
+- Badges and chips have a `max-w-*` and truncate; table cells on mobile become cards (`list-page.md`) instead of a horizontally scrolling page; when columns must be compared, the table scrolls inside its container with a sticky first column (`list-page.md`).
 - Fixed heights on text containers are forbidden (`h-10` on a block that can hold two lines); use `min-h-*` so a larger font scale or a longer translation grows the box.
 - Test content is the worst realistic case: the longest supported locale, a 60-character name without spaces, a 7-digit amount, and OS font scale 130%.
 - Only intended scrollers (chip row, carousel, code block) scroll horizontally; the page itself never does.

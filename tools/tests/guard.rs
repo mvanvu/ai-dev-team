@@ -1795,6 +1795,66 @@ fn history_comments_and_e2e_specs() {
         expect_hook(&event, denied, &format!("BASE-6 {label}"));
     }
     assert!(hook_reason(&ed(&dev, "a.py", "x = 1", "x = 1  # previously 0")).contains("BASE-6"));
+    write(format!("{root}/c.py"), "x = 1\n# a\n# b\n# c\ny = 2\n");
+    write(format!("{root}/d.py"), "def f():\n    pass\n# a\n# b\n# c\n# d\nz = 1\n");
+    let named = "x = 1\n\n# make_key <user>: the key.\ndef make_key(user):\n    pass";
+    for (event, denied, label) in [
+        (ed(&dev, "a.py", "x = 1", named), true, "opens with the defined name"),
+        (
+            ed(&dev, "a.py", "x = 1", "x = 1\n# a\n# b\n# c\n# d\ny = 2"),
+            true,
+            "block over 3 lines",
+        ),
+        (
+            ed(&dev, "c.py", "# c\n", "# c\n# d\n"),
+            true,
+            "block grown past 3 lines over two edits",
+        ),
+        (
+            ed(
+                &dev,
+                "a.py",
+                "x = 1",
+                "x = 1\n# key is per user, or users share an entry\nkey = make(user)",
+            ),
+            false,
+            "trap comment whose first word is a plain name",
+        ),
+        (
+            wr(&dev, "m.go", "package m\n\n// FooBar returns x.\nfunc FooBar() {}\n"),
+            false,
+            "Go doc comment",
+        ),
+        (
+            ed(
+                &dev,
+                "a.py",
+                "x = 1",
+                "x = 1\n# noqa: E501\n# type: ignore\n# pylint: disable=x\n# fmt: off\ny = 2",
+            ),
+            false,
+            "directive comments",
+        ),
+        (
+            wr(&dev, "s.sh", "#!/bin/bash\n# usage: s\n# a\n# b\n# c\nset -u\n"),
+            false,
+            "leading header of a file",
+        ),
+        (
+            ed(&dev, "d.py", "# a\n# b\n# c\n# d", "    # a\n    # b\n    # c\n    # d"),
+            false,
+            "re-indented existing block",
+        ),
+        (
+            wr(&dev, "c.yaml", "a: 1\n# a\n# b\n# c\n# d\nb: 2\n"),
+            false,
+            "not a source file",
+        ),
+        (ed(&plain, "a.py", "x = 1", named), false, "restating, not a team session"),
+    ] {
+        expect_hook(&event, denied, &format!("BASE-6 restating: {label}"));
+    }
+    assert!(hook_reason(&ed(&dev, "a.py", "x = 1", named)).contains("breaks the comment rule"));
     write(
         format!("{root}/e2e/a.spec.ts"),
         "test('a', async () => {\n  await page.waitForTimeout(100);\n});\n",

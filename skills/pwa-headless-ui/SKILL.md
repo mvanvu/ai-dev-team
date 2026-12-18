@@ -44,7 +44,7 @@ Read `references/architecture.md` for the template contract, provider, core comp
 
 ## Adding a new template
 1. Copy `src/templates/default/` to `src/templates/<name>/`.
-2. Change only `tokens.css`, recipes and shells. Type-check must pass — it proves the contract is complete.
+2. Change only `tokens.css`, recipes and shells; a style preset (`ai-dev-team:ui-ux-design` → `references/presets.md`) gives the structure and neutral tokens to start from. Type-check must pass — it proves the contract is complete.
 3. Register it in `src/templates/index.ts`; select it by env (`VITE_UI_TEMPLATE`) or at runtime via the provider.
 4. Run the full component test suite against the new template — behavior must be identical.
 

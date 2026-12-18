@@ -28,10 +28,14 @@
 #        AI_DEV_TEAM_IO_MAX     I/O pressure (% of the last 10 s every task stalled on I/O, /proc/pressure/io
 #                               `full avg10`) above which a heavy command waits before it starts (default 40)
 #        AI_DEV_TEAM_IO_WAIT    max seconds to wait for that pressure to fall; then it starts anyway (default 300)
+#        AI_DEV_TEAM_MIN_DISK_GB  free disk a heavy command needs before it starts, on the filesystems of the working
+#                               directory, CARGO_TARGET_DIR and TMPDIR (default 3; 0 = no gate)
+#        AI_DEV_TEAM_DISK_WAIT  max seconds to wait for that space before giving up with exit 76 (default 600)
 #        AI_DEV_TEAM_KEEP       regex of process names left running after the command (default: build daemons and
 #                               compiler caches); every other process the command leaves behind is stopped.
 #        AI_DEV_TEAM_KEEP_CHILDREN=1  leave every leftover process running (a command meant to start a daemon).
-# Exit:  the command's exit code, 75 when the wait for a slot timed out, 124 when the command ran past the timeout.
+# Exit:  the command's exit code, 75 when the wait for a slot timed out, 76 when the disk stayed too full to start,
+#        124 when the command ran past the timeout.
 # While waiting it prints, once to stderr, what holds each slot (command, directory = project, start time).
 # The command runs at low CPU and idle I/O priority (`nice`, `ionice -c3`) in its own systemd user scope with a
 # low CPU weight, a MemoryHigh of the RAM above `heavy_min_free_gb` and a MemoryMax of `heavy_max_gb` (or its own
@@ -107,6 +111,27 @@ io_wait_s="${AI_DEV_TEAM_IO_WAIT:-300}"
 io_full() { awk '/^full/ {split($2, a, "="); print int(a[2])}' /proc/pressure/io 2>/dev/null; }
 io_busy() { local p; p=$(io_full); [ -n "$p" ] && [ "$p" -gt "$io_max" ]; }
 
+disk_min="${AI_DEV_TEAM_MIN_DISK_GB:-3}"
+disk_wait_s="${AI_DEV_TEAM_DISK_WAIT:-600}"
+printf '%s' "$disk_wait_s" | grep -Eq '^[0-9]+$' || disk_wait_s=600
+disk_free_gb() {
+  local p f min=""
+  for p in "$PWD" "${CARGO_TARGET_DIR:-}" "${TMPDIR:-}"; do
+    [ -n "$p" ] || continue
+    while [ ! -e "$p" ] && [ "$p" != / ] && [ "$p" != . ]; do p=$(dirname "$p"); done
+    f=$(df -Pk "$p" 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }')
+    [ -n "$f" ] || continue
+    if [ -z "$min" ] || [ "$f" -lt "$min" ]; then min=$f; fi
+  done
+  echo "$min"
+}
+disk_low() {
+  local f
+  [ "$disk_min" -gt 0 ] 2>/dev/null || return 1
+  f=$(disk_free_gb)
+  [ -n "$f" ] && [ "$f" -lt "$disk_min" ]
+}
+
 mem_avail_mb() { awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null; }
 mem_line() {
   [ -r /proc/meminfo ] || return 0
@@ -157,6 +182,7 @@ status() {
   done
   mem_line
   [ -n "$(io_full)" ] && echo "io: pressure full avg10 $(io_full)% (start gate ${io_max}%)"
+  [ -n "$(disk_free_gb)" ] && echo "disk: $(disk_free_gb) GB free here (start gate ${disk_min} GB)"
   return 0
 }
 # Number of slots other than $1 that are held right now, by any project on the machine.
@@ -175,6 +201,19 @@ say_waiting() {
 if [ "$1" = "--status" ]; then
   status
   exit 0
+fi
+
+if disk_low; then
+  echo "run-heavy: $(disk_free_gb) GB free on disk (under ${disk_min} GB), waiting up to ${disk_wait_s}s for space" >&2
+  disk_start=$(date +%s)
+  while disk_low; do
+    if [ $(( $(date +%s) - disk_start )) -ge "$disk_wait_s" ]; then
+      echo "run-heavy: disk still under ${disk_min} GB free, not started: $*" >&2
+      echo "run-heavy: report BLOCKED (qc: QC_BLOCKED) with reason \`disk\` and delete nothing yourself (COST-22)" >&2
+      exit 76
+    fi
+    sleep 10
+  done
 fi
 
 prio=""

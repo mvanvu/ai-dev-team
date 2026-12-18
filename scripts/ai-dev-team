@@ -84,8 +84,7 @@ market() {
   "$TOOL" snippet marketplace "$SHARED/plugins/known_marketplaces.json" "${src%/scripts/ai-dev-team}" 2>/dev/null
 }
 plugin_version() { names plugin-version "$SHARED/plugins/installed_plugins.json" "ai-dev-team@$1" 2>/dev/null; }
-# update_plugin <seconds, 0 for no limit>: print "<old> → <new>", "<version> is the newest" or why nothing ran;
-# each step is announced on stderr first, since the marketplace refresh alone can take minutes on a slow network
+# Each step is announced on stderr first: the marketplace refresh alone can take minutes on a slow network.
 update_plugin() {
   local m old new log step limit=()
   m=$(market)
@@ -109,7 +108,6 @@ update_plugin() {
   if [ -n "$new" ] && [ "$new" != "$old" ]; then printf '%s → %s\n' "${old:-?}" "$new"; else printf '%s is the newest\n' "${new:-$old}"; fi
 }
 
-# prepare <name>: create or refresh the account's folder and print its path
 prepare() {
   local dir="$STATE/$1" entry base
   mkdir -p "$dir" "$STATE/.switch" "$STATE/.quota" || return 1

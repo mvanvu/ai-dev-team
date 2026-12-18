@@ -146,15 +146,25 @@ fn notes_and_verdicts(c: &mut Checker) {
     }
 }
 
-// COST-22 clean-task: deletes only the task's target/ and build/ (round folders too), keeps the rest, refuses bad ids
+// COST-22 clean-task: deletes only the task's build output, refuses bad ids and a repository root
 fn clean_task(c: &mut Checker) {
     let rule_checks = c.tools_dir().join("rule-checks.sh");
     let tmp = TempDir::new();
     let ws = tmp.path();
     for rel in [
+        "02_tasks.md",
         "qa-artifacts/T7/target/a",
+        "qa-artifacts/T7/target-qc/a",
+        "qa-artifacts/T7/CACHEDIR.TAG",
+        "qa-artifacts/T7/debug/.fingerprint/a",
+        "qa-artifacts/T7/tmp/harness.sh",
+        "qa-artifacts/T7/qc/target/CACHEDIR.TAG",
+        "qa-artifacts/T7/qc/run.log",
+        "qa-artifacts/T7/debuglogs/a",
         "qa-artifacts/T7-r2/build/b",
+        "qa-artifacts/T7-qc/target/b",
         "qa-artifacts/T7/shot.png",
+        "qa-artifacts/T7-3/target/c",
         "qa-artifacts/T8/target/c",
     ] {
         write(&ws.join(rel), "x");
@@ -162,7 +172,16 @@ fn clean_task(c: &mut Checker) {
     let ws_s = ws.display().to_string();
     let code = output(&mut bash(&rule_checks, &["clean-task", &ws_s, "T7"])).code;
     let left = files_under(ws);
-    if code != 0 || left != ["qa-artifacts/T7/shot.png", "qa-artifacts/T8/target/c"] {
+    let expected = [
+        "02_tasks.md",
+        "qa-artifacts/T7-3/target/c",
+        "qa-artifacts/T7/debuglogs/a",
+        "qa-artifacts/T7/qc/run.log",
+        "qa-artifacts/T7/shot.png",
+        "qa-artifacts/T7/tmp/harness.sh",
+        "qa-artifacts/T8/target/c",
+    ];
+    if code != 0 || left != expected {
         c.problem(
             &rule_checks,
             format!(
@@ -175,6 +194,15 @@ fn clean_task(c: &mut Checker) {
         c.problem(
             &rule_checks,
             "clean-task must refuse a task id with a path in it",
+        );
+    }
+    let repo = TempDir::new();
+    write(&repo.path().join(".ai-dev-team/workspace/02_tasks.md"), "x");
+    let repo_s = repo.path().display().to_string();
+    if output(&mut bash(&rule_checks, &["clean-task", &repo_s, "T7"])).code != 64 {
+        c.problem(
+            &rule_checks,
+            "clean-task must refuse a repository root given in place of $TEAM_WS",
         );
     }
 }
@@ -303,6 +331,27 @@ fn disk_fix(c: &mut Checker) {
                 res.code,
                 shown.join(", "),
                 res.stdout
+            ),
+        );
+    }
+    let ws = repo.join(".ai-dev-team/workspace");
+    write(
+        &ws.join("02_tasks.md"),
+        "| ID | Task | Status |\n|---|---|---|\n| T1 | a | done |\n| T2 | b | fix |\n\n## Notes\n| T2 | part | done |\n",
+    );
+    big(&ws.join("qa-artifacts/T1/target-qc/a"), 120);
+    big(&ws.join("qa-artifacts/T2/target-qc/a"), 120);
+    let res = run(&["999999", "--fix"]);
+    let kept: Vec<bool> = ["T1/target", "T1/target-qc", "T2/target-qc"]
+        .iter()
+        .map(|rel| ws.join("qa-artifacts").join(rel).exists())
+        .collect();
+    if kept != [false, false, true] || res.code != 1 {
+        c.problem(
+            &rule_checks,
+            format!(
+                "disk --fix below the floor should delete only done tasks' build output: exit {}, kept {kept:?}\n{}",
+                res.code, res.stdout
             ),
         );
     }
@@ -570,11 +619,27 @@ fn run_heavy(c: &mut Checker) {
     #[cfg(unix)]
     {
         use std::os::unix::io::AsRawFd;
+        let script = c.tools_dir().join("run-heavy.sh");
+        let tmp = TempDir::new();
+        let mut cmd = bash(&script, &["true"]);
+        cmd.current_dir(tmp.path())
+            .env("AI_DEV_TEAM_LOCK", tmp.path().join("d.lock"))
+            .env("AI_DEV_TEAM_MIN_DISK_GB", "999999")
+            .env("AI_DEV_TEAM_DISK_WAIT", "0");
+        let run = output_within(&mut cmd, 60);
+        if run.code != 76 || !run.stderr.contains("BLOCKED") {
+            c.problem(
+                &script,
+                format!(
+                    "run-heavy.sh must refuse to start on a full disk with exit 76: {} {}",
+                    run.code,
+                    repr(&run.stderr)
+                ),
+            );
+        }
         if which("flock").is_none() {
             return;
         }
-        let script = c.tools_dir().join("run-heavy.sh");
-        let tmp = TempDir::new();
         let lock = tmp.path().join("h.lock");
         let Ok(holder) = fs::File::create(format!("{}.2", lock.display())) else {
             return;
@@ -587,7 +652,8 @@ fn run_heavy(c: &mut Checker) {
         cmd.current_dir(tmp.path())
             .env("AI_DEV_TEAM_LOCK", &lock)
             .env("AI_DEV_TEAM_SLOTS", "1")
-            .env("AI_DEV_TEAM_LOCK_WAIT", "2");
+            .env("AI_DEV_TEAM_LOCK_WAIT", "2")
+            .env("AI_DEV_TEAM_MIN_DISK_GB", "0");
         let run = output_within(&mut cmd, 60);
         if run.code != 75 || !run.stderr.contains("slot 2/1") {
             c.problem(

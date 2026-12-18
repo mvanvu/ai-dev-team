@@ -11,7 +11,8 @@
 
 ## 1. Palette and typography
 - **Palette**: a primary, an accent, semantic state colours (success, warning, danger, info) and neutral scales, chosen for the product's domain, contrast checked in light and dark. Colour marks state and action, not decoration. A palette of greys plus one colour fails (`REAL-4`).
-- **Typography**: one family (two at most, with clear roles), a short type scale, weights doing the hierarchy work, tabular numbers for amounts and times, body line length under ~80 characters. App screens keep the template's family (the system font stack is fine there); a new template or marketing page picks a family for this product, not the usual defaults, and no display font on functional screens.
+- **Dark theme and layers**: the dark canvas is a tinted near-black, never `#000`; surfaces get lighter as they rise; the accent is lightened or desaturated on dark; in-page layers are told apart by a 1px border token rather than a shadow, in both themes (overlays — menus, dialogs, sheets — keep their shadow).
+- **Typography**: one family (two at most, with clear roles), a short type scale, weights doing the hierarchy work, tabular numbers for amounts and times, glyphs for every script and diacritic of the product's languages (no fallback-font letters), body line length under ~80 characters. App screens keep the template's family (the system font stack is fine there); a new template or marketing page picks a family for this product, not the usual defaults, and no display font on functional screens.
 
 ## 2. Tells to remove
 Unless the brief explicitly asks for them:
@@ -38,7 +39,7 @@ Unless the brief explicitly asks for them:
 ## 4. Process
 1. Before designing, write down who uses the screen, on which device, in what situation (standing at a counter, one hand, glare), and the 1–3 jobs the screen does; for a new template or marketing page also the product, its audience and its world — every choice traces back to them.
 2. Collect 2–3 reference products from the same domain and note the conventions to keep.
-3. App screens follow the existing template. A new template or marketing page first gets a compact token plan: palette and type per §1, a layout concept with an ASCII wireframe, and 2–3 principles that make this design specific.
+3. App screens follow the existing template. A new template, a marketing page or a restyle the user asked for first gets a compact token plan, on a style preset when one fits (`presets.md`): palette and type per §1, a layout concept with an ASCII wireframe, and 2–3 principles that make this design specific.
 4. Build the wireframe with real or realistic data, including the longest and emptiest cases; write plausible, specific copy.
 5. Spend boldness in one place: one memorable element, everything around it quiet; cut decoration that encodes no information; structural devices (borders, numbering, labels) carry meaning. User-triggered motion follows the template's motion tokens; ambient motion is rare — one orchestrated moment beats scattered effects.
 6. Review the result against §2; for each tell found, remove it or write why this product needs it. A template or marketing page also avoids the stock palettes (cream background + serif display + terracotta accent; near-black background + one acid accent).
@@ -48,7 +49,7 @@ Unless the brief explicitly asks for them:
 1. No tell from §2 remains without a written reason in the UI spec.
 2. Screens are built with realistic domain data (no lorem ipsum, "John Doe", "Acme", fake-perfect numbers) in specs, designs, seed data and screenshots; email addresses in them use reserved domains (`example.com`, `example.org`, RFC 2606).
 3. Layout, density and hierarchy follow the domain's conventions and the frequency of use; on phones, `compact-layout.md` applies.
-4. Palette: primary, accent, semantic state and neutral colours with contrast checked in light and dark (§1) — greys plus one colour fails; no decorative gradients, gradient text or glows.
+4. Palette: primary, accent, semantic state and neutral colours with contrast checked in light and dark, and the dark theme and layers built as §1 says — greys plus one colour fails; no decorative gradients, gradient text or glows.
 5. One icon set with one stroke width; icons only where they aid recognition; no emoji as UI icons.
 6. Copy is short, specific and in the users' terms; no marketing tone inside the app; no redundant instruction text at any width (`compact-layout.md` §4a).
 7. Motion is user-triggered and purposeful; no load-in animation on every element, no hover lift on non-interactive cards.

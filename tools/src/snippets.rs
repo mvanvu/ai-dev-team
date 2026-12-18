@@ -7,7 +7,7 @@ mod procs;
 pub(crate) mod py;
 mod sessions;
 
-pub use lint::HISTORY_COMMENT;
+pub use lint::{lines_of, restating, HISTORY_COMMENT};
 
 const USAGE: &str = "usage: ai-dev-team-tool snippet <e2e-lint | comments | agent-context | run-cost | end-clean-procs | \
 compact-board | marketplace | repo-url | installed-version | url-quote> [args...]";

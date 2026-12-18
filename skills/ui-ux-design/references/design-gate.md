@@ -18,7 +18,7 @@ Before drawing anything, list what the product type needs — from the request, 
 - **Real content per screen** (`DESIGN-6`): names, lengths and amounts from the domain (`REAL`), worst cases included, from the product's real data where it exists (a read-only count and sample per object type from the local database or API; private values masked), items with and without optional content (`REAL-9`).
 - **Main tasks**: the 3–5 things users do most, with their step counts (`ease-of-use.md` §1); the profile's `design_taste` applies.
 - **Visual references**: apps or sites the user likes for this product and what they do not want, when the user offers them. Patterns only: never another product's logo, name, imagery or exact screens.
-- **Visible assumptions**: every choice the user will see that the request did not settle — default theme, use of photos, density, tone of copy, which items show — listed as a choice with a proposed default, never decided silently.
+- **Visible assumptions**: every choice the user will see that the request did not settle — default theme, use of photos, density, tone of copy, which items show — listed as a choice with a proposed default, never decided silently. For a new product, template or app the spec opens with three lines: the direction (from `design_taste` or the user's references), the primary and accent values for light and dark, and the density; the direction names the style preset it starts from, when one fits (`presets.md`).
 
 For a new product, template or app (not a change to one screen), the leader shows this inventory and the visible assumptions to the user and gets a yes before the design is drawn; for a smaller design task, the visible assumptions alone are asked.
 

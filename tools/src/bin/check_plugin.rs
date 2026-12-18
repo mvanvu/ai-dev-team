@@ -11,6 +11,8 @@
 mod base6;
 #[path = "check_plugin/docs.rs"]
 mod docs;
+#[path = "check_plugin/presets.rs"]
+mod presets;
 #[path = "check_plugin/shell.rs"]
 mod shell;
 #[path = "check_plugin/statics.rs"]
@@ -311,6 +313,7 @@ fn main() {
     let (doc_count, packs) = docs::check(&mut c);
     statics::check(&mut c);
     base6::check(&mut c);
+    presets::check(&mut c);
     shell::check(&mut c);
     eprintln!(
         "check-plugin: the guard, accounts and launcher cases and the golden-diff, team-browser, plugin-update and tool-backed rule-checks.sh \

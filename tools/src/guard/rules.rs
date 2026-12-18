@@ -1023,6 +1023,35 @@ pub fn history_comment(data: &Data, root: &str) -> R<Option<String>> {
     Ok(None)
 }
 
+pub const RESTATE_REASON: &str = concat!(
+    "ai-dev-team guard (BASE-6): this edit adds a comment that breaks the comment rule ({tag}: a block over 3 lines ",
+    "of text, or one that opens with the name the next line defines): {line!r}. A comment is written only where the ",
+    "code hides a trap (a non-obvious invariant, a required order, an outside quirk), in at most 3 lines, and never ",
+    "opens with the name of what it documents. Drop it, or keep only the trap sentence."
+);
+
+pub fn restating_comment(data: &Data, root: &str) -> R<Option<(String, String)>> {
+    let Some(target) = tool_target(data)? else {
+        return Ok(None);
+    };
+    let within = inside(&target, root)?;
+    if within && in_team_dirs(&target, root)? {
+        return Ok(None);
+    }
+    if !within && git_toplevel(&target).is_none() {
+        return Ok(None);
+    }
+    let current = current_text(&target);
+    let old: std::collections::HashSet<String> =
+        old_lines(data, &current)?.iter().map(|l| l.trim().to_string()).collect();
+    let text = edited_text(data, &current)?;
+    let lines = crate::snippets::lines_of(&text);
+    let hits = crate::snippets::restating(&target, &text, |n| {
+        lines.get(n).is_some_and(|l| !old.contains(l.trim()))
+    });
+    Ok(hits.into_iter().next().map(|h| (h.tag.to_string(), h.text)))
+}
+
 // E2E-7: new lines of an e2e spec file may not add a fixed wait, a focused test or a forced action.
 // Keep in step with BAD in snippets/lint.rs (its patterns up to `force`).
 // Drafts under .ai-dev-team/**/qa-artifacts/ count as specs too; the path is matched relative to the repository.
@@ -1165,7 +1194,8 @@ pub const MODEL_REASON: &str = concat!(
 pub const RESUME_REASON: &str = concat!(
     "ai-dev-team leader guard (dev-team Phase 4, COST-16): task {task} already has developer notes at {notes}, so this ",
     "developer continues where the last one stopped, never from the start. Put the notes path in the brief with the ",
-    "step to resume from (the notes' last done step, the `resume:` note of the board), then spawn again."
+    "step to resume from (the notes' last done step, the `resume:` note of the board), then spawn again. Notes of an ",
+    "older task that had the same ID mean the new task takes a new ID (technical-design board rules)."
 );
 py_re!(TASK_WORD, r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*");
 
@@ -1943,6 +1973,10 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
     if tool_in(data, &["Edit", "Write", "MultiEdit"]) && (agent || leading_run(data, true)?) {
         if let Some(line) = history_comment(data, &root)? {
             out.deny(&fill(HISTORY_REASON, &[("line", &line)]));
+            return Ok(());
+        }
+        if let Some((tag, line)) = restating_comment(data, &root)? {
+            out.deny(&fill(RESTATE_REASON, &[("tag", &tag), ("line", &line)]));
             return Ok(());
         }
         if let Some(line) = e2e_lint_line(data, &root)? {

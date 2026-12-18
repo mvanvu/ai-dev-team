@@ -45,8 +45,10 @@
 #                           every session of the project changed since <since> (ISO date-time, e.g.
 #                           2026-12-09T14:05) so a resumed run counts all its sittings
 #   clean-task <TEAM_WS> <id>
-#                           COST-22   not a check: deletes the task's build output (target/, build/) under
-#                           qa-artifacts/<id> and <id>-r<n>; run by the leader the moment the task is done
+#                           COST-22   not a check: deletes the task's build output under qa-artifacts/<id>,
+#                           <id>-r<n> and <id>-<role> (target/, target-<role>/, build/, and folders cargo marked with
+#                           CACHEDIR.TAG — the cargo output itself when the target dir was the task folder), then
+#                           names what is left over 100 MB; run by the leader the moment the task is done
 #   compact-board <TEAM_WS> [keep]
 #                           COST-22   not a check: moves the board's old notes to 02_tasks-log.md — timeline
 #                           entries (`- HH:MM` with their indented lines) but the newest [keep] (default 40) and those
@@ -83,8 +85,9 @@
 #                           folders) of clean linked worktrees whose HEAD is merged into the main tree's HEAD,
 #                           printed as paths to delete once their task is done; read only without --fix. `--fix`
 #                           deletes them only for a worktree merged back with --no-ff (not reverted) whose output no
-#                           build touched for 20 minutes, the build output of archived tasks, and below <min GB> the
-#                           main tree's compiler incremental caches while no heavy command runs
+#                           build touched for 20 minutes, the build output of archived tasks, and below <min GB>,
+#                           while no heavy command runs, the build output of tasks whose row on 02_tasks.md is done
+#                           and the main tree's compiler incremental caches
 #   end-clean <repo> [--fix]
 #                           COST-22 / COST-39   end of a run (no agent and no heavy command running), whatever the free
 #                           space: the main tree's git-ignored build output (target, build, dist, out, .next, .nuxt,
@@ -113,10 +116,11 @@
 #                           a checkout) that the review's "## Files read" table does not mark read (rows marked part
 #                           or grep only do not count)
 #   comments <id> | -- <files...>
-#                           BASE-6: added comment lines in code files of task <id> (or of the files given after --; with
-#                           no task base, the uncommitted changes against HEAD) that tell history — previously, no
-#                           longer, fixed a bug, now uses, changed from, round / quick pass / T<n> — as file:line; hits
-#                           are candidates for the reviewer (a `T1` type name is not history)
+#                           BASE-6: every added comment line in code files of task <id> (or of the files given after
+#                           --; with no task base, the uncommitted changes against HEAD) as file:line: [tag] text, run
+#                           from the repository root: history (the guard's history words),
+#                           names-next-line, long-block (over 3 lines), or other; exit 1 only for the first
+#                           three, and the reviewer rules on each `other`
 #   e2e-lint <id> | -- <files...>
 #                           E2E-7: added lines of e2e spec files (e2e/, playwright/, cypress/, integration_test/,
 #                           *.spec.*, *.test.*, *_test.dart; drafts under qa-artifacts/ too) with fixed waits, focused
@@ -464,11 +468,14 @@ added_diff() {
   printf '%s\n' "$diff"
 }
 
-# BASE-6: history comments in added lines; the pattern is the guard's HISTORY_COMMENT (tools/src/snippets/lint.rs).
+# The tags come from tools/src/snippets/lint.rs, which the guard's edit check shares.
 check_comments() {
-  local diff
+  local diff hits
   diff=$(added_diff comments ${@+"$@"}) || return 64
-  report BASE-6 "$(printf '%s\n' "$diff" | "$(dirname "$0")/tool" snippet comments)"
+  hits=$(printf '%s\n' "$diff" | "$(dirname "$0")/tool" snippet comments)
+  [ -n "$hits" ] || { echo "BASE-6 ok"; return 0; }
+  printf '%s\n' "$hits" | sed 's|^|BASE-6 |'
+  ! printf '%s\n' "$hits" | grep -qv ': \[other\] '
 }
 
 related_tests() {
@@ -618,8 +625,8 @@ EOF_W
   fi
   # Separate build output directories of tasks (a CARGO_TARGET_DIR or build folder under qa-artifacts): those of an
   # archived workspace are always deletable; those of the live one once their task is merged or done.
-  local out kb
-  for out in "$repo"/.ai-dev-team/workspace*/qa-artifacts/*/target "$repo"/.ai-dev-team/workspace*/qa-artifacts/*/build; do
+  local out kb tdir
+  while IFS= read -r out; do
     [ -d "$out" ] || continue
     kb=$(du -sk "$out" 2>/dev/null | awk '{ print $1 }')
     [ -n "$kb" ] && [ "$kb" -ge "$DISK_MIN_KB" ] || continue
@@ -636,9 +643,27 @@ EOF_W
         fi ;;
       *) echo "COST-22 task build output: $out $((kb / 1024)) MB — delete it once its task is merged or done (clean-task)" ;;
     esac
-  done
+  done <<EOF_T
+$(for tdir in "$repo"/.ai-dev-team/workspace*/qa-artifacts/*/; do [ -d "$tdir" ] && build_out "${tdir%/}"; done)
+EOF_T
   free_kb=$(df -Pk "$repo" | awk 'NR == 2 { print $4 }')
   free_gb=$((free_kb / 1048576))
+  if [ "$fix" -eq 1 ] && [ "$free_gb" -lt "$min_gb" ] && [ -n "$DISK_HEAVY" ] && grep -Eq '\|[[:space:]]*done[[:space:]]*\|' "$repo/.ai-dev-team/workspace/02_tasks.md" 2>/dev/null; then
+    echo "COST-22 kept the build output of done tasks: a heavy command is running; run disk --fix again once run-heavy.sh --status shows every slot free"
+    status=1
+  elif [ "$fix" -eq 1 ] && [ "$free_gb" -lt "$min_gb" ] && [ -f "$repo/.ai-dev-team/workspace/02_tasks.md" ]; then
+    local ws="$repo/.ai-dev-team/workspace" tid
+    for tid in $(awk -F'|' '
+        function cell(i) { c = $i; gsub(/^[[:space:]]+|[[:space:]]+$/, "", c); return c }
+        col && !/^\|/ { exit }
+        !col && /^\|/ { for (i = 2; i <= NF; i++) if (cell(i) == "Status") col = i; next }
+        col && cell(col) == "done" { print cell(2) }' "$ws/02_tasks.md" | sort -u); do
+      printf '%s' "$tid" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]*$' || continue
+      clean_task_out "$ws" "$tid" | grep -E '^COST-22 (removed|kept)' | sed "s/^COST-22 /COST-22 done task $tid: /"
+    done
+    free_kb=$(df -Pk "$repo" | awk 'NR == 2 { print $4 }')
+    free_gb=$((free_kb / 1048576))
+  fi
   # A build outside run-heavy.sh is not seen in DISK_HEAVY, so incremental caches go only below the floor.
   if [ "$fix" -eq 1 ] && [ "$free_gb" -lt "$min_gb" ]; then
     local inc
@@ -664,7 +689,6 @@ EOF_W
   return "$status"
 }
 
-# end_clean <repo> [--fix]: COST-22 / COST-39, a deleting mode with --fix — what a finished run leaves on the machine.
 end_clean() {
   local fix=0 a repo="" status=0 d kb out
   for a in ${@+"$@"}; do
@@ -707,9 +731,8 @@ end_clean_rm() {
   echo "COST-22 failed to remove $2 $(($3 / 1024)) MB (permissions or a file in use)"; return 1
 }
 
-# end_clean_procs <repo> <fix>: COST-39 — orphaned processes with no terminal started from this Claude Code session (its
-# CLAUDE_PID) or from one that has ended, that point into the repository; another live session's are left alone.
-# AI_DEV_TEAM_PROC_SCAN=0 skips the scan, AI_DEV_TEAM_SSH_AGENTS=0 the ssh-agent part (tests).
+# Another live session's processes are left alone. AI_DEV_TEAM_PROC_SCAN=0 skips the scan, AI_DEV_TEAM_SSH_AGENTS=0
+# the ssh-agent part (tests).
 end_clean_procs() {
   [ "${AI_DEV_TEAM_PROC_SCAN:-1}" = 0 ] && return 0
   "$(dirname "$0")/tool" snippet end-clean-procs "$1" "$2" "${CLAUDE_PID:-}" "${AI_DEV_TEAM_SSH_AGENTS:-1}"
@@ -735,29 +758,80 @@ prune_caches() {
   return "$status"
 }
 
-# clean_task <TEAM_WS> <task id>: COST-22, a deleting mode (prune-archives is the other) — removes the task's own build output under
-# <TEAM_WS>/qa-artifacts (<id>/ and its round folders <id>-r<n>/: target/, build/) the moment the task is done;
-# screenshots, logs and notes stay.
+# IDs may hold dashes (<id> and <id>-3 are two tasks): only round and role suffixes belong to <id>.
+task_out_dirs() {
+  local ws="$1" id="$2" dir
+  for dir in "$ws/qa-artifacts/$id" "$ws/qa-artifacts/$id"-*; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+    case "${dir##*/}" in
+      "$id") ;;
+      "$id"-qc|"$id"-dev|"$id"-developer|"$id"-review|"$id"-reviewer) ;;
+      "$id"-r*) printf '%s' "${dir##*/"$id"-r}" | grep -Eq '^[0-9]+(-(qc|dev|developer|review|reviewer))?$' || continue ;;
+      *) continue ;;
+    esac
+    echo "$dir"
+  done
+}
+
+# A cargo target dir pointed at the task folder itself puts CACHEDIR.TAG there: delete only cargo's entries, never
+# the folder with the notes and screenshots beside them.
+build_out() {
+  local dir="$1" e tag
+  for e in "$dir"/target "$dir"/target-* "$dir"/build; do
+    [ -d "$e" ] && [ ! -L "$e" ] && echo "$e"
+  done
+  if [ -f "$dir/CACHEDIR.TAG" ]; then
+    for e in "$dir"/debug "$dir"/release "$dir"/*-*-*/debug "$dir"/*-*-*/release; do
+      [ -d "$e/.fingerprint" ] && [ ! -L "$e" ] && echo "$e"
+    done
+    for e in "$dir"/.rustc_info.json "$dir"/CACHEDIR.TAG; do
+      [ -f "$e" ] && [ ! -L "$e" ] && echo "$e"
+    done
+  fi
+  find -P "$dir" -xdev -mindepth 2 -maxdepth 3 -name CACHEDIR.TAG -type f 2>/dev/null | while IFS= read -r tag; do
+    e="${tag%/CACHEDIR.TAG}"
+    case "$e" in "$dir"/target|"$dir"/target-*|"$dir"/build) continue ;; esac
+    [ -L "$e" ] || echo "$e"
+  done
+}
+
 clean_task() {
-  local ws="${1:-}" id="${2:-}" dir out kb freed=0
+  clean_task_out "$@" || return
+  if [ -f "$1/02_tasks.md" ]; then compact_board "$1"; fi
+}
+
+clean_task_out() {
+  local ws="${1:-}" id="${2:-}" dir out kb freed=0 left=""
   if [ -z "$ws" ] || [ -z "$id" ] || [ ! -d "$ws" ] || ! printf '%s' "$id" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]*$'; then
     echo "usage: $0 clean-task <TEAM_WS> <task id>" >&2; return 64
   fi
-  for dir in "$ws/qa-artifacts/$id" "$ws/qa-artifacts/$id"-r*; do
-    [ -d "$dir" ] || continue
-    for out in "$dir/target" "$dir/build"; do
-      [ -d "$out" ] && [ ! -L "$out" ] || continue
+  if [ ! -f "$ws/02_tasks.md" ] && [ ! -d "$ws/qa-artifacts" ]; then
+    if [ -d "$ws/.ai-dev-team/workspace" ]; then
+      echo "usage: $0 clean-task <TEAM_WS> <task id> — $ws is the repository; pass $ws/.ai-dev-team/workspace" >&2
+    else
+      echo "usage: $0 clean-task <TEAM_WS> <task id> — $ws holds no 02_tasks.md or qa-artifacts" >&2
+    fi
+    return 64
+  fi
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    while IFS= read -r out; do
+      [ -n "$out" ] && [ -e "$out" ] || continue
+      if [ -d "$out" ] && holds_claude_config "$out"; then echo "COST-22 kept $out: holds a Claude config"; continue; fi
       kb=$(du -sk "$out" 2>/dev/null | awk '{ print $1 }')
       rm -rf -- "$out" && freed=$((freed + ${kb:-0})) && echo "COST-22 removed $out $(( ${kb:-0} / 1024 )) MB"
-    done
-  done
+    done <<EOF_O
+$(build_out "$dir")
+EOF_O
+    left="$left$(du -sk "$dir"/* "$dir"/.[!.]* 2>/dev/null | awk -F'\t' '$1 >= 102400 { printf "\n  %s %d MB", $2, $1 / 1024 }')"
+  done <<EOF_D
+$(task_out_dirs "$ws" "$id")
+EOF_D
   echo "COST-22 clean-task $id: $((freed / 1024)) MB freed"
-  if [ -f "$ws/02_tasks.md" ]; then compact_board "$ws"; fi
+  [ -z "$left" ] || echo "COST-22 clean-task $id: left over 100 MB (not known build output; name them in the report):$left"
+  return 0
 }
 
-# compact_board <TEAM_WS> [keep]: COST-22 — the leader reads the board at every step, so its notes stay short:
-# notes of finished work and superseded notes move to 02_tasks-log.md, in order, and the board keeps one `- log:`
-# line pointing there.
 compact_board() {
   local ws="${1:-}" keep="${2:-40}"
   if [ -z "$ws" ] || [ ! -f "$ws/02_tasks.md" ] || ! printf '%s' "$keep" | grep -Eq '^[0-9]+$'; then
@@ -766,8 +840,8 @@ compact_board() {
   "$(dirname "$0")/tool" snippet compact-board "$ws/02_tasks.md" "$ws/02_tasks-log.md" "$keep"
 }
 
-# holds_claude_config <dir>: true when <dir> is, holds or lies inside a Claude config folder; such a folder may be a
-# live session's (a test that pointed CLAUDE_CONFIG_DIR into qa-artifacts), so it is never deleted here.
+# A Claude config folder may be a live session's (a test that pointed CLAUDE_CONFIG_DIR into qa-artifacts): never
+# delete one.
 holds_claude_config() {
   local dir="$1" cfg="${CLAUDE_CONFIG_DIR:-}" real conf
   real=$(cd "$dir" && pwd -P) || return 0
@@ -778,8 +852,6 @@ holds_claude_config() {
   [ -n "$(find "$dir" \( -name .claude.json -o -name .credentials.json \) -print -quit 2>/dev/null)" ]
 }
 
-# prune_archives <TEAM_STATE> [keep]: COST-22 — archived workspaces lose their generated output (qa-artifacts/,
-# .task-base/) and only the newest <keep> stay; the live workspace is never touched.
 prune_archives() {
   local state="${1:-}" keep="${2:-3}" dir out kb freed=0 n=0 total tracked=""
   local target=()
@@ -812,8 +884,6 @@ prune_archives() {
   fi
 }
 
-# disk_worktree <main tree> <worktree> <HEAD>: prints (with DISK_FIX=1 deletes) the ignored directories over
-# DISK_MIN_KB of a linked worktree whose HEAD is an ancestor of the main tree's HEAD; returns 1 when any is left.
 disk_worktree() {
   local repo="$1" wt="$2" head="$3" d kb shown=0 recent
   [ -n "$wt" ] && [ "$wt" != "$repo" ] && [ -d "$wt" ] && [ -n "$head" ] || return 0
@@ -961,7 +1031,7 @@ notes_table() {
     elif [[ "$a" =~ ^[A-Z][A-Z0-9]*-[A-Z]?[0-9]+$ ]]; then
       want="$want $a"
     else
-      echo "usage: expected IDs are rule IDs (AC-3, AC-R11) or PACK-m..n ranges, not '$a'" >&2; return 64
+      echo "usage: expected IDs are rule IDs (AC-3, AC-R11) or PACK-m..n ranges, not '$a' (a bug or follow-up spec continues the workspace's AC-n numbering)" >&2; return 64
     fi
   done
   awk -v want="$want" -v file="$notes" '
