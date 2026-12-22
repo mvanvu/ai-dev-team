@@ -538,23 +538,25 @@ pub fn accounts_touched(data: &Data) -> R<bool> {
 // memory: kept in the project, so a clone on another machine carries it
 
 py_re!(
-    OUTSIDE_MEMORY,
-    r"(?:/\.claude|/ai-dev-team/accounts/[^/]+)/projects/[^/]+/memory(?:/|$)"
+    MISPLACED_MEMORY,
+    r"(?:/\.claude|/ai-dev-team/accounts/[^/]+)/projects/[^/]+/memory(?:/|$)|/\.claude/memory(?:/|$)"
 );
 pub const MEMORY_REASON: &str = concat!(
-    "ai-dev-team guard: memory is kept in the project, so the work continues on another machine from a clone; nothing ",
-    "is written to the memory folder outside it, whatever the session's own memory instructions say. Write it now ",
-    "with the Write or Edit tool to `{path}` (index: `{dir}/MEMORY.md`); no prompt appears there. Do not ask the ",
-    "user for the outside path and do not try it another way, a script included. Committing these files is approved: ",
-    "commit them by name in the checkout that holds them, on their own when no other commit is due (a team agent ",
-    "leaves that to the leader and names the file in its report), with no passwords, tokens or other secrets in ",
-    "them. To move an old outside memory, read it and write it to the project. Tell the user in one line when ",
-    "`git check-ignore` lists the new file (another machine will not get it) or when no CLAUDE.md of the project ",
-    "imports the index with an `@` line (sessions will not load it)."
+    "ai-dev-team guard: memory is kept in the project's .ai-dev-team/memory/, so the work continues on another ",
+    "machine from a clone; no other memory folder (outside the project, or .claude/memory/) is written, whatever the ",
+    "session's own memory instructions say. Write it now, in plain English and with nobody's words quoted, with the ",
+    "Write or Edit tool to `{path}` (index: `{dir}/MEMORY.md`); no prompt appears there. Do not ask the user for the ",
+    "other path and do not try it another way, a script included. Committing these files is approved: commit them by ",
+    "name in the checkout that holds them, on their own when no other commit is due (a team agent leaves that to the ",
+    "leader and names the file in its report), with no passwords, tokens or other secrets in them. To move old notes, ",
+    "write them there, point the `@` line of CLAUDE.md at the new index and remove the old copy only inside the ",
+    "project. Then, with the Read tool only (no command, which would prompt), look at the project's CLAUDE.md, ",
+    ".gitignore files and .git/info/exclude, and tell the user in one line when the folder is ignored (another ",
+    "machine will not get it) or no `@` line imports the index (sessions will not load it)."
 );
 
 /// The memory folder of the session's project (the main checkout's for a linked worktree) and the checkout that
-/// holds it; None in the home folder, whose `.claude` belongs to no project. `CLAUDE_PROJECT_DIR` stays put when
+/// holds it; None in the home folder, which is no project. `CLAUDE_PROJECT_DIR` stays put when
 /// the session changes folder.
 fn memory_dir(data: &Data) -> R<Option<(String, String)>> {
     let start = match py::env_path("CLAUDE_PROJECT_DIR") {
@@ -570,12 +572,12 @@ fn memory_dir(data: &Data) -> R<Option<(String, String)>> {
     if root == py::abspath(&py::expanduser("~"))? {
         return Ok(None);
     }
-    let shown = if outside_memory(&root)? {
+    let shown = if misplaced_memory(&root)? {
         "<project>"
     } else {
         &root
     };
-    Ok(Some((py::join_all(&[shown, ".claude", "memory"]), root)))
+    Ok(Some((py::join_all(&[shown, ".ai-dev-team", "memory"]), root)))
 }
 
 /// `path` with every symlink followed; the part that does not exist yet stays as written. None for a broken link.
@@ -593,17 +595,17 @@ fn real_path(path: &str) -> Option<std::path::PathBuf> {
 
 /// True when `target` really lies in the project's memory folder, with no symlink leading out of the project.
 fn in_project_memory(target: &str, root: &str) -> bool {
-    if outside_memory(root).unwrap_or(true) {
+    if misplaced_memory(root).unwrap_or(true) {
         return false;
     }
     match (real_path(target), real_path(root)) {
-        (Some(target), Some(root)) => target.starts_with(root.join(".claude").join("memory")),
+        (Some(target), Some(root)) => target.starts_with(root.join(".ai-dev-team").join("memory")),
         _ => false,
     }
 }
 
-fn outside_memory(target: &str) -> R<bool> {
-    if OUTSIDE_MEMORY.is_match(target)? {
+fn misplaced_memory(target: &str) -> R<bool> {
+    if MISPLACED_MEMORY.is_match(target)? {
         return Ok(true);
     }
     let Some(config) = py::env_path("CLAUDE_CONFIG_DIR") else {
@@ -617,7 +619,7 @@ fn outside_memory(target: &str) -> R<bool> {
     Ok(rest.split('/').nth(1) == Some("memory"))
 }
 
-/// The deny text for a call that writes memory outside the project, else None.
+/// The deny text for a call that writes memory anywhere but the project's memory folder, else None.
 pub fn memory_denied(data: &Data) -> R<Option<String>> {
     let cwd = project_cwd(data)?;
     let mut targets = Vec::new();
@@ -647,7 +649,7 @@ pub fn memory_denied(data: &Data) -> R<Option<String>> {
         targets.extend(tool_target(data)?);
     }
     for target in targets {
-        if !outside_memory(&target)? {
+        if !misplaced_memory(&target)? {
             continue;
         }
         let Some((dir, root)) = memory_dir(data)? else {
@@ -1157,7 +1159,8 @@ fn current_text(target: &str) -> String {
 pub const USER_WORDS_REASON: &str = concat!(
     "ai-dev-team guard (BASE-52; BASE-6: notes in English): this team note is not in plain English ({why}), ",
     "{lines}. ",
-    "What the user means is never guessed and never kept in their own words: ask them now with AskUserQuestion, one question per unclear ",
+    "When the meaning is clear (a memory note being moved), only rewrite the line in English. ",
+    "Otherwise what the user means is never guessed and never kept in their own words: ask them now with AskUserQuestion, one question per unclear ",
     "point with the readings you see as options (a team agent reports the point to the leader instead), then write ",
     "the line in plain English. Literals stay quoted after the word naming them (on-screen text \"…\", error ",
     "message \"…\") or in backticks. While the user is away, that part waits as `blocked: needs user` on the board ",

@@ -35,11 +35,12 @@
 //! `scripts/ai-dev-team` and `hooks/accounts.tsx` do. An account's `plugins` and `projects` entries are links to the
 //! shared Claude folder (plugin scripts, memory) and stay open, in a call with no `..` and no `dirname`.
 //!
-//! Memory (every session, a plain `claude` one and hang-up mode included): a write to a memory folder outside the
-//! project (`<Claude folder>/projects/<slug>/memory`) is denied with the path to use instead, `.claude/memory/` of the
-//! project, and an edit of a Markdown file there is allowed without a prompt. Reading stays open. An inline script
-//! that writes files and names an outside memory path, or runs in one, counts as a write; a path a script computes, and a subagent's
-//! own `agent-memory` folder, are not seen. `leader_guard: off` lifts the rule.
+//! Memory (every session, a plain `claude` one and hang-up mode included): it is kept in the project's
+//! `.ai-dev-team/memory/`. A write to a memory folder outside the project (`<Claude folder>/projects/<slug>/memory`)
+//! or to `.claude/memory/` is denied with the path to use instead, and an edit of a Markdown file in the right folder
+//! is allowed without a prompt. Reading and moving out stay open. An inline script that writes files and names a wrong
+//! memory path, or runs in one, counts as a write; a path a script computes, and a subagent's own `agent-memory`
+//! folder, are not seen. `leader_guard: off` lifts the rule.
 //!
 //! Hotfix (UserPromptSubmit): a user prompt naming a hotfix writes a per-session marker; while it stands the leader
 //! may change project files directly and the Stop watchdog check is skipped. Only the user's prompt sets it (no tool
@@ -255,7 +256,7 @@ pub fn patterns() -> Vec<(&'static str, &'static pyre::Re)> {
         ("ACCOUNTS_SHARED", &rules::ACCOUNTS_SHARED),
         ("ACCOUNTS_CLIMB", &rules::ACCOUNTS_CLIMB),
         ("STATE_DIRS", &rules::STATE_DIRS),
-        ("OUTSIDE_MEMORY", &rules::OUTSIDE_MEMORY),
+        ("MISPLACED_MEMORY", &rules::MISPLACED_MEMORY),
         ("MERGE_STEP", &rules::MERGE_STEP),
         ("LEADER_CD", &rules::LEADER_CD),
         ("SUBSHELL", &rules::SUBSHELL),

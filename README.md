@@ -68,7 +68,7 @@ ai-dev-team update              # update the plugin and this launcher
 ## Where things live
 
 - `.ai-dev-team/` in your repo: profile, spec, plan, task board, notes and QC reports. Commit it with the work.
-- `.claude/memory/` in your repo: what sessions remember. In every session, plain `claude` ones included, the guard keeps memory there and never outside the project. Commit it with the work and import it in the project's `CLAUDE.md` (`@.claude/memory/MEMORY.md`), so another machine carries on from a clone.
+- `.ai-dev-team/memory/` in your repo: what sessions remember. In every session, plain `claude` ones included, the guard keeps memory there, never outside the project or in `.claude/memory/`. Commit it with the work and import it in the project's `CLAUDE.md` (`@.ai-dev-team/memory/MEMORY.md`), so another machine carries on from a clone.
 - `.ai-dev-team/local.md`: per-machine settings, such as how many agents may run at once. `leader_guard: off` there turns the guard off.
 - The plugin's one hook, the leader guard (`tools/src/guard/`, run as `bin/run guard`), keeps a run safe: the leader does not edit code itself, agents do not discard each other's work, and no tool call touches your account logins.
 

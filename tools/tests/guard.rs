@@ -1356,7 +1356,7 @@ fn memory_stays_in_the_project() {
     let home = std::env::var("HOME").unwrap();
     let shared = format!("{home}/.claude/projects/-repo/memory");
     let account = format!("{home}/.local/state/ai-dev-team/accounts/work/projects/-repo/memory");
-    let own = format!("{root}/.claude/memory");
+    let own = format!("{root}/.ai-dev-team/memory");
     let call = |cwd: &str, tool: &str, input: Value| {
         d(json!({"cwd": cwd, "session_id": "mem", "tool_name": tool, "tool_input": input}))
     };
@@ -1370,8 +1370,16 @@ fn memory_stays_in_the_project() {
             }
         }
     }
+    let claude = format!("{root}/.claude/memory");
+    let why = denied(&root, "Write", json!({"file_path": format!("{claude}/a.md")})).unwrap();
+    assert!(why.contains(&format!("`{own}/a.md`")), "{why}");
     for (command, want) in [
         (format!("echo x >> {account}/MEMORY.md"), true),
+        (format!("echo x > {claude}/a.md"), true),
+        ("echo x > .claude/memory/a.md".into(), true),
+        (format!("mv {claude}/a.md {own}/a.md"), false),
+        ("git mv .claude/memory/a.md .ai-dev-team/memory/a.md".into(), false),
+        (format!("echo x > {root}/.claude/rules/memory.md"), false),
         ("echo x >> ~/.claude/projects/-repo/memory/MEMORY.md".into(), true),
         (format!("M={shared}/MEMORY.md; sed -i '/x/d' $M"), true),
         (format!("cd {shared} && cat > a.md <<'E'\nx\nE"), true),
@@ -1411,16 +1419,16 @@ fn memory_stays_in_the_project() {
     write(format!("{sub}/.git"), "gitdir: ../.git/modules/sub\n");
     std::fs::create_dir_all(&shared).unwrap();
     let inside_old = denied(&shared, "Write", old.clone()).unwrap();
-    assert!(inside_old.contains("`<project>/.claude/memory/a.md`"), "{inside_old}");
-    let nested = json!({"file_path": format!("{shared}/.claude/memory/a.md")});
+    assert!(inside_old.contains("`<project>/.ai-dev-team/memory/a.md`"), "{inside_old}");
+    let nested = json!({"file_path": format!("{shared}/.ai-dev-team/memory/a.md")});
     assert!(denied(&shared, "Write", nested).is_some());
     let bare = s(&tmp.join("bare"));
     std::fs::create_dir_all(format!("{bare}/deep")).unwrap();
     for (project, cwd) in [(&root, sub.clone()), (&bare, format!("{bare}/deep")), (&root, shared.clone())] {
         std::env::set_var("CLAUDE_PROJECT_DIR", project);
         let why = denied(&cwd, "Write", old.clone()).unwrap();
-        assert!(why.contains(&format!("`{project}/.claude/memory/a.md`")), "{why}");
-        let note = json!({"file_path": format!("{project}/.claude/memory/a.md")});
+        assert!(why.contains(&format!("`{project}/.ai-dev-team/memory/a.md`")), "{why}");
+        let note = json!({"file_path": format!("{project}/.ai-dev-team/memory/a.md")});
         assert!(guard::memory_allowed(&call(&cwd, "Write", note)).unwrap(), "{cwd}");
     }
     std::env::remove_var("CLAUDE_PROJECT_DIR");
@@ -1445,6 +1453,7 @@ fn memory_stays_in_the_project() {
         format!("{own}/../settings.md"),
         format!("{root}/.claude/CLAUDE.md"),
         format!("{shared}/a.md"),
+        format!("{claude}/a.md"),
     ] {
         assert!(!allowed(&root, "Write", &path), "{path}");
     }
@@ -1473,9 +1482,9 @@ fn memory_stays_in_the_project() {
         assert!(!allowed(&root, "Write", &link), "link out of the project");
         let other = s(&tmp.join("other"));
         std::fs::create_dir_all(format!("{other}/.git")).unwrap();
-        std::fs::create_dir_all(format!("{other}/.claude")).unwrap();
-        symlink(&out, format!("{other}/.claude/memory")).unwrap();
-        assert!(!allowed(&other, "Write", &format!("{other}/.claude/memory/a.md")));
+        std::fs::create_dir_all(format!("{other}/.ai-dev-team")).unwrap();
+        symlink(&out, format!("{other}/.ai-dev-team/memory")).unwrap();
+        assert!(!allowed(&other, "Write", &format!("{other}/.ai-dev-team/memory/a.md")));
         std::fs::create_dir_all(format!("{home}/.claude/projects/-linked")).unwrap();
         let linked = format!("{home}/.claude/projects/-linked/memory");
         symlink(&own, &linked).unwrap();

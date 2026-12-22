@@ -5,7 +5,7 @@ metadata:
   type: feedback
 ---
 
-Memory and any state a session needs to continue are kept inside the project (`.claude/memory/`, `.ai-dev-team/`) and committed. Sessions never write them to a folder outside the project and never ask for permission to do so.
+Memory and any state a session needs to continue are kept in the project's `.ai-dev-team/` (memory in `.ai-dev-team/memory/`, never in `.claude/memory/`) and committed. Sessions never write them to a folder outside the project and never ask for permission to do so.
 
 **Why:** the user continues work on other machines; state outside the repo, or in a git-ignored file such as `.claude/settings.local.json`, is missing there. Sessions kept asking to write the outside memory folder.
 
