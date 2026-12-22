@@ -18,4 +18,5 @@ records it). Reply in the user's language.
    The board's `resume:` note and each task's `## Paused` line say where it stopped: every task goes on from that
    step, its developer briefed with its notes file (never started again from the beginning); the board's
    `pre-run changes:` list stays as it was.
+   Tasks marked `merged unfinished:` are split again after the pull (dev-team `references/worktrees.md` §5).
 3. Text the user typed after the command is a work request on top.

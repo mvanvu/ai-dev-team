@@ -58,6 +58,7 @@ pub fn check(c: &mut Checker) {
     prune_caches(c);
     prune_archives(c);
     pause(c);
+    pause_push(c);
     review_coverage(c);
     run_heavy(c);
     team_tools(c);
@@ -444,7 +445,7 @@ fn prune_archives(c: &mut Checker) {
 }
 
 // pause.sh: `commit` commits each checkout's work on its own branch and pushes nothing; `push` commits and pushes
-// the current branch only (its unpushed commits too); a secret file is refused; nothing to do exits 1; a nested
+// the current branch (its unpushed commits too); a secret file is refused; nothing to do exits 1; a nested
 // worktree or repository is never committed as a submodule link
 fn pause(c: &mut Checker) {
     let script = c.tools_dir().join("pause.sh");
@@ -556,6 +557,670 @@ fn pause(c: &mut Checker) {
                 repr(&run.stderr),
                 repr_list(&links)
             ),
+        );
+    }
+}
+
+// `push` merges the named branches into the active one, pushes it, then deletes what the pushed commit holds; every
+// refusal, conflict or failed push leaves branches, worktrees and local files where they are
+fn pause_push(c: &mut Checker) {
+    let script = c.tools_dir().join("pause.sh");
+    let tmp = TempDir::new();
+    let t = tmp.path();
+    let push = |cwd: &Path, names: &str| sh(&format!("bash {} push {names}", q(&script)), cwd);
+    // clone `<name>` on dev with a worktree `<name>-<task>` per task, each holding one uncommitted file
+    let repo = |name: &str, tasks: &[&str]| {
+        let mut cmd = format!(
+            "git init -q --bare {name}.git && git clone -q {name}.git {name} 2>/dev/null && cd {name} \
+             && git checkout -q -b dev && printf '.env\\nnotes.txt\\ntarget/\\n' > .gitignore && echo one > f.txt \
+             && git add . && git commit -qm init && git push -q -u origin dev"
+        );
+        for task in tasks {
+            cmd += &format!(
+                " && git worktree add -q -b {task} ../{name}-{task} && echo {task} > ../{name}-{task}/{task}.txt"
+            );
+        }
+        let made = sh(&cmd, t);
+        assert!(
+            made.code == 0,
+            "pause.sh test repository {name}: {}",
+            made.stderr
+        );
+        t.join(name)
+    };
+    let state = |cwd: &Path| {
+        sh(
+            "git for-each-ref refs/heads; git ls-remote --heads origin; git worktree list; git status --porcelain",
+            cwd,
+        )
+        .stdout
+    };
+    let mut check = |ok: bool, what: &str, run: &Out| {
+        if !ok {
+            c.problem(
+                &script,
+                format!(
+                    "pause.sh push must {what}: {} {} {}",
+                    run.code,
+                    repr(&run.stdout),
+                    repr(&run.stderr)
+                ),
+            );
+        }
+    };
+    let has = |cwd: &Path, branch: &str| {
+        sh(
+            &format!("git rev-parse -q --verify refs/heads/{branch}"),
+            cwd,
+        )
+        .code
+            == 0
+    };
+    let on_remote = |cwd: &Path, branch: &str| {
+        !sh(&format!("git ls-remote origin refs/heads/{branch}"), cwd)
+            .stdout
+            .is_empty()
+    };
+    let synced = |cwd: &Path| {
+        sh(
+            "test \"$(git rev-parse HEAD)\" = \"$(git ls-remote origin refs/heads/dev | cut -f1)\"",
+            cwd,
+        )
+        .code
+            == 0
+    };
+
+    let a = repo("a", &["t1", "t2", "t3", "t4", "t9"]);
+    sh(
+        "git push -q origin t1 && git push -q origin t3 && git clone -q -b t3 ../a.git ../other && cd ../other \
+         && git commit -q --allow-empty -m extra && git push -q origin t3",
+        &a,
+    );
+    sh(
+        "mkdir ../a-t1/target && echo o > ../a-t1/target/o && echo K=1 > ../a-t4/.env && ln -s \"$PWD/f.txt\" ../a-t3/dep \
+         && git -C ../a-t2 add . && git -C ../a-t2 commit -qm t2 && git worktree remove ../a-t2 && echo two >> f.txt \
+         && mkdir hooks && printf '#!/bin/sh\\nexit 1\\n' | tee hooks/pre-merge-commit hooks/commit-msg hooks/pre-commit \
+         >/dev/null && chmod +x hooks/* && git config core.hooksPath \"$PWD/hooks\" && echo hooks >> .git/info/exclude",
+        &a,
+    );
+    let run = push(&a, "t1 t2 t3 t4");
+    let subjects = sh("git log --first-parent --merges --format=%s", &a).stdout;
+    check(
+        run.code == 0
+            && synced(&a)
+            && subjects.lines().count() == 4
+            && ["t1.txt", "t2.txt", "t3.txt", "t4.txt"]
+                .iter()
+                .all(|f| a.join(f).is_file()),
+        "merge every named branch with its uncommitted work, one merge commit each, and push, whatever the hooks say",
+        &run,
+    );
+    let merge = sh("git log -1 --merges --format=%h --grep=t1", &a).stdout;
+    check(
+        run.stdout
+            .lines()
+            .any(|l| l.contains("t1") && l.contains(merge.trim())),
+        "print each branch with its merge commit",
+        &run,
+    );
+    check(
+        ["t1", "t2", "t3", "t4"].iter().all(|b| !has(&a, b))
+            && !t.join("a-t1").exists()
+            && !t.join("a-t3").exists(),
+        "delete the merged branches and their worktrees, build output and links into the main checkout included",
+        &run,
+    );
+    check(
+        t.join("a-t4/.env").is_file() && run.stdout.contains("a-t4") && run.stdout.contains(".env"),
+        "keep and name a worktree folder that holds an ignored .env",
+        &run,
+    );
+    check(
+        !on_remote(&a, "t1") && on_remote(&a, "t3") && !a.join("dep").exists(),
+        "delete a remote copy only when the pushed commit holds it, and commit no link into the main checkout",
+        &run,
+    );
+    check(
+        has(&a, "t9")
+            && t.join("a-t9").is_dir()
+            && !a.join("t9.txt").exists()
+            && sh("git status --porcelain", &t.join("a-t9"))
+                .stdout
+                .contains("t9.txt")
+            && run
+                .stdout
+                .lines()
+                .any(|l| l.contains("left local: t9") && l.contains("uncommitted")),
+        "commit nothing in an unnamed worktree and name it with its uncommitted changes",
+        &run,
+    );
+    let run = push(&a, "");
+    check(run.code == 1, "exit 1 with nothing left to do", &run);
+    sh("git branch late HEAD", &a);
+    let run = push(&a, "late");
+    check(
+        run.code == 0 && !has(&a, "late"),
+        "clean up a branch that is already merged and pushed",
+        &run,
+    );
+    let run = push(&a, "late t1");
+    check(
+        run.code == 2 && run.stderr.contains("late"),
+        "still refuse a deleted name no pause merged",
+        &run,
+    );
+    let run = push(&a, "t1");
+    check(
+        run.code == 0 && run.stdout.contains(merge.trim()),
+        "take a name an earlier push merged and deleted as done, with its merge commit",
+        &run,
+    );
+    sh("git branch t1 HEAD", &a);
+    let run = push(&a, "t1");
+    check(
+        run.code == 0 && run.stdout.contains(merge.trim()) && !has(&a, "t1"),
+        "print the merge commit of a merged branch that took the active branch in since",
+        &run,
+    );
+    let before = state(&a);
+    for bad in ["nope", "dev", "t9 --all"] {
+        let run = push(&a, bad);
+        check(
+            run.code == 2 && state(&a) == before,
+            "refuse a name that is no local branch or the active one",
+            &run,
+        );
+    }
+
+    let b = repo("b", &["t1", "t2"]);
+    sh("echo mine > ../b-t2/f.txt && echo main > f.txt", &b);
+    let run = push(&b, "t1 t2");
+    check(
+        run.code == 3
+            && run.stderr.contains("t2")
+            && run.stderr.contains("f.txt")
+            && !synced(&b)
+            && has(&b, "t1")
+            && t.join("b-t1").is_dir()
+            && t.join("b-t2").is_dir()
+            && sh(
+                "git status --porcelain; git rev-parse -q --verify MERGE_HEAD",
+                &b,
+            )
+            .stdout
+            .is_empty(),
+        "abort a conflict with exit 3 naming branch and files, pushing and deleting nothing",
+        &run,
+    );
+    sh("git merge -q dev", &t.join("b-t2"));
+    let before = state(&b);
+    let run = push(&b, "t1 t2");
+    check(
+        run.code == 2 && state(&b) == before,
+        "refuse while a named worktree is in the middle of a merge",
+        &run,
+    );
+    sh(
+        "echo both > f.txt && git add f.txt && git commit -q --no-edit",
+        &t.join("b-t2"),
+    );
+    let run = push(&b, "t1 t2");
+    check(
+        run.code == 0 && synced(&b) && !has(&b, "t1") && !has(&b, "t2") && !t.join("b-t2").exists(),
+        "carry on after the conflict is resolved in the worktree",
+        &run,
+    );
+
+    let d = repo("d", &["t1"]);
+    sh(
+        "git clone -q -b dev ../d.git ../ahead && cd ../ahead && git commit -q --allow-empty -m x && git push -q",
+        &d,
+    );
+    let before = state(&d);
+    let run = push(&d, "t1");
+    check(
+        run.code == 2 && state(&d) == before,
+        "refuse when the remote branch is ahead, changing nothing",
+        &run,
+    );
+
+    let e = repo("e", &["t1"]);
+    let hook = t.join("e.git/hooks/pre-receive");
+    write(&hook, "#!/bin/sh\nexit 1\n");
+    sh("chmod +x e.git/hooks/pre-receive", t);
+    let run = push(&e, "t1");
+    check(
+        run.code == 4 && has(&e, "t1") && t.join("e-t1").is_dir() && e.join("t1.txt").is_file(),
+        "delete nothing and keep the local merge when the push is rejected",
+        &run,
+    );
+    let _ = fs::remove_file(&hook);
+    let merged = sh("git log -1 --merges --format=%h", &e).stdout;
+    // the remote's hook stands in for a process that still writes in the worktree while the push runs
+    write(
+        &t.join("e.git/hooks/post-receive"),
+        format!("#!/bin/sh\necho late > {}\n", q(&t.join("e-t1/late.txt"))),
+    );
+    sh("chmod +x e.git/hooks/post-receive", t);
+    let run = push(&e, "t1");
+    check(
+        run.code == 0
+            && synced(&e)
+            && has(&e, "t1")
+            && t.join("e-t1/late.txt").is_file()
+            && run.stdout.contains("late.txt")
+            && run.stdout.contains(merged.trim()),
+        "print the merge commit on a rerun too, and keep a worktree and its branch when a file was written there late",
+        &run,
+    );
+    let _ = fs::remove_file(t.join("e.git/hooks/post-receive"));
+    let run = push(&e, "t1");
+    check(
+        run.code == 0 && synced(&e) && !has(&e, "t1") && e.join("late.txt").is_file(),
+        "take the late file along on the next run",
+        &run,
+    );
+
+    let g = repo("g", &["t1", "t2"]);
+    sh(
+        "echo team > ../g-t1/notes.txt && git -C ../g-t1 add -f notes.txt && git -C ../g-t1 commit -qm x && echo private > notes.txt \
+         && mkdir ../g-t2/target && echo x > ../g-t2/target/x && git -C ../g-t2 add -f target/x && git -C ../g-t2 commit -qm x && echo local > target",
+        &g,
+    );
+    sh("echo target >> .git/info/exclude", &g);
+    for (task, file, text) in [("t1", "notes.txt", "private"), ("t2", "target", "local")] {
+        let run = push(&g, task);
+        check(
+            run.code == 2
+                && run.stderr.contains(file)
+                && read(&g.join(file)).trim() == text
+                && has(&g, task)
+                && t.join(format!("g-{task}")).is_dir(),
+            "refuse a merge that would write over an ignored file of the main checkout",
+            &run,
+        );
+    }
+
+    let h = repo("h", &["t1"]);
+    write(
+        &t.join("h.git/hooks/pre-receive"),
+        "#!/bin/sh\nwhile read old new ref; do case $new in *[!0]*) ;; *) exit 1 ;; esac; done\n",
+    );
+    sh(
+        "chmod +x ../h.git/hooks/pre-receive && git push -q origin t1",
+        &h,
+    );
+    let run = push(&h, "t1");
+    check(
+        run.code == 5 && synced(&h) && has(&h, "t1"),
+        "exit 5 when the branch is pushed but a clean-up step failed",
+        &run,
+    );
+
+    let k = repo("k", &["t1", "t2", "t9"]);
+    sh(
+        "git worktree add -q --detach ../k-loose && echo l > ../k-loose/l.txt && echo base > g.txt && git add g.txt \
+         && git commit -qm g && for w in t1 t9; do echo $w > ../k-$w/g.txt && git -C ../k-$w add . \
+         && git -C ../k-$w commit -qm $w; done; git -C ../k-t1 rebase dev; git -C ../k-t9 merge dev",
+        &k,
+    );
+    let before = state(&k);
+    let run = push(&k, "t1");
+    check(
+        run.code == 2 && run.stderr.contains("t1") && state(&k) == before,
+        "refuse a branch whose rebase is in progress, changing nothing",
+        &run,
+    );
+    let marked = "git log -1 --format=%h; git rev-parse MERGE_HEAD; git status --porcelain";
+    let before = sh(marked, &t.join("k-t9")).stdout;
+    let run = push(&k, "t2");
+    check(
+        run.code == 0
+            && sh(marked, &t.join("k-t9")).stdout == before
+            && run.stdout.contains("left local: t9")
+            && run.stdout.lines().any(|l| l.contains("left local") && l.contains("k-loose")),
+        "leave an unnamed worktree in the middle of a merge as it is, and name a detached one with changes",
+        &run,
+    );
+    sh("echo more > more.txt", &k);
+    let run = push(&k, "");
+    check(
+        run.code == 0 && run.stdout.contains("k-loose"),
+        "name a detached worktree with changes when no branch is given",
+        &run,
+    );
+
+    let m = repo("m", &["t1", "t2", "t3"]);
+    sh(
+        "echo K=1 > ../m-t1/.env && git -C ../m-t1 add -f . && git -C ../m-t1 commit -qm env \
+         && git -C ../m-t1 rm -q --cached .env && git -C ../m-t1 commit -qm gone \
+         && mkdir ../m-t2/café && echo k > ../m-t2/café/prod.pem \
+         && echo K=some-long-value-to-keep-the-rename > ../m-t3/.env.example && git -C ../m-t3 add . \
+         && git -C ../m-t3 commit -qm example && mv ../m-t3/.env.example ../m-t3/.env.local && git branch bare t1",
+        &m,
+    );
+    let before = state(&m);
+    for (names, file) in [
+        ("t1", ".env"),
+        ("bare", ".env"),
+        ("t2", "prod.pem"),
+        ("t3", ".env.local"),
+    ] {
+        let run = push(&m, names);
+        check(
+            run.code == 2 && run.stderr.contains(file) && state(&m) == before,
+            "refuse a secret file in a renamed or non-ASCII path or in an unpushed commit, changing nothing",
+            &run,
+        );
+    }
+    sh("git config --add ai-dev-team.pauseAllow café/prod.pem", &m);
+    let run = push(&m, "t2");
+    check(
+        run.code == 0 && m.join("café/prod.pem").is_file(),
+        "let a file through that the repository's pauseAllow setting names",
+        &run,
+    );
+
+    let n = repo("n", &["t1", "t2"]);
+    sh(
+        "ln -s \"$PWD/f.txt\" ../n-t1/dep && ln -s \"$PWD/f.txt\" ../n-t2/dep",
+        &n,
+    );
+    sh(&format!("bash {} commit", q(&script)), &n);
+    sh("git worktree remove ../n-t2", &n);
+    let before = state(&n);
+    let run = push(&n, "t2");
+    check(
+        run.code == 2 && run.stderr.contains("dep") && state(&n) == before,
+        "refuse a branch without a worktree that holds a link into the main checkout",
+        &run,
+    );
+    let run = push(&n, "t1");
+    check(
+        run.code == 0
+            && n.join("t1.txt").is_file()
+            && !n.join("dep").exists()
+            && !t.join("n-t1").exists(),
+        "take a link into the main checkout out of a branch that already committed it",
+        &run,
+    );
+
+    let p = repo("p", &["t1", "t2", "t3"]);
+    sh(
+        "for w in t1 t2 t3; do echo own-$w > ../p-$w/dep-$w; done; \
+         cd ../p-t2 && mkdir dir && echo own > dir/x && cd ../p && for w in t1 t2 t3; do git -C ../p-$w add . \
+         && git -C ../p-$w commit -qm own; done; for f in p-t1/dep-t1 p-t2/dir p-t3/dep-t3; do rm -r ../$f \
+         && ln -s \"$PWD/f.txt\" ../$f; done; git -C ../p-t3 commit -qam link && echo more > ../p-t3/more.txt",
+        &p,
+    );
+    let own = |files: &[(&str, &str)]| {
+        files.iter().all(|(f, text)| {
+            !p.join(f).is_symlink() && p.join(f).is_file() && read(&p.join(f)).trim() == *text
+        })
+    };
+    let run = push(&p, "t1 t2");
+    check(
+        run.code == 0
+            && synced(&p)
+            && ["t1", "t2"]
+                .iter()
+                .all(|w| !has(&p, w) && !t.join(format!("p-{w}")).exists())
+            && own(&[("dep-t1", "own-t1"), ("dir/x", "own")]),
+        "keep what a branch committed itself at a path that is now a link into the main checkout",
+        &run,
+    );
+    let before = state(&p);
+    let run = push(&p, "t3");
+    check(
+        run.code == 2 && run.stderr.contains("dep-t3") && state(&p) == before,
+        "refuse a committed link into the main checkout over a path the branch changed itself, changing nothing",
+        &run,
+    );
+    sh("rm ../p-t3/dep-t3 && echo own-t3 > ../p-t3/dep-t3", &p);
+    let run = push(&p, "t3");
+    check(
+        run.code == 0 && synced(&p) && !has(&p, "t3") && own(&[("dep-t3", "own-t3")]),
+        "take the branch once the link is replaced as the refusal says",
+        &run,
+    );
+
+    let u = repo("u", &[]);
+    sh(
+        "git init -q -b main ../ulib && git -C ../ulib commit -q --allow-empty -m l1 && git config protocol.file.allow always \
+         && git -c protocol.file.allow=always submodule --quiet add ../ulib lib && mkdir cfg && echo one > cfg/a \
+         && git add . && git commit -qm base && git push -q && for w in t1 t2 t3; do git worktree add -q -b $w ../u-$w \
+         && echo $w > ../u-$w/$w.txt; done; git -C ../u-t1 add . && git -C ../u-t1 commit -qm work && rm -r ../u-t1/cfg ../u-t1/lib && ln -s \"$PWD/cfg\" \"$PWD/lib\" ../u-t1 \
+         && git -C ../u-t1 add . && git -C ../u-t1 commit -qm links && git -C ../ulib commit -q --allow-empty -m l2 \
+         && git -C lib pull -q origin main && echo two > cfg/a && git commit -qam two && git -C ../u-t1 merge -q -s ours dev",
+        &u,
+    );
+    let current = || {
+        sh(
+            "test \"$(git show HEAD:cfg/a)\" = two && test \"$(git rev-parse HEAD:lib)\" = \"$(git -C ../ulib rev-parse main)\"",
+            &u,
+        )
+        .code
+            == 0
+    };
+    let gone = |run: &Out, task: &str| {
+        !has(&u, task)
+            && u.join(format!("{task}.txt")).is_file()
+            && (!t.join(format!("u-{task}")).exists()
+                || run.stdout.contains(&format!(
+                    "kept folder {}",
+                    t.join(format!("u-{task}")).display()
+                )))
+    };
+    let run = push(&u, "t1");
+    check(
+        run.code == 0 && synced(&u) && current() && gone(&run, "t1"),
+        "keep the active branch's folder and submodule commit where a merged branch committed only a link to them",
+        &run,
+    );
+    sh(
+        "rm -r ../u-t2/lib && ln -s \"$PWD/lib\" ../u-t2 && cd ../u-t3 \
+         && git -c protocol.file.allow=always submodule --quiet update --init && echo edit > lib/edit.txt",
+        &u,
+    );
+    let run = push(&u, "t2");
+    check(
+        run.code == 0 && synced(&u) && current() && gone(&run, "t2"),
+        "delete a branch whose worktree links a submodule into the main checkout",
+        &run,
+    );
+    let run = push(&u, "t3");
+    check(
+        run.code == 0
+            && has(&u, "t3")
+            && t.join("u-t3/lib/edit.txt").is_file()
+            && run.stdout.contains("lib"),
+        "keep a branch whose worktree has edits inside a submodule folder",
+        &run,
+    );
+
+    let v = repo("v", &[]);
+    sh(
+        "git init -q -b main ../vlib && git -C ../vlib commit -q --allow-empty -m l1 \
+         && git -c protocol.file.allow=always submodule --quiet add ../vlib lib && mkdir -p cfg pkg/sub && echo one > cfg/a \
+         && echo x > pkg/sub/x && git add . && git commit -qm base && git push -q && echo .worktrees >> .git/info/exclude \
+         && ln -s . ../via && for w in t1 t3 t4; do git worktree add -q -b $w ../v-$w; done \
+         && git worktree add -q -b t2 .worktrees/t2",
+        &v,
+    );
+    let mode = |path: &str| {
+        sh(&format!("git ls-tree HEAD {path}"), &v)
+            .stdout
+            .chars()
+            .take(6)
+            .collect::<String>()
+    };
+    let kept = || mode("lib") == "160000" && mode("cfg") == "040000" && mode("pkg/sub") == "040000";
+    sh(
+        "cd ../v-t1 && rm -r lib cfg pkg/sub && ln -s ../v/lib lib && ln -s ../v/cfg cfg && ln -s ../../v/pkg/sub pkg/sub \
+         && ln -s ../../v/node_modules pkg/dead && ln -s \"$PWD/../via/v/cfg\" abs && ln -s pkg/new own1 && echo n > pkg/new",
+        &v,
+    );
+    sh(&format!("bash {} commit", q(&script)), &v);
+    let run = push(&v, "t1");
+    check(
+        run.code == 0
+            && synced(&v)
+            && kept()
+            && ["pkg/dead", "abs"].iter().all(|f| mode(f).is_empty())
+            && mode("own1") == "120000"
+            && !has(&v, "t1"),
+        "leave out a link into the main checkout that is relative or goes through a linked folder, as an absolute one",
+        &run,
+    );
+    sh(
+        "cd .worktrees/t2 && ln -s cfg/a own2 && ln -s ../cfg/a pkg/up && ln -s . top && ln -s ../../cfg main",
+        &v,
+    );
+    let run = push(&v, "t2");
+    check(
+        run.code == 0
+            && synced(&v)
+            && kept()
+            && ["own2", "pkg/up", "top"]
+                .iter()
+                .all(|f| mode(f) == "120000")
+            && mode("main").is_empty()
+            && !has(&v, "t2"),
+        "keep a link that stays inside its own worktree, one nested in the main checkout included",
+        &run,
+    );
+    sh(
+        "ln -s ../v/cfg ../v-t3/out && ln -s ../cfg/a ../v-t4/pkg/in && for w in t3 t4; do git -C ../v-$w add . \
+         && git -C ../v-$w commit -qm $w; rm -rf ../v-$w; done; git worktree prune",
+        &v,
+    );
+    let before = state(&v);
+    let run = push(&v, "t3");
+    check(
+        run.code == 2 && run.stderr.contains("out") && state(&v) == before,
+        "refuse a relative link into the main checkout on a branch without a worktree, changing nothing",
+        &run,
+    );
+    let run = push(&v, "t4");
+    check(
+        run.code == 0 && synced(&v) && mode("pkg/in") == "120000" && !has(&v, "t4"),
+        "take a branch without a worktree whose link stays inside the repository",
+        &run,
+    );
+
+    let o = repo("o", &["t1"]);
+    sh(
+        "cd ../o-t1 && echo K=1 > .env && git add -f .env && git commit -qm env && git push -q origin t1:old \
+         && git rm -q .env && git commit -qm gone && git -C ../o.git update-ref -d refs/heads/old",
+        &o,
+    );
+    let before = state(&o);
+    let run = push(&o, "t1");
+    check(
+        run.code == 2
+            && run.stderr.contains(".env")
+            && run.stderr.contains("rewrite")
+            && state(&o) == before,
+        "refuse a secret commit that only a deleted remote branch held, and say the commits must be rewritten",
+        &run,
+    );
+    sh(
+        "git push -q origin t1~1:refs/heads/old && git update-ref -d refs/remotes/origin/old",
+        &o,
+    );
+    let run = push(&o, "t1");
+    check(
+        run.code == 0 && synced(&o) && !has(&o, "t1"),
+        "not refuse for a commit that a branch on the remote holds",
+        &run,
+    );
+
+    let s = repo("s", &[]);
+    sh(
+        "git init -q -b main ../lib && git -C ../lib commit -q --allow-empty -m l1 && git config protocol.file.allow always \
+         && git -c protocol.file.allow=always submodule --quiet add ../lib lib && git commit -qm lib && git push -q \
+         && for w in t1 t2 t3; do git worktree add -q -b $w ../s-$w \
+         && git -C ../s-$w -c protocol.file.allow=always submodule --quiet update --init; done \
+         && git -C ../lib commit -q --allow-empty -m l2 && git -C ../s-t1/lib fetch -q \
+         && git -C ../s-t1/lib checkout -q origin/main && echo t2 > ../s-t2/f.txt && echo main > f.txt",
+        &s,
+    );
+    let bumped = || {
+        sh(
+            "test \"$(git rev-parse HEAD:lib)\" = \"$(git -C ../lib rev-parse main)\"",
+            &s,
+        )
+        .code
+            == 0
+    };
+    let run = push(&s, "t1 t2");
+    let merged = bumped();
+    sh(
+        "git merge -q dev; echo both > f.txt && git add f.txt && git commit -q --no-edit",
+        &t.join("s-t2"),
+    );
+    let rerun = push(&s, "t1 t2");
+    check(
+        run.code == 3 && merged && rerun.code == 0 && bumped() && synced(&s) && !has(&s, "t2"),
+        "keep a merged submodule commit on the rerun after a conflict, and still delete the branch",
+        &rerun,
+    );
+    sh("echo record > r.txt", &s);
+    let run = push(&s, "");
+    check(
+        run.code == 0 && bumped() && synced(&s) && run.stderr.contains("lib"),
+        "keep a merged submodule commit on the next push and name the folder that is behind",
+        &run,
+    );
+    sh("echo record2 > r2.txt", &s);
+    let run = sh(&format!("bash {} commit", q(&script)), &s);
+    check(
+        run.code == 0 && s.join("lib/.git").exists() && bumped() && run.stderr.contains("lib"),
+        "leave a merged submodule commit to a later `commit` too, which names the folder that is behind",
+        &run,
+    );
+    sh(
+        "git -C ../s-t3/lib fetch -q && git -C ../s-t3/lib checkout -q origin/main \
+         && git -C ../s-t3/lib commit -q --allow-empty -m unpushed && git -C ../s-t3/lib tag local",
+        &s,
+    );
+    let before = state(&s);
+    let run = push(&s, "t3");
+    check(
+        run.code == 2 && run.stderr.contains("lib") && state(&s) == before,
+        "refuse a submodule commit that is on no remote of the submodule",
+        &run,
+    );
+    sh(
+        "git -C ../s-t3/lib push -q origin local && git -C lib fetch -q origin tag local",
+        &s,
+    );
+    let run = push(&s, "t3");
+    check(
+        run.code == 0 && synced(&s),
+        "take a submodule commit that only a tag on its remote holds",
+        &run,
+    );
+    // commits of others that no remote-tracking branch of the submodule holds
+    for fetch in [
+        "git -C ../lib tag rel && git -C lib fetch -q origin tag rel",
+        "git -C ../lib update-ref refs/pull/1/head HEAD && git -C lib fetch -q --depth=1 origin refs/pull/1/head",
+    ] {
+        sh(
+            &format!(
+                "git -C ../lib checkout -q --detach && git -C ../lib commit -q --allow-empty -m far && {fetch} \
+                 && git -C lib checkout -q FETCH_HEAD"
+            ),
+            &s,
+        );
+        let run = push(&s, "");
+        check(
+            run.code == 0
+                && synced(&s)
+                && run.stderr.contains("submodule")
+                && sh("test \"$(git rev-parse HEAD:lib)\" = \"$(git -C ../lib rev-parse HEAD)\"", &s).code == 0,
+            "warn and go on for a submodule commit fetched by a tag or by id, which it cannot prove unpushed",
+            &run,
         );
     }
 }

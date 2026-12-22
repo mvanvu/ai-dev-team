@@ -32,7 +32,7 @@ Open a project and start Claude Code with `ai-dev-team`. The team is on from you
 |---|---|
 | `/ai-dev-team:on <request>` | turn the team on and start the work, e.g. `/ai-dev-team:on add a login screen` |
 | `/ai-dev-team:off` | turn the team off |
-| `/ai-dev-team:pause [--commit or --push] [note]` | stop the run here; `--commit` also commits unfinished work, `--push` commits and pushes it |
+| `/ai-dev-team:pause [--commit or --push] [note]` | stop the run here; `--commit` also commits unfinished work, `--push` also merges the run's branches into the current one, pushes it and deletes them |
 | `/ai-dev-team:continue` | go on where the pause stopped |
 | `/ai-dev-team:hangs-up` | leave the machine running: the leader asks everything once, then works without questions |
 | `/ai-dev-team:iam-back` | end hang-up mode and get a summary of what was decided and held |

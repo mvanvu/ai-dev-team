@@ -220,11 +220,19 @@ pub fn check(c: &mut Checker) {
         "--push",
         "## Paused",
         "resume:",
+        "merged unfinished:",
     ];
-    let cont: &[&str] = &["## Paused", "resume:", "ai-dev-team:dev-team"];
+    let cont: &[&str] = &[
+        "## Paused",
+        "resume:",
+        "ai-dev-team:dev-team",
+        "merged unfinished:",
+    ];
+    let resume: &[&str] = &["## Paused", "merged unfinished:"];
     for (path, names) in [
         (skills.join("pause").join("SKILL.md"), pause),
         (skills.join("continue").join("SKILL.md"), cont),
+        (skills.join("dev-team").join("SKILL.md"), resume),
     ] {
         keeps(c, &path, names, &format!("must keep {}", py_tuple(names)));
     }
