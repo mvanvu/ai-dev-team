@@ -21,9 +21,10 @@
 //! sent without the end-of-run `rule-checks.sh end-clean --fix` since the previous one (COST-22), and a final report
 //! (`🏁`) while this project's team Chrome still runs (COST-5). Any error lets the call through.
 //!
-//! Team sessions only: repositories without a team workspace, and every session that is not a team session, are
-//! left alone - nothing is denied and no note is added. A team session is the leader that loaded the dev-team skill
-//! (a Skill call, not the skill listing) or the agents it spawned (same session).
+//! Team sessions only, but for the accounts, memory and hang-up rules below: repositories without a team workspace,
+//! and every session that is not a team session, are left alone - nothing is denied and no note is added. A team
+//! session is the leader that loaded the dev-team skill (a Skill call, not the skill listing) or the agents it spawned
+//! (same session).
 //!
 //! Team switch (UserPromptSubmit): a typed `/ai-dev-team:on` makes the session a team session, a typed
 //! `/ai-dev-team:off` ends that until the next `on`: while off the leader rules, the watchdog check and the hotfix
@@ -33,6 +34,12 @@
 //! session may touch the launcher's account folder (`~/.local/state/ai-dev-team/accounts`, logins included); only
 //! `scripts/ai-dev-team` and `hooks/accounts.tsx` do. An account's `plugins` and `projects` entries are links to the
 //! shared Claude folder (plugin scripts, memory) and stay open, in a call with no `..` and no `dirname`.
+//!
+//! Memory (every session, a plain `claude` one and hang-up mode included): a write to a memory folder outside the
+//! project (`<Claude folder>/projects/<slug>/memory`) is denied with the path to use instead, `.claude/memory/` of the
+//! project, and an edit of a Markdown file there is allowed without a prompt. Reading stays open. An inline script
+//! that writes files and names an outside memory path, or runs in one, counts as a write; a path a script computes, and a subagent's
+//! own `agent-memory` folder, are not seen. `leader_guard: off` lifts the rule.
 //!
 //! Hotfix (UserPromptSubmit): a user prompt naming a hotfix writes a per-session marker; while it stands the leader
 //! may change project files directly and the Stop watchdog check is skipped. Only the user's prompt sets it (no tool
@@ -248,6 +255,7 @@ pub fn patterns() -> Vec<(&'static str, &'static pyre::Re)> {
         ("ACCOUNTS_SHARED", &rules::ACCOUNTS_SHARED),
         ("ACCOUNTS_CLIMB", &rules::ACCOUNTS_CLIMB),
         ("STATE_DIRS", &rules::STATE_DIRS),
+        ("OUTSIDE_MEMORY", &rules::OUTSIDE_MEMORY),
         ("MERGE_STEP", &rules::MERGE_STEP),
         ("LEADER_CD", &rules::LEADER_CD),
         ("SUBSHELL", &rules::SUBSHELL),

@@ -534,6 +534,152 @@ pub fn accounts_touched(data: &Data) -> R<bool> {
     Ok(false)
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// memory: kept in the project, so a clone on another machine carries it
+
+py_re!(
+    OUTSIDE_MEMORY,
+    r"(?:/\.claude|/ai-dev-team/accounts/[^/]+)/projects/[^/]+/memory(?:/|$)"
+);
+pub const MEMORY_REASON: &str = concat!(
+    "ai-dev-team guard: memory is kept in the project, so the work continues on another machine from a clone; nothing ",
+    "is written to the memory folder outside it, whatever the session's own memory instructions say. Write it now ",
+    "with the Write or Edit tool to `{path}` (index: `{dir}/MEMORY.md`); no prompt appears there. Do not ask the ",
+    "user for the outside path and do not try it another way, a script included. Committing these files is approved: ",
+    "commit them by name in the checkout that holds them, on their own when no other commit is due (a team agent ",
+    "leaves that to the leader and names the file in its report), with no passwords, tokens or other secrets in ",
+    "them. To move an old outside memory, read it and write it to the project. Tell the user in one line when ",
+    "`git check-ignore` lists the new file (another machine will not get it) or when no CLAUDE.md of the project ",
+    "imports the index with an `@` line (sessions will not load it)."
+);
+
+/// The memory folder of the session's project (the main checkout's for a linked worktree) and the checkout that
+/// holds it; None in the home folder, whose `.claude` belongs to no project. `CLAUDE_PROJECT_DIR` stays put when
+/// the session changes folder.
+fn memory_dir(data: &Data) -> R<Option<(String, String)>> {
+    let start = match py::env_path("CLAUDE_PROJECT_DIR") {
+        Some(dir) if !dir.is_empty() => py::abspath(&dir)?,
+        _ => project_cwd(data)?,
+    };
+    let mut root = git_toplevel(&py::join(&start, ".")).unwrap_or(start);
+    if let Some(common) = git_common(&root)? {
+        if py::basename(&common) == ".git" {
+            root = py::dirname(&common);
+        }
+    }
+    if root == py::abspath(&py::expanduser("~"))? {
+        return Ok(None);
+    }
+    let shown = if outside_memory(&root)? {
+        "<project>"
+    } else {
+        &root
+    };
+    Ok(Some((py::join_all(&[shown, ".claude", "memory"]), root)))
+}
+
+/// `path` with every symlink followed; the part that does not exist yet stays as written. None for a broken link.
+fn real_path(path: &str) -> Option<std::path::PathBuf> {
+    let full = std::path::Path::new(path);
+    let found = full.ancestors().find(|p| p.symlink_metadata().is_ok())?;
+    let rest = full.strip_prefix(found).ok()?;
+    let real = found.canonicalize().ok()?;
+    Some(if rest.as_os_str().is_empty() {
+        real
+    } else {
+        real.join(rest)
+    })
+}
+
+/// True when `target` really lies in the project's memory folder, with no symlink leading out of the project.
+fn in_project_memory(target: &str, root: &str) -> bool {
+    if outside_memory(root).unwrap_or(true) {
+        return false;
+    }
+    match (real_path(target), real_path(root)) {
+        (Some(target), Some(root)) => target.starts_with(root.join(".claude").join("memory")),
+        _ => false,
+    }
+}
+
+fn outside_memory(target: &str) -> R<bool> {
+    if OUTSIDE_MEMORY.is_match(target)? {
+        return Ok(true);
+    }
+    let Some(config) = py::env_path("CLAUDE_CONFIG_DIR") else {
+        return Ok(false);
+    };
+    let projects = py::join(&py::abspath(&config)?, "projects");
+    if !inside(target, &projects)? {
+        return Ok(false);
+    }
+    let rest = py::relpath(target, &projects)?;
+    Ok(rest.split('/').nth(1) == Some("memory"))
+}
+
+/// The deny text for a call that writes memory outside the project, else None.
+pub fn memory_denied(data: &Data) -> R<Option<String>> {
+    let cwd = project_cwd(data)?;
+    let mut targets = Vec::new();
+    if tool_is(data, "Bash") {
+        let command = command_of(data)?;
+        let assigned = assignments(command)?;
+        let code_writes = (PY_INLINE.is_match(command)?
+            || NODE_EVAL.is_match(command)?
+            || PERL_EVAL.is_match(command)?)
+            && CODE_CHANGES.is_match(command)?;
+        for (folders, raw) in shell::placed_write_targets(command, &[], 0)? {
+            if raw.is_empty() && !code_writes {
+                continue;
+            }
+            let mut at = cwd.clone();
+            for step in folders.iter().chain([&raw]) {
+                at = py::join(&at, &py::expand(&fill_vars(step, &assigned)?));
+            }
+            targets.push(py::abspath(&at)?);
+        }
+        if code_writes {
+            for path in CODE_PATH.findall1(command)? {
+                targets.push(py::abspath(&py::expand(&path))?);
+            }
+        }
+    } else if tool_in(data, &["Edit", "Write", "MultiEdit", "NotebookEdit"]) {
+        targets.extend(tool_target(data)?);
+    }
+    for target in targets {
+        if !outside_memory(&target)? {
+            continue;
+        }
+        let Some((dir, root)) = memory_dir(data)? else {
+            return Ok(None);
+        };
+        if guard_off(&root)? {
+            return Ok(None);
+        }
+        if in_project_memory(&target, &root) {
+            continue;
+        }
+        let name = match py::basename(&target) {
+            name if name.ends_with(".md") => name,
+            _ => "<name>.md",
+        };
+        let path = py::join(&dir, name);
+        return Ok(Some(fill(MEMORY_REASON, &[("path", &path), ("dir", &dir)])));
+    }
+    Ok(None)
+}
+
+/// True for an edit of a Markdown file in the project's memory folder, which needs no permission prompt.
+pub fn memory_allowed(data: &Data) -> R<bool> {
+    if !tool_in(data, &["Edit", "Write", "MultiEdit"]) {
+        return Ok(false);
+    }
+    let (Some(target), Some((_, root))) = (tool_target(data)?, memory_dir(data)?) else {
+        return Ok(false);
+    };
+    Ok(target.ends_with(".md") && !guard_off(&root)? && in_project_memory(&target, &root))
+}
+
 /// A tool call that names the hotfix marker: only the user's prompt may set or clear it.
 pub fn marker_touched(data: &Data) -> R<bool> {
     let text = joined_fields(tool_input(data), &["command", "file_path", "notebook_path"])?;
@@ -1828,12 +1974,16 @@ pub fn hangup_stop(data: &Data, out: &mut Out) -> R<bool> {
     Ok(false)
 }
 
-fn project_root(data: &Data) -> R<String> {
+fn project_cwd(data: &Data) -> R<String> {
     let cwd = match data.get("cwd") {
         Some(v) if py::truthy(Some(v)) => py::str_or(Some(v), "")?.to_string(),
         _ => py::getcwd()?,
     };
-    let cwd = py::abspath(&cwd)?;
+    py::abspath(&cwd)
+}
+
+fn project_root(data: &Data) -> R<String> {
+    let cwd = project_cwd(data)?;
     Ok(git_toplevel(&py::join(&cwd, ".")).unwrap_or(cwd))
 }
 
@@ -1901,6 +2051,27 @@ py_re!(
 py_re!(MOUNT_SOURCE, r"(?:^|,)(?:source|src)=([^,]+)");
 py_re!(VAR_REF, r"\$\{?([A-Za-z_]\w*)\}?");
 
+/// `NAME=value` set in the command itself (a leading `export` included), to stand in for `$NAME`.
+fn assignments(command: &str) -> R<std::collections::HashMap<String, String>> {
+    let mut assigned = std::collections::HashMap::new();
+    for m in ASSIGNMENT.finditer(command)? {
+        assigned.insert(
+            group(&m, 1).to_string(),
+            group(&m, 2).trim_matches(['\'', '"']).to_string(),
+        );
+    }
+    Ok(assigned)
+}
+
+fn fill_vars(raw: &str, assigned: &std::collections::HashMap<String, String>) -> R<String> {
+    VAR_REF.sub(raw, |m| {
+        Ok(assigned
+            .get(group(m, 1))
+            .cloned()
+            .unwrap_or_else(|| group(m, 0).to_string()))
+    })
+}
+
 /// What makes a Bash command an outward or out-of-project step in hang-up mode, or '' when it stays inside: an
 /// outward command, a line the parser cannot read, a `cd` out of the project, or a write / removal whose target
 /// (after `~` and `$VAR`) lies outside the project and the temp folder, or is built by `$(…)`.
@@ -1948,14 +2119,7 @@ pub fn hangup_bash_held(command: &str, cwd: &str, root: &str) -> R<String> {
     if unread {
         return Ok("a command the guard cannot read".into());
     }
-    // `NAME=value` set in the command itself stands in for `$NAME` (a leading `export` included)
-    let mut assigned: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for m in ASSIGNMENT.finditer(&command)? {
-        assigned.insert(
-            group(&m, 1).to_string(),
-            group(&m, 2).trim_matches(['\'', '"']).to_string(),
-        );
-    }
+    let assigned = assignments(&command)?;
     let (mut places, mut mounts): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     let flat = shell::split_substitutions(&command)?.0;
     for line in super::shell::LINE_CONT.sub_str(&flat, "")?.split('\n') {
@@ -2002,13 +2166,7 @@ pub fn hangup_bash_held(command: &str, cwd: &str, root: &str) -> R<String> {
         }
     }
     for raw in places.iter().chain(mounts.iter()).chain(targets.iter()) {
-        let target = VAR_REF.sub(raw, |m| {
-            Ok(assigned
-                .get(group(m, 1))
-                .cloned()
-                .unwrap_or_else(|| group(m, 0).to_string()))
-        })?;
-        let target = py::expand(&target);
+        let target = py::expand(&fill_vars(raw, &assigned)?);
         let label = if places.contains(raw) {
             "cd "
         } else {
@@ -2086,7 +2244,12 @@ pub fn hangup_permission(data: &Data) -> R<Option<(&'static str, Option<String>)
 // the hook, per event
 
 fn permission_request(data: &Data, out: &mut Out) -> R<()> {
-    if let Some((behavior, message)) = hangup_permission(data)? {
+    let decided = if memory_allowed(data).unwrap_or(false) {
+        Some(("allow", None))
+    } else {
+        hangup_permission(data)?
+    };
+    if let Some((behavior, message)) = decided {
         let mut decision = vec![("behavior", Value::from(behavior))];
         if let Some(message) = message {
             decision.push(("message", Value::from(message)));
@@ -2141,6 +2304,10 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
     }
     if accounts_touched(data)? {
         out.deny(ACCOUNTS_REASON);
+        return Ok(());
+    }
+    if let Ok(Some(reason)) = memory_denied(data) {
+        out.deny(&reason);
         return Ok(());
     }
     if team_off_denied(data) {

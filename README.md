@@ -63,11 +63,12 @@ ai-dev-team update              # update the plugin and this launcher
 - `/ai-dev-team:account auto on|off` turns the automatic switch on or off.
 - `/ai-dev-team:account rename <name>` names the current account.
 - The line under the prompt shows the account, model and quota.
-- Logins are kept apart in `~/.local/state/ai-dev-team/accounts/`. Skills, plugins, settings, memory and conversations are shared.
+- Logins are kept apart in `~/.local/state/ai-dev-team/accounts/`. Skills, plugins, settings and conversations are shared.
 
 ## Where things live
 
 - `.ai-dev-team/` in your repo: profile, spec, plan, task board, notes and QC reports. Commit it with the work.
+- `.claude/memory/` in your repo: what sessions remember. In every session, plain `claude` ones included, the guard keeps memory there and never outside the project. Commit it with the work and import it in the project's `CLAUDE.md` (`@.claude/memory/MEMORY.md`), so another machine carries on from a clone.
 - `.ai-dev-team/local.md`: per-machine settings, such as how many agents may run at once. `leader_guard: off` there turns the guard off.
 - The plugin's one hook, the leader guard (`tools/src/guard/`, run as `bin/run guard`), keeps a run safe: the leader does not edit code itself, agents do not discard each other's work, and no tool call touches your account logins.
 

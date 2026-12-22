@@ -3,3 +3,4 @@
 - [Enforce strict rules by hook](feedback-enforce-rules-by-hook.md) — mechanically checkable rules the user wants strict get a guard deny + rule-checks counterpart + check-plugin cases
 - [Keep plugin compact](feedback-keep-plugin-compact.md) — one source per rule, pointers by ID, trigger-only text in references, short descriptions; dedupe on every edit
 - [Measure compact run](project-measure-compact-run.md) — pending: compare real-run tokens before/after 1.0.52–1.0.53 on the next run
+- [State in the repo](feedback-state-in-repo.md) — memory and work state are committed with the project so another machine continues; nothing machine-local

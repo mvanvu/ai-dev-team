@@ -840,6 +840,95 @@ pub fn bash_write_targets(command: &str, depth: u32, removes: bool) -> R<(Vec<St
     Ok((targets, unread))
 }
 
+/// The write targets of a Bash command, each with the `cd` arguments in force where it is written (each one relative
+/// to those before it); a subshell's `cd` ends with it. An interpreter (python, node, perl) adds an empty target: the
+/// folder its script runs in.
+pub fn placed_write_targets(
+    command: &str,
+    folders: &[String],
+    depth: u32,
+) -> R<Vec<(Vec<String>, String)>> {
+    let mut out = Vec::new();
+    if depth > 6 {
+        return Ok(out);
+    }
+    let command = code_heredocs(&LINE_CONT.sub_str(command, "")?)?;
+    let (flat, bodies) = split_substitutions(&drop_note_heredocs(&command)?)?;
+    for body in bodies {
+        out.extend(placed_write_targets(&body, folders, depth + 1)?);
+    }
+    let tokens = match line_tokens(&newlines_as_separators(&flat)) {
+        Some(whole) => whole,
+        None => flat
+            .split('\n')
+            .filter_map(line_tokens)
+            .flat_map(|mut line| {
+                line.push(";".into());
+                line
+            })
+            .collect(),
+    };
+    let mut here = folders.to_vec();
+    let mut before = here.clone();
+    let (mut outer, mut pushed) = (Vec::new(), Vec::new());
+    let mut part: Vec<String> = Vec::new();
+    let end = [";".to_string()];
+    for tok in tokens.iter().chain(end.iter()) {
+        if !is_punct(tok) || (tok.contains(['<', '>']) && !tok.contains(['(', ')'])) {
+            part.push(tok.clone());
+            continue;
+        }
+        for target in line_write_targets(&part, false)? {
+            out.push((here.clone(), target));
+        }
+        for seg in segments(&part) {
+            if let Some(shell) = seg.iter().position(|t| CODE_SHELLS.contains(&py::basename(t))) {
+                for code in &seg[shell + 1..] {
+                    if HAS_SPACE.is_match(code)? {
+                        out.extend(placed_write_targets(code, &here, depth + 1)?);
+                    }
+                }
+            }
+            let at = command_at(&seg)?;
+            let words = seg.get(at.max(0) as usize..).unwrap_or_default();
+            let program = match words.first() {
+                Some(word) if at >= 0 => word.as_str(),
+                _ => continue,
+            };
+            if ["python", "node", "perl"]
+                .iter()
+                .any(|p| py::basename(program).starts_with(p))
+            {
+                out.push((here.clone(), String::new()));
+            } else if program == "popd" {
+                before = here.clone();
+                here = pushed.pop().unwrap_or(here);
+            } else if program == "cd" || program == "pushd" {
+                if program == "pushd" {
+                    pushed.push(here.clone());
+                }
+                let to = words[1..].iter().find(|a| *a == "-" || !a.starts_with('-'));
+                let left = here.clone();
+                match to.map(String::as_str) {
+                    Some("-") => here = before,
+                    Some(dir) => here.push(dir.to_string()),
+                    None => here.push("~".into()),
+                }
+                before = left;
+            }
+        }
+        part.clear();
+        for c in tok.chars() {
+            if c == '(' {
+                outer.push(here.clone());
+            } else if c == ')' {
+                here = outer.pop().unwrap_or(here);
+            }
+        }
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // inline scripts
 
@@ -851,7 +940,7 @@ py_re!(
     NODE_WRITES,
     r"\b(writeFileSync|writeFile|appendFileSync|appendFile)\s*\("
 );
-py_re!(PY_INLINE, r"\bpython3?\s+(-[A-Za-z]+\s+)*(-\s*<<|-c\b)");
+py_re!(PY_INLINE, r"\bpython3?(?:\.\d+)?\s+(-[A-Za-z]+\s+)*(-\s*<<|-c\b)");
 py_re!(
     PY_OPEN_WRITE,
     r#"(?<![\w.])open\(\s*(?P<path>[^,()]+(?:\([^()]*\))?[^,()]*?)\s*,\s*(?:mode\s*=\s*)?[rbf]?['"](?P<mode>[rwaxbt+]+)['"]"#

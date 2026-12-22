@@ -13,6 +13,8 @@ const ENV_KEYS: &[&str] = &[
     "AI_DEV_TEAM_SWITCH",
     "AI_DEV_TEAM_FROM_SESSION",
     "AI_DEV_TEAM_ACCOUNT",
+    "CLAUDE_PROJECT_DIR",
+    "CLAUDE_CONFIG_DIR",
 ];
 
 /// Every test runs alone, with HOME and the temp folder inside one scratch folder, so no real state is touched.
@@ -1338,6 +1340,150 @@ fn accounts_and_state_files() {
             "{command}"
         );
     }
+}
+
+#[test]
+fn memory_stays_in_the_project() {
+    let _l = lock();
+    let tmp = scratch();
+    let root = s(&tmp.join("repo"));
+    write(format!("{root}/.git/worktrees/wt/commondir"), "../..\n");
+    let wt = s(&tmp.join("wt"));
+    write(
+        format!("{wt}/.git"),
+        &format!("gitdir: {root}/.git/worktrees/wt\n"),
+    );
+    let home = std::env::var("HOME").unwrap();
+    let shared = format!("{home}/.claude/projects/-repo/memory");
+    let account = format!("{home}/.local/state/ai-dev-team/accounts/work/projects/-repo/memory");
+    let own = format!("{root}/.claude/memory");
+    let call = |cwd: &str, tool: &str, input: Value| {
+        d(json!({"cwd": cwd, "session_id": "mem", "tool_name": tool, "tool_input": input}))
+    };
+    let denied =
+        |cwd: &str, tool: &str, input: Value| guard::memory_denied(&call(cwd, tool, input)).unwrap();
+    for cwd in [&root, &wt] {
+        for dir in [&shared, &account] {
+            for tool in ["Write", "Edit", "MultiEdit"] {
+                let why = denied(cwd, tool, json!({"file_path": format!("{dir}/a.md")})).unwrap();
+                assert!(why.contains(&format!("{own}/a.md")), "{why}");
+            }
+        }
+    }
+    for (command, want) in [
+        (format!("echo x >> {account}/MEMORY.md"), true),
+        ("echo x >> ~/.claude/projects/-repo/memory/MEMORY.md".into(), true),
+        (format!("M={shared}/MEMORY.md; sed -i '/x/d' $M"), true),
+        (format!("cd {shared} && cat > a.md <<'E'\nx\nE"), true),
+        (format!("cp {own}/a.md {shared}/"), true),
+        (format!("cd {shared} && echo x >> MEMORY.md && cd {root} && git status"), true),
+        (format!("(cd {shared} && echo x >> MEMORY.md); (cd {root} && ls)"), true),
+        (format!("cd {root}; cd {shared}; cd -; cd -; echo x > a.md"), true),
+        (format!("bash -c 'cd {shared} && echo x > a.md'"), true),
+        (format!("python3 - <<'E'\nopen('{shared}/a.md','w').write('x')\nE"), true),
+        (format!("python3 -c \"from pathlib import Path; Path('{shared}/a.md').write_text('x')\""), true),
+        (format!("cd {shared} && python3 -c \"open('a.md','w').write('x')\""), true),
+        (format!("python3 -c \"open('{root}/x','w').write(open('{shared}/a.md').read())\""), true),
+        (format!("cd {shared} && python3.12 -c \"open('a.md','w').write('x')\""), true),
+        (format!("pushd {shared} && echo x > a.md && popd"), true),
+        (format!("pushd {shared} && ls && popd && echo x > a.md"), false),
+        (format!("cd {shared} && python3 -c 'print(1)'"), false),
+        (format!("ls > out.txt; cd {shared} && ls"), false),
+        (format!("(cd {shared} && ls); echo x > a.md"), false),
+        (format!("cd {shared} && ls; cd - && echo x > a.md"), false),
+        (format!("python3 -c \"print(open('{shared}/a.md').read())\""), false),
+        (format!("cat {shared}/a.md"), false),
+        (format!("cp {shared}/*.md {own}/"), false),
+        (format!("mv {shared}/a.md {own}/a.md"), false),
+        (format!("grep -rn x {account} > {root}/out.txt"), false),
+        (format!("echo x > {home}/.claude/projects/-repo/notes.md"), false),
+        (format!("echo '{shared}/a.md' > {root}/list.txt"), false),
+    ] {
+        assert_eq!(
+            denied(&root, "Bash", json!({"command": command})).is_some(),
+            want,
+            "{command}"
+        );
+    }
+    let old = json!({"file_path": format!("{shared}/a.md")});
+    // the project stays the same wherever the session has moved to
+    let sub = format!("{root}/sub");
+    write(format!("{sub}/.git"), "gitdir: ../.git/modules/sub\n");
+    std::fs::create_dir_all(&shared).unwrap();
+    let inside_old = denied(&shared, "Write", old.clone()).unwrap();
+    assert!(inside_old.contains("`<project>/.claude/memory/a.md`"), "{inside_old}");
+    let nested = json!({"file_path": format!("{shared}/.claude/memory/a.md")});
+    assert!(denied(&shared, "Write", nested).is_some());
+    let bare = s(&tmp.join("bare"));
+    std::fs::create_dir_all(format!("{bare}/deep")).unwrap();
+    for (project, cwd) in [(&root, sub.clone()), (&bare, format!("{bare}/deep")), (&root, shared.clone())] {
+        std::env::set_var("CLAUDE_PROJECT_DIR", project);
+        let why = denied(&cwd, "Write", old.clone()).unwrap();
+        assert!(why.contains(&format!("`{project}/.claude/memory/a.md`")), "{why}");
+        let note = json!({"file_path": format!("{project}/.claude/memory/a.md")});
+        assert!(guard::memory_allowed(&call(&cwd, "Write", note)).unwrap(), "{cwd}");
+    }
+    std::env::remove_var("CLAUDE_PROJECT_DIR");
+    let config = s(&tmp.join("config"));
+    std::env::set_var("CLAUDE_CONFIG_DIR", &config);
+    for (file, want) in [("-r/memory/a.md", true), ("-r/notes.md", false)] {
+        let input = json!({"file_path": format!("{config}/projects/{file}")});
+        assert_eq!(denied(&root, "Write", input).is_some(), want, "{file}");
+    }
+    std::env::remove_var("CLAUDE_CONFIG_DIR");
+    assert!(denied(&root, "Read", old.clone()).is_none());
+    assert!(denied(&home, "Write", old.clone()).is_none());
+
+    let allowed = |cwd: &str, tool: &str, path: &str| {
+        guard::memory_allowed(&call(cwd, tool, json!({"file_path": path}))).unwrap()
+    };
+    let note = format!("{own}/a.md");
+    assert!(allowed(&root, "Write", &note) && allowed(&wt, "Edit", &note));
+    assert!(!allowed(&root, "Read", &note));
+    for path in [
+        format!("{own}/a.sh"),
+        format!("{own}/../settings.md"),
+        format!("{root}/.claude/CLAUDE.md"),
+        format!("{shared}/a.md"),
+    ] {
+        assert!(!allowed(&root, "Write", &path), "{path}");
+    }
+
+    // the hook itself: a plain session, then a worktree in hang-up mode writing to the main checkout
+    let event = with(&write_call(&format!("{shared}/a.md")), json!({"cwd": root}));
+    assert!(hook_reason(&event).contains(&note));
+    let ask = with(
+        &write_call(&note),
+        json!({"cwd": wt, "hook_event_name": "PermissionRequest", "session_id": "mem-hang"}),
+    );
+    assert!(hook_out(&ask).contains(r#""behavior": "allow""#));
+    guard::write_hangup(&d(json!({"session_id": "mem-hang"})), "active").unwrap();
+    assert!(hook_out(&ask).contains(r#""behavior": "allow""#));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let out = tmp.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        let link = format!("{own}/link.md");
+        symlink(out.join("x.md"), &link).unwrap();
+        assert!(!allowed(&root, "Write", &link), "broken link");
+        write(out.join("x.md"), "x");
+        assert!(!allowed(&root, "Write", &link), "link out of the project");
+        let other = s(&tmp.join("other"));
+        std::fs::create_dir_all(format!("{other}/.git")).unwrap();
+        std::fs::create_dir_all(format!("{other}/.claude")).unwrap();
+        symlink(&out, format!("{other}/.claude/memory")).unwrap();
+        assert!(!allowed(&other, "Write", &format!("{other}/.claude/memory/a.md")));
+        std::fs::create_dir_all(format!("{home}/.claude/projects/-linked")).unwrap();
+        let linked = format!("{home}/.claude/projects/-linked/memory");
+        symlink(&own, &linked).unwrap();
+        let through = json!({"file_path": format!("{linked}/a.md")});
+        assert!(denied(&root, "Write", through).is_none());
+    }
+    write(format!("{root}/.ai-dev-team/local.md"), "leader_guard: off\n");
+    assert!(denied(&root, "Write", old).is_none());
 }
 
 // ---------------------------------------------------------------------------------------------------------------
