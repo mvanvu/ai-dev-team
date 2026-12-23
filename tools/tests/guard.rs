@@ -5225,7 +5225,9 @@ fn a_task_in_build_has_its_qc_prepare_beside_it() {
     for note in [
         "T1 dev spawned 1/5, qc after DONE", "T1 dev spawned, model sonnet, disk 90 G", "T1 qc not spawned yet",
         "T1 is not single-verifier", "T1 light theme first", "Route: full; not light tier", "one light tier task may come",
-        "Route: T2 light tier",
+        "Route: T2 light tier", "T1 dev spawned; qc starts after DONE", "T1 qc will start at DONE",
+        "T1 qc is spawned when the dev is done", "T1 qc runs once the dev is done", "T1 brief prepared, dev spawned",
+        "route: feature, not on the light tier", "route: T9 light tier", "Route: light, small change T9",
     ] {
         asked(note, &format!("- 10:00 {note}"), &[build]);
     }
@@ -5250,7 +5252,8 @@ fn a_task_in_build_has_its_qc_prepare_beside_it() {
         "T1 PREPARED (8 files, 14 cases)", "T1 qc prepared and waits for DONE", "T1 qc PLAN_READY, reviewer reads it",
         "T1 dev and qc (prepare) spawned at 09:00", "T1 spawned: dev (sonnet), qc (sonnet)", "T1 qc already prepared",
         "T1 small low-risk: qc Verify at DONE", "Route: light, small change", "Route: small change, light tier",
-        "T1 qc prepared, reviewer not spawned yet",
+        "T1 qc prepared, reviewer not spawned yet", "T1 qc spawned at 09:00", "T1 dev builds; qc runs beside it",
+        "Route: layout complaint, light tier",
     ] {
         ok(note, &format!("- 10:00 {note}"), &[build]);
     }

@@ -251,6 +251,8 @@ pub fn patterns() -> Vec<(&'static str, &'static pyre::Re)> {
         ("NO_QC_SLOT", &rules::NO_QC_SLOT),
         ("LIGHT_ROUTE", &rules::LIGHT_ROUTE),
         ("NOT_YET", &rules::NOT_YET),
+        ("TASK_SHAPED", &rules::TASK_SHAPED),
+        ("QC_SURE", &rules::QC_SURE),
         ("QC_PREPARED", &rules::QC_PREPARED),
         ("SPAWNED", &rules::SPAWNED),
         ("QC_WORD", &rules::QC_WORD),
