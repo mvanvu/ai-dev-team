@@ -159,13 +159,15 @@ export async function openCopy(browser, urls, { init = [], themes = [], storage 
       for (const name of await page.evaluate(`(() => { let names; (${watchWrites})(${run}, (all) => { names = all }); return names })()`)) written.add(name)
     }
     const close = async () => {
+      let failed
       try {
-        await sync().catch(() => {})
+        await sync().catch((error) => { failed = error })
         await page.close()
         await sync()
       } finally {
         await cleanUp()
       }
+      if (failed) throw failed
     }
     return { ...tab, setTheme, sync, close }
   } catch (error) {
