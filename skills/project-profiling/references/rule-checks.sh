@@ -62,8 +62,9 @@
 #                           naming a task whose row is not done, and all but the newest resume / eta / presence /
 #                           hand-off / running / TEAM_BIN note; clean-task runs it
 #   board-open <TEAM_WS>    not a check, changes nothing: prints what a session that takes the run over needs of the
-#                           board: rows not finished, lines that may be tasks and are no row, standing notes, and the
-#                           timeline notes newer than the last `resume:` note
+#                           board: open rows, lines that may be tasks and are no row, holds for the user, standing
+#                           notes, the user's newest decisions, the last `resume:` note and what is newer; the end
+#                           names the board lines left out
 #   prune-caches [repo]     COST-22   not a check: runs the package managers' own prune of entries no project uses
 #                           (pnpm store prune, uv cache prune, npm cache verify), each only when installed; skips
 #                           all while a team heavy command runs (an install outside run-heavy.sh is not seen);
@@ -908,7 +909,9 @@ compact_board() {
 }
 
 board_open() {
-  if [ ! -f "${1:-}/02_tasks.md" ]; then echo "usage: $0 board-open <TEAM_WS>" >&2; return 64; fi
+  if [ ! -e "${1:-}/02_tasks.md" ]; then
+    echo "usage: $0 board-open <TEAM_WS> (no file ${1:-}/02_tasks.md)" >&2; return 64
+  fi
   "$(dirname "$0")/tool" snippet board-open "$1/02_tasks.md"
 }
 

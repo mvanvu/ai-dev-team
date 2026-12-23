@@ -662,7 +662,7 @@ T9 | lost row | todo
         "- 11:00 resume: new plan\n  T2: developer, sonnet",
         "- eta: ~14:40",
         "- 11:20 T5 merged after the note",
-        "3 open rows, 2 finished rows and 4 notes left out",
+        "3 open rows, 2 finished rows",
     ] {
         assert!(out.contains(want), "{want:?} missing in\n{out}");
     }
@@ -684,9 +684,185 @@ fn board_open_without_a_resume_note_says_so_and_prints_the_newest_timeline() {
     fs::write(ws.join("02_tasks.md"), board).unwrap();
     let out = board_open(ws);
     assert!(out.contains("no `resume:` note") && out.contains("- 09:29 step 29") && out.contains("- 09:20 step 20"), "{out}");
-    assert!(!out.contains("- 09:19") && out.contains("10 notes left out"), "{out}");
+    assert!(!out.contains("- 09:19") && out.contains("10 older timeline"), "{out}");
     let missing = script("rule-checks.sh").arg("board-open").arg(ws.join("none")).output().unwrap();
     assert_eq!(missing.status.code(), Some(64));
+}
+
+fn board_open_of(board: &str) -> String {
+    let t = Tmp::new();
+    fs::write(t.path().join("02_tasks.md"), board).unwrap();
+    board_open(t.path())
+}
+
+fn assert_shows(out: &str, wanted: &[&str], gone: &[&str]) {
+    for want in wanted {
+        assert!(out.contains(want), "{want:?} missing in\n{out}");
+    }
+    for gone in gone {
+        assert!(!out.contains(gone), "{gone:?} in\n{out}");
+    }
+}
+
+const TWO_TASKS: &str = "| ID | Task | Status |\n|---|---|---|\n| T1 | one | todo |\n| T2 | two | done |\n\n## Notes\n";
+
+#[test]
+fn board_open_reads_dated_notes_and_leaves_old_ones_out() {
+    let long = "x".repeat(400);
+    let board = format!(
+        "{TWO_TASKS}- 12-22 09:00 resume: older plan
+  older detail
+- 12-22 09:05 eta: ~10:00
+- 2026-12-22 09:06 presence: away
+- 12-22 09:10 T1 first look
+- 12-22 09:20 T1 second look {long}
+- 12-22 09:21 waiting on the review of T2, worktree kept, known-red gone
+- 12-22 09:22 blocked: needs user, the login {long}
+- 12-22 09:23 checkpoint
+- held for user: the push of T2
+- held for user: the logo
+- T2 blocked no more
+resume (10:00, hand-off): undashed plan
+- 12-23 10:00 eta: ~12:00
+- 12-23 10:01 presence: here
+- 12-23 14:49 resume: newest plan {long}
+
+  T1: next step {long}
+- 12-23 14:50 T2 merged {long}
+
+## Later section
+{}",
+        "prose of that section\n".repeat(30)
+    );
+    let whole = [
+        format!("needs user, the login {long}"),
+        format!("- 12-23 14:49 resume: newest plan {long}\n\n  T1: next step {long}"),
+        format!("- 12-23 14:50 T2 merged {long}"),
+    ];
+    let out = board_open_of(&board);
+    assert_shows(&out, &whole.each_ref().map(String::as_str), &[]);
+    assert_shows(
+        &out,
+        &[
+            "- 12-22 09:20 T1 second look",
+            "… (line 12)",
+            "- held for user: the logo",
+            "- 12-23 10:00 eta: ~12:00",
+            "- 12-23 10:01 presence: here",
+            "line 27: ## Later section",
+            "22 more: board lines",
+            "T1: line 11",
+            "4 superseded",
+            "3 of finished tasks",
+            "holds for the user among them: line 16",
+            "grep -n <task> 02_tasks.md",
+        ],
+        &["older plan", "older detail", "~10:00", "away", "first look", "waiting on", "checkpoint", "the push", "T2 blocked", "undashed plan"],
+    );
+}
+
+#[test]
+fn board_open_prints_the_newest_decisions_and_names_the_lines_of_the_others() {
+    let mut board = TWO_TASKS.to_string();
+    (10..30).for_each(|m| board += &format!("- 09:{m} user chose colour {m} {}\n", "y".repeat(300)));
+    board += "- 10:00 D7 holds for T1\n- 10:01 USER-3 closed with T2\n- 10:02 T1 step\n- 11:00 resume: plan\n";
+    let out = board_open_of(&board);
+    assert_shows(
+        &out,
+        &["colour 29", "colour 16", "D7 holds for T1", "… (line 26)", "6 more: board lines 7, 8, 9, 10, 11, 12", "1 of finished tasks"],
+        &["colour 15", "USER-3", &"y".repeat(201)],
+    );
+}
+
+#[test]
+fn board_open_keeps_the_lines_after_a_blank_one_with_their_note() {
+    let out = board_open_of(&format!("{TWO_TASKS}- 09:00 a\n\n  T1 held detail\n- 10:00 resume: plan\n\n  step one\n\n\n- 10:01 b\n"));
+    assert_shows(&out, &["- 09:00 a\n\n  T1 held detail\n", "- 10:00 resume: plan\n\n  step one\n", "- 10:01 b"], &[]);
+}
+
+#[test]
+fn board_open_names_rows_without_a_status() {
+    let side = "| ID | Files |\n|---|---|\n| T1 | a |\n| T8 | b |\n";
+    let out = board_open_of(&format!("{side}\n{TWO_TASKS}"));
+    assert_shows(&out, &["line 4: | T8 | b |", "1 open rows, 1 finished rows"], &["line 3:"]);
+    let out = board_open_of(side);
+    assert_shows(&out, &["no task table found", "line 3: | T1 | a |", "line 4: | T8 | b |"], &["open rows,"]);
+}
+
+#[test]
+fn board_open_stays_short_on_a_long_board() {
+    let mut board = "| ID | Task | Status | Rounds |\n|---|---|---|---|\n".to_string();
+    (1..60).for_each(|n| board += &format!("| T{n} | {} | in progress, step {n} | 0 |\n", "z".repeat(500)));
+    board += "\n## Notes\n- 08:59 held for user: the logo\n";
+    (0..400).for_each(|n| board += &format!("- 09:{:02} opened worktree ../w{n} {}\n", n % 60, "w".repeat(300)));
+    (0..200).for_each(|n| board += &format!("- standing {n} {}\n", "s".repeat(300)));
+    board += "- 11:00 resume: plan\n";
+    (0..200).for_each(|n| board += &format!("- 11:{:02} later {n} {}\n", n % 60, "v".repeat(300)));
+    let out = board_open_of(&board);
+    assert!(out.len() < 32_000, "{} bytes", out.len());
+    assert_shows(
+        &out,
+        &["| T59 | ", "| in progress, step 59 |", "held for user: the logo", "- 11:00 resume: plan", "later 199", "standing 199", "400 older timeline"],
+        &["later 0 ", "standing 0 ", "../w399"],
+    );
+}
+
+#[test]
+fn board_open_says_what_is_wrong_with_a_row_or_the_file() {
+    let board = format!("{TWO_TASKS}- 10:00 resume: plan\n  T3 first\n").replace("| T2 | two | done |", "| T2 | two | done (push held) |");
+    let out = board_open_of(&board.replace('\n', "\r\n"));
+    assert_shows(&out, &["done (push held)", "(status unclear, read as open)", "- 10:00 resume: plan\n  T3 first\n", "2 open rows"], &["\r"]);
+    let t = Tmp::new();
+    let run = || {
+        let out = script("rule-checks.sh").arg("board-open").arg(t.path()).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (code, said) = run();
+    assert!(code == Some(64) && said.contains(&*t.path().join("02_tasks.md").to_string_lossy()), "{said}");
+    fs::create_dir(t.path().join("02_tasks.md")).unwrap();
+    let (code, said) = run();
+    assert!(code == Some(1) && said.contains("board-open:") && said.contains("02_tasks.md"), "{said}");
+}
+
+#[test]
+fn board_open_finds_notes_in_any_section() {
+    let table = "| ID | Task | Status |\n|---|---|---|\n| T1 | one | todo |\n";
+    let notes = "- 09:00 T1 older\n- 09:30 T1 old\n- resume (10:00 (leader), hand-off): the plan\n  step one\n- 10:05 after it\n";
+    for board in [
+        format!("# Board\nintro prose\n{table}\n{notes}"),
+        format!("# Board\nintro prose\n{table}\n## Notes\n- 08:00 begun\n\n## Added during the run\n{notes}"),
+    ] {
+        let out = board_open_of(&board);
+        assert_shows(
+            &out,
+            &["the `resume:` note:\n- resume (10:00 (leader), hand-off): the plan\n  step one\n", "- 10:05 after it", "intro prose", "T1 old", "T1: line"],
+            &["T1 older", "no `resume:` note"],
+        );
+        assert_eq!(out.matches("- 10:05 after it").count(), 1, "{out}");
+    }
+    let out = board_open_of(&format!("{table}\n## Resume 12-02\nstep\n\n## Notes\n- 09:00 resume (new session). phase0: ok (all): yes\n"));
+    assert_shows(&out, &["line 5: ## Resume 12-02", "no `resume:` note"], &[]);
+}
+
+#[test]
+fn board_open_leaves_columns_out_of_many_rows() {
+    let mut board = "| ID | Task | Rules | Files | Depends on | Status |\n|---|---|---|---|---|---|\n".to_string();
+    (1..40).for_each(|n| board += &format!("| T{n} | {} | COST | src/{} | T0 | fix |\n", "z".repeat(80), "f".repeat(80)));
+    let out = board_open_of(&board);
+    assert_shows(&out, &["| ID | Task | Depends on | Status |", "| T0 | fix |", "columns left out: rules, files"], &["src/", "COST"]);
+}
+
+#[test]
+fn compact_board_reads_dated_notes_and_keeps_a_note_in_one_piece() {
+    let t = Tmp::new();
+    let ws = t.path();
+    let board = "| ID | Status |\n|---|---|\n| T1 | done |\n| T2 | fix |\n\n## Notes\n- 12-22 09:00 resume: old\n- 12-22 09:10 T1 done\n\n  \
+                 its detail\n- 12-22 09:11 T2 fix\n- 12-22 09:12 held for user: T1 logo\n- 12-23 09:00 resume: new\n- 12-23 09:10 T1 closed\n";
+    fs::write(ws.join("02_tasks.md"), board).unwrap();
+    let out = script("rule-checks.sh").arg("compact-board").arg(ws).arg("1").output().unwrap();
+    assert!(text(&out).contains("moved 2 of 7 notes"), "{}", text(&out));
+    let kept = fs::read_to_string(ws.join("02_tasks.md")).unwrap();
+    assert_shows(&kept, &["T1 logo", "resume: new"], &["resume: old", "T1 done", "its detail"]);
 }
 
 #[test]

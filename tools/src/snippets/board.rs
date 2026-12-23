@@ -633,20 +633,22 @@ pub(super) const LATEST: [&str; 6] = ["eta", "presence", "hand-off", "resume", "
 /// The notes between the lines of a `## Notes` section, each with its kind and key; the pointer to the log is no note.
 pub(super) fn note_blocks<'a>(lines: &'a [&'a str]) -> Vec<(Kind, Option<String>, &'a [&'a str])> {
     static RES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
-        let keyed = r"^- (?:\d\d:\d\d )?(?:(resume add|eta|presence|hand-off|resume|running)(?: add)?:|(TEAM_BIN)=)";
-        let pinned = r"(?i)^- (?:\d\d:\d\d )?(phase0:|Needs your decision|waiting on user|held for (?:the )?user)";
-        [TIMED, POINTER, keyed, pinned].map(re)
+        let keyed = format!(r"^(?:- )?(?:{STAMP} )?(?:(resume add|eta|presence|hand-off|resume|running)(?: add)?(?: \((?:[^()]|\([^()]*\))*\))?:|(TEAM_BIN)=)");
+        let pinned = format!(r"(?i)^- (?:{STAMP} )?(phase0:|Needs your decision|waiting on user|held for (?:the )?user)");
+        [&timed_head(), POINTER, &keyed, &pinned].map(re)
     });
     let [timed_re, pointer_re, keyed_re, pinned_re] = &*RES;
     let mut blocks = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let mut j = i + 1;
-        while j < lines.len()
-            && (lines[j].starts_with(' ') || lines[j].starts_with('\t'))
-            && !lines[j].trim().is_empty()
-        {
-            j += 1;
+        // a blank line ends a note only when no indented line follows
+        while !lines[i].trim().is_empty() {
+            let Some(next) = (j..lines.len()).find(|&n| !lines[n].trim().is_empty()) else { break };
+            if !lines[next].starts_with([' ', '\t']) {
+                break;
+            }
+            j = next + 1;
         }
         let head = lines[i];
         let body = &lines[i..j];
@@ -668,7 +670,13 @@ pub(super) fn note_blocks<'a>(lines: &'a [&'a str]) -> Vec<(Kind, Option<String>
     blocks
 }
 
-const TIMED: &str = r"^- ([01]\d|2[0-3]):[0-5]\d\b";
+/// The time a note opens with, a date before it at most: `14:05`, `12-23 14:05`.
+const STAMP: &str = r"(?:(?:\d{4}-)?\d\d-\d\d )?(?:[01]\d|2[0-3]):[0-5]\d";
+
+fn timed_head() -> String {
+    format!(r"^- {STAMP}\b")
+}
+
 const POINTER: &str = r"^- log: (\d+) earlier notes in 02_tasks-log\.md";
 
 /// Matches a text that names one of the task IDs as a whole word; None without IDs.
@@ -752,7 +760,7 @@ fn compact(args: &[String], logged: &mut dyn FnMut()) -> i32 {
                 .and_then(|k| last.get(k))
                 .is_some_and(|&l| n != l && !(key.as_deref() == Some("running") && names(body)))
         };
-        if go {
+        if go && body[0].starts_with("- ") {
             moved.push(n);
         }
     }
@@ -764,7 +772,7 @@ fn compact(args: &[String], logged: &mut dyn FnMut()) -> i32 {
         return 0;
     }
 
-    let (timed_re, pointer_re) = (re(TIMED), re(POINTER));
+    let (timed_re, pointer_re) = (re(&timed_head()), re(POINTER));
     let mut before = 0u64;
     for l in &lines[notes + 1..end] {
         if let Ok(Some(c)) = pointer_re.captures(l) {
@@ -846,8 +854,8 @@ fn compact(args: &[String], logged: &mut dyn FnMut()) -> i32 {
     0
 }
 
-/// `board-open <board>`: what a session that takes the run over acts on. Prints to stdout and changes nothing; a note it
-/// cannot place is printed, not left out.
+/// `board-open <board>`: what a session that takes the run over acts on. Prints to stdout and changes nothing; the last
+/// lines name what was left out and the board lines where it stands.
 pub fn board_open(args: &[String]) -> i32 {
     let board = match arg(args, 0, "board-open <board>") {
         Ok(b) => b,
@@ -861,86 +869,217 @@ pub fn board_open(args: &[String]) -> i32 {
         }
     };
     let lines: Vec<&str> = text.lines().collect();
-    let Rows { rows, unread, maybe, .. } = board_rows(&lines);
-    let rows: Vec<Row> = rows.into_iter().filter(|r| r.status.is_some()).collect();
+    let Rows { rows, has_status, unread, maybe, .. } = board_rows(&lines);
+    let (rows, beside): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|r| r.status.is_some());
     let (over, open): (Vec<&Row>, Vec<&Row>) = rows.iter().partition(|r| r.finished());
-    println!("open rows:");
+    if has_status {
+        println!("open rows:");
+    } else {
+        println!("no task table found (one with the columns ID and Status)");
+    }
+    let long = open.iter().map(|r| lines[r.line].len()).sum::<usize>() > 3000;
+    let many = long && open.len() > 20;
     let mut header = None;
     for row in &open {
+        let head = names_of(&cells(lines[row.header], table_line(lines[row.header])));
+        let kept = |name: &str| !many || KEPT.iter().any(|k| name.starts_with(k));
         if header.replace(row.header) != Some(row.header) {
-            println!("{}", lines[row.header].trim());
+            println!("{}", if many { narrow(lines[row.header], &head, &kept) } else { lines[row.header].trim().to_string() });
+            let out: Vec<&str> = head.iter().map(String::as_str).filter(|h| !kept(h)).collect();
+            if !out.is_empty() {
+                println!("(columns left out: {})", out.join(", "));
+            }
         }
-        println!("{}", lines[row.line].trim());
-    }
-    let mut unsure: Vec<usize> = unread.into_iter().map(|(n, _)| n).chain(maybe).collect();
-    unsure.sort_unstable();
-    unsure.dedup();
-    if !unsure.is_empty() {
-        println!("\nlines that may be tasks and are no row (`prune-archives --close` says how to fix them):");
-        unsure.iter().for_each(|&n| println!("line {}: {}", n + 1, lines[n].trim()));
-    }
-    let notes = notes_of(&lines);
-    let beside = lines.iter().enumerate().filter(|(n, l)| {
-        !(notes.contains(n) || l.trim().is_empty() || l.starts_with('#') || table_line(l) || unsure.contains(n))
-            && !rows.iter().any(|r| r.line == *n)
-    });
-    let beside: Vec<&str> = beside.map(|(_, l)| *l).collect();
-    if !beside.is_empty() {
-        println!("\nother text of the board:");
-        beside.iter().take(20).for_each(|l| println!("{l}"));
-        if beside.len() > 20 {
-            println!("({} more lines)", beside.len() - 20);
-        }
+        let line = if long && row.fits { narrow(lines[row.line], &head, &kept) } else { lines[row.line].trim().to_string() };
+        let doubt = match row.doubt() {
+            Some(_) if !row.fits => "  (cells do not fit the header)",
+            Some(_) => "  (status unclear, read as open)",
+            None => "",
+        };
+        println!("{line}{doubt}");
     }
 
-    let blocks = note_blocks(&lines[notes]);
-    let blocks: Vec<_> = blocks.into_iter().filter(|(_, _, body)| !body[0].trim().is_empty()).collect();
+    let strays = beside.iter().filter(|r| !rows.iter().any(|t| t.id == r.id)).map(|r| r.line);
+    let unsure: BTreeSet<usize> = unread.into_iter().map(|(n, _)| n).chain(maybe).chain(strays).collect();
+    let named = |n: &usize| (*n, format!("line {}: {}", n + 1, short(lines[*n].trim(), *n, 200)));
+    section("lines that may be tasks and are no row", unsure.iter().map(named).collect(), 20);
+    let notes = notes_of(&lines);
+    // notes stand in other sections too, so every line that is no heading, table or row is read as one
+    let noted: Vec<&str> = (0..lines.len())
+        .map(|n| {
+            let row = rows.iter().chain(&beside).any(|r| r.line == n);
+            let apart = !notes.contains(&n) && (lines[n].starts_with('#') || table_line(lines[n]));
+            if row || apart || unsure.contains(&n) { "" } else { lines[n] }
+        })
+        .collect();
+    let mut blocks = note_blocks(&noted);
+    blocks.retain(|(_, _, body)| body.iter().any(|l| !l.trim().is_empty()));
+    let line_of = |body: &[&str]| (body.as_ptr() as usize - noted.as_ptr() as usize) / size_of::<&str>();
+    let prose = |(_, key, body): &(Kind, Option<String>, &[&str])| {
+        key.is_none() && !body[0].starts_with("- ") && !notes.contains(&line_of(body))
+    };
+    let other = blocks.iter().filter(|b| prose(b)).flat_map(|(_, _, body)| {
+        let at = line_of(body);
+        body.iter().enumerate().filter(|(_, l)| !l.trim().is_empty()).map(move |(i, l)| (at + i, short(l, at + i, 200)))
+    });
+    // the head of the board says what it is, so this section keeps its first lines
+    section_from("other text of the board", other.collect(), 8, true);
+    let headings = (0..lines.len()).filter(|&n| lines[n].starts_with("## ") && lines[n].trim() != "## Notes");
+    section("sections of the board", headings.map(|n| (n, format!("line {}: {}", n + 1, short(lines[n], n, 80)))).collect(), 12);
+    blocks.retain(|b| !prose(b));
+
     let last = |key: &str| blocks.iter().rposition(|(_, k, _)| k.as_deref() == Some(key));
     let resume = last("resume");
     let timed: Vec<usize> = (0..blocks.len()).filter(|&n| blocks[n].0 == Kind::Timed).collect();
-    let newest = timed.len().saturating_sub(10);
-    let of_open = naming(open.iter().map(|r| r.id.as_str()));
+    let newest = &timed[timed.len().saturating_sub(10)..];
     let of_over = naming(over.iter().map(|r| r.id.as_str()));
+    let of_open = naming(open.iter().map(|r| r.id.as_str()));
     let names = |ids: &Option<Regex>, body: &str| ids.as_ref().is_some_and(|re| matches(re, body));
-    let marker = re(r"(?i)bug candidate|blocked|known-red|worktree|\bheld\b|waiting|needs (?:the )?user|relaxed|uncommitted");
-    let (mut standing, mut newer, mut left) = (Vec::new(), Vec::new(), 0);
+    let after = |n: usize| resume.map_or(newest.contains(&n), |r| n > r);
+    let past: Vec<(String, Vec<usize>)> = open
+        .iter()
+        .map(|row| {
+            let id = naming([row.id.as_str()]);
+            let of = timed.iter().copied().filter(|&n| !after(n) && names(&id, &blocks[n].2.join("\n")));
+            (row.id.clone(), of.collect())
+        })
+        .collect();
+    let latest: BTreeSet<usize> = past.iter().filter_map(|(_, of)| of.last().copied()).collect();
+    let hold = re(r"(?i)\b(held for (the )?user|blocked: needs user|waiting on user|needs your decision)\b");
+    let decision = re(r"\b(?:USER|REQ)-\d+|\bD\d+\b|\b[Uu]ser (?:has )?(?:chose|decided|approved|wants)\b");
+    let marker = re(r"(?i)\bbug candidate\b|\bworktree route\b|\bmerged unfinished\b");
+    let (mut held, mut decided, mut standing, mut newer) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut superseded, mut finished, mut older, mut settled) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut shown = BTreeSet::new();
+    let mut plan = Vec::new();
     for (n, (kind, key, body)) in blocks.iter().enumerate() {
-        let body = body.join("\n");
-        let after = resume.map_or(timed[newest..].contains(&n), |r| n > r);
-        let superseded = match key.as_deref() {
-            Some("resume add") => resume.is_some_and(|r| n < r),
-            Some(key) => LATEST.contains(&key) && last(key) != Some(n),
-            None => false,
+        let at = line_of(body);
+        let whole = body.join("\n").trim_end().to_string();
+        let cut = |max| {
+            let kept = body.iter().take(4).enumerate().map(|(i, l)| short(l, at + i, max)).collect::<Vec<_>>().join("\n");
+            let more = if body.len() > 4 { format!("\n  … (to line {})", at + body.len()) } else { String::new() };
+            (at, kept.trim_end().to_string() + &more)
         };
-        if *kind == Kind::Timed && after {
-            newer.push(body);
-        } else if superseded
-            || (!matches(&marker, &body)
-                && match kind {
-                    Kind::Pinned => false,
-                    Kind::Timed => true,
-                    Kind::Note => key.is_none() && names(&of_over, &body) && !names(&of_open, &body),
-                })
-        {
-            left += 1;
+        let of_finished = names(&of_over, &whole) && !names(&of_open, &whole);
+        let holds = matches(&hold, body[0]);
+        let current = match key.as_deref() {
+            Some("resume add") => resume.is_none_or(|r| n > r),
+            Some(key) => last(key) == Some(n),
+            None => true,
+        };
+        if !current {
+            superseded.push(at);
+        } else if key.as_deref().is_some_and(|k| k.starts_with("resume")) {
+            plan.push(whole);
+        } else if key.is_some() || body[0].contains("phase0:") {
+            standing.push(cut(200));
+        } else if *kind == Kind::Timed && after(n) {
+            newer.push((at, whole));
+        } else if of_finished {
+            finished.push(at);
+            settled.extend(holds.then_some(at));
+        } else if holds {
+            held.push((at, whole));
+        } else if *kind == Kind::Timed && matches(&decision, &whole) {
+            decided.push(cut(200));
+        } else if *kind != Kind::Timed || latest.contains(&n) || matches(&marker, &whole) {
+            standing.push(cut(200));
         } else {
-            standing.push(body);
+            older.push(at);
+            continue;
+        }
+        shown.insert(n);
+    }
+    let all = held.len();
+    section("held for the user", held, all);
+    section("standing notes, and the newest older note of each open task", standing, 12);
+    section("older notes with a decision of the user", decided, 15);
+    match resume {
+        Some(_) => println!("\nthe `resume:` note:\n{}", plan.join("\n")),
+        None => println!("\nno `resume:` note"),
+    }
+    let title = if resume.is_some() { "newer than the `resume:` note, which may be stale" } else { "the newest timeline notes" };
+    section(title, newer, 12);
+
+    println!("\nleft out (the rest of a task: grep -n <task> 02_tasks.md):");
+    for (id, of) in &past {
+        let of: Vec<usize> = of.iter().filter(|n| !shown.contains(n)).map(|&n| line_of(blocks[n].2)).collect();
+        if !of.is_empty() {
+            println!("{id}: {}", places(&of));
         }
     }
-    println!("\nstanding notes:");
-    standing.iter().for_each(|b| println!("{b}"));
-    match resume {
-        Some(_) if newer.is_empty() => {}
-        Some(_) => println!("\nnewer than the `resume:` note, which may be stale:"),
-        None => println!("\nno `resume:` note; the newest timeline notes:"),
+    let counts = [(&superseded, "superseded"), (&finished, "of finished tasks"), (&older, "older timeline")];
+    let counts: Vec<String> = counts
+        .iter()
+        .map(|(at, what)| match (at.first(), at.last()) {
+            (Some(a), Some(b)) => format!("{} {what} (lines {}-{})", at.len(), a + 1, b + 1),
+            _ => format!("0 {what}"),
+        })
+        .collect();
+    println!("notes: {}", counts.join(", "));
+    if !settled.is_empty() {
+        println!("holds for the user among them: {}", places(&settled));
     }
-    newer.iter().for_each(|b| println!("{b}"));
-    println!(
-        "\nboard-open: {} open rows, {} finished rows and {left} notes left out (superseded, older timeline, finished tasks)",
-        open.len(),
-        over.len()
-    );
+    if has_status {
+        println!("board-open: {} open rows, {} finished rows left out", open.len(), over.len());
+    }
     0
+}
+
+/// `line 3`, or the numbers of several board lines; a long list by its newest ones and where the others begin.
+fn places(at: &[usize]) -> String {
+    let (old, new) = at.split_at(at.len().saturating_sub(12));
+    let new: Vec<String> = new.iter().map(|n| (n + 1).to_string()).collect();
+    let old = old.first().map_or(String::new(), |a| format!("{} from {} on, then ", old.len(), a + 1));
+    format!("line{} {old}{}", if at.len() > 1 { "s" } else { "" }, new.join(", "))
+}
+
+fn section(title: &str, items: Vec<(usize, String)>, cap: usize) {
+    section_from(title, items, cap, false);
+}
+
+/// Prints the newest `cap` items under the title, or the first ones, and names the board lines of the others.
+fn section_from(title: &str, mut items: Vec<(usize, String)>, cap: usize, first: bool) {
+    if items.is_empty() {
+        return;
+    }
+    let more = items.len().saturating_sub(cap);
+    let rest: Vec<_> = if first { items.split_off(items.len() - more) } else { items.drain(..more).collect() };
+    println!("\n{title}:");
+    items.iter().for_each(|(_, text)| println!("{text}"));
+    if more > 0 {
+        println!("{more} more: board {}", places(&rest.iter().map(|(at, _)| *at).collect::<Vec<_>>()));
+    }
+}
+
+/// A line of the board, cut at `max` characters with its number.
+fn short(line: &str, at: usize, max: usize) -> String {
+    match line.char_indices().nth(max) {
+        Some((end, _)) => format!("{}… (line {})", &line[..end], at + 1),
+        None => line.to_string(),
+    }
+}
+
+/// The columns a long table of open rows keeps.
+const KEPT: [&str; 8] = ["id", "task", "title", "owner", "depend", "status", "round", "qp"];
+
+/// The `kept` cells of a row, its ID and Status whole, its Task cut at 60 characters and each other one at 40.
+fn narrow(line: &str, head: &[String], kept: &dyn Fn(&str) -> bool) -> String {
+    let masked = line.replace("\\|", "\0\0");
+    let name = |i: usize| head.get(i).map_or("", String::as_str);
+    let cells = cells(&masked, table_line(line)).into_iter().enumerate().filter(|(i, _)| kept(name(*i))).map(|(i, (at, cell))| {
+        let text = line[at..at + cell.len()].trim();
+        let max = match name(i) {
+            "id" | "status" => usize::MAX,
+            "task" | "title" => 60,
+            _ => 40,
+        };
+        match text.char_indices().nth(max) {
+            Some((end, _)) => format!("{}…", &text[..end]),
+            _ => text.to_string(),
+        }
+    });
+    format!("| {} |", cells.collect::<Vec<_>>().join(" | "))
 }
 
 #[cfg(test)]
