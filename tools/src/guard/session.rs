@@ -850,10 +850,47 @@ fn agent_stopped(log: &str, restarted: i64) -> R<bool> {
     Ok(contains(last, b"[Request interrupted"))
 }
 
-/// A running agent: its description (a value that is not text makes Python's join raise) and its meta.
+/// A running agent: its description (a value that is not text makes Python's join raise), its meta and its own
+/// transcript ('' for a Workflow run).
 pub struct Running {
     pub name: Value,
     pub meta: Value,
+    pub log: String,
+}
+
+/// The description and the transcript of every agent of type `kind` this session spawned, finished ones included.
+pub fn spawned_agents(transcript: &str, kind: &str) -> R<Vec<(String, String)>> {
+    let folder = py::join(py::drop_tail_chars(transcript, 6), "subagents");
+    let mut out = Vec::new();
+    for name in py::listdir(&folder)? {
+        let Some(id) = name.strip_suffix(".meta.json") else {
+            continue;
+        };
+        let text = py::read_text(&py::join(&folder, &name)).map_err(|_| Fail)?;
+        let meta: Value = serde_json::from_str(&text).map_err(|_| Fail)?;
+        if py::is_str(meta.get("agentType"), kind) {
+            let log = py::join(&folder, &format!("{id}.jsonl"));
+            out.push((py::str_of_or_empty(meta.get("description")), log));
+        }
+    }
+    Ok(out)
+}
+
+/// The brief an agent was spawned with: the first message of its transcript, or ''.
+pub fn agent_brief(log: &str) -> String {
+    let mut line = Vec::new();
+    if let Ok(file) = std::fs::File::open(log) {
+        let _ = std::io::BufRead::read_until(&mut std::io::BufReader::new(file), b'\n', &mut line);
+    }
+    let entry: Value = serde_json::from_slice(&line).unwrap_or_default();
+    match entry.pointer("/message/content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => {
+            let texts = parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str));
+            texts.collect::<Vec<_>>().join("\n")
+        }
+        _ => String::new(),
+    }
 }
 
 /// Background agents of this session whose run has not finished (from the subagents' meta files; an agent the
@@ -894,6 +931,7 @@ pub fn running_agents(transcript: &str) -> R<Vec<Running>> {
             out.push(Running {
                 name,
                 meta: meta.clone(),
+                log,
             });
         }
     }
@@ -915,6 +953,7 @@ pub fn running_work(data: &Data, transcript: &str) -> R<Vec<Running>> {
             out.push(Running {
                 name: Value::String(format!("workflow {name}")),
                 meta: task.clone(),
+                log: String::new(),
             });
         }
     }
@@ -1440,7 +1479,8 @@ pub fn plain_words(text: &str) -> Vec<String> {
 pub const HANDOFF_REASON: &str = concat!(
     "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~250k, and no agent runs, ",
     "so this is the point for a hand-off before the automatic summary near ~365k drops the rules. Update the board ",
-    "and write its `resume:` note (the next step, open questions, what is uncommitted), then "
+    "and write its `resume:` note (dev-team `references/hand-off.md` §1; built or in-review tasks that need a new agent ",
+    "first), then "
 );
 pub const HANDOFF_PLAIN: &str = concat!(
     "end the turn telling the user, in their language, to type `/clear` and then `/ai-dev-team:on continue`. If the work cannot stop here, say why in one line and go ",
@@ -1499,11 +1539,18 @@ pub fn handoff_nudge(data: &Data, transcript: &str, out: &mut Out) -> R<bool> {
     Ok(true)
 }
 
+/// What a leader that may start nothing new does first.
+pub const RESUME_AGENTS: &str = concat!(
+    "SendMessage is not refused, so resume the agent it already has: its developer for the fix round, its reviewer or ",
+    "qc for the verdict, its prepared qc for `QC T<id>`. Not one that is itself past ~250k tokens or returned ",
+    "`HANDOVER` (COST-16; sizes: `\"{bin}/rule-checks.sh\" agent-context \"{root}\" 1440`)."
+);
 pub const DRAIN_REASON: &str = concat!(
     "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~320k, so the run drains ",
-    "for a hand-off: no new agent is spawned. Let the running agents finish (answer them with SendMessage, record ",
-    "their results on the board); once none runs, the turn end brings the hand-off. The task you meant to start ",
-    "goes on the board for the next session."
+    "for a hand-off: no new agent is spawned. First, a task that is built or in review goes on now where an agent for ",
+    "it exists: {resume} Work of such a task that truly needs a new agent goes first in the board's `resume:` ",
+    "note (dev-team `references/hand-off.md` §1), a new task after it. Record the ",
+    "running agents' results on the board; once none runs, the turn end brings the hand-off."
 );
 
 /// A leader past DRAIN_LIMIT spawns no new agent, so the running ones drain and the hand-off can come. Not when

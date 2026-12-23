@@ -19,7 +19,8 @@
 //! ones drain (dev-team Phase 0 step 7); under the launcher it starts no new Workflow run and no developer for a board
 //! task without notes from ~250k on, until that reminder. In a launcher
 //! session its `🔄` message makes the guard ask the launcher for a fresh session, and the hang-up state moves along.
-//! Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed, a final report (`🏁`)
+//! Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed, once per task one while a
+//! developer builds a board task no qc was spawned for (Phase 4 step 1, COST-19), a final report (`🏁`)
 //! sent without the end-of-run `rule-checks.sh end-clean --fix` since the previous one (COST-22), one sent with every
 //! board row finished and `memory/history.md` not written since the previous one, with rows left whose status does not
 //! read as finished or open, or with a second board left that it does not name (COST-22), and a final report (`🏁`)
@@ -244,6 +245,19 @@ pub fn patterns() -> Vec<(&'static str, &'static pyre::Re)> {
         ("GUARDED_VAR", &shell::GUARDED_VAR),
         ("ANY_VAR", &shell::ANY_VAR),
         ("NAMED_VAR", &shell::NAMED_VAR),
+        ("OTHER_MODE", &rules::OTHER_MODE),
+        ("OTHER_MODE_BRIEF", &rules::OTHER_MODE_BRIEF),
+        ("SINGLE_VERIFIER", &rules::SINGLE_VERIFIER),
+        ("NO_QC_SLOT", &rules::NO_QC_SLOT),
+        ("LIGHT_ROUTE", &rules::LIGHT_ROUTE),
+        ("NOT_YET", &rules::NOT_YET),
+        ("QC_PREPARED", &rules::QC_PREPARED),
+        ("SPAWNED", &rules::SPAWNED),
+        ("QC_WORD", &rules::QC_WORD),
+        ("QC_AT_WORK", &rules::QC_AT_WORK),
+        ("QC_LATER", &rules::QC_LATER),
+        ("SIGN_OFF", &rules::SIGN_OFF),
+        ("MAX_VERIFIERS", &rules::MAX_VERIFIERS),
         ("IN_PLACE", &rules::IN_PLACE),
         ("GIT_WRITES", &rules::GIT_WRITES),
         ("PY_HEREDOC", &rules::PY_HEREDOC),
