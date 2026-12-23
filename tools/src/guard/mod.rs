@@ -18,8 +18,14 @@
 //! off, and past ~320k spawns no new agent so the running ones drain (dev-team Phase 0 step 7): in a launcher
 //! session its `🔄` message makes the guard ask the launcher for a fresh session, and the hang-up state moves along.
 //! Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed, a final report (`🏁`)
-//! sent without the end-of-run `rule-checks.sh end-clean --fix` since the previous one (COST-22), and a final report
-//! (`🏁`) while this project's team Chrome still runs (COST-5). Any error lets the call through.
+//! sent without the end-of-run `rule-checks.sh end-clean --fix` since the previous one (COST-22), one sent with every
+//! board row finished and `memory/history.md` not written since the previous one or a second board left that it does
+//! not name (COST-22), and a final report (`🏁`) while this project's team Chrome still runs (COST-5); each of these
+//! checks sends a report back at most three times, whatever its wording. A leader spawns no team agent while an
+//! archive stands that no `prune-archives` or `end-clean --fix` run of the session on this project followed, or while
+//! an unfinished close or a second board nothing else uses is left, and nobody creates a second board file beside
+//! `02_tasks.md` or sets a test switch of the clean-up (COST-22). An `rm` path built from an unguarded variable or
+//! `$(…)`, which Claude Code stops with a prompt, is denied (BASE-13). Any error lets the call through.
 //!
 //! Team sessions only, but for the accounts, memory and hang-up rules below: repositories without a team workspace,
 //! and every session that is not a team session, are left alone - nothing is denied and no note is added. A team
@@ -61,6 +67,7 @@
 //! Outputs, state files and the cases where a malformed input lets the call through follow Python's string, path,
 //! `re` and `json` rules, which the hooks module and the launcher rely on too; `py` and `pyre` provide them.
 
+pub mod notes;
 pub mod py;
 pub mod pyre;
 pub mod rules;
@@ -224,6 +231,13 @@ pub fn patterns() -> Vec<(&'static str, &'static pyre::Re)> {
         ("HANGUP_OFF", &session::HANGUP_OFF),
         ("SESSION_ID", &session::SESSION_ID),
         ("END_CLEAN_CALL", &session::END_CLEAN_CALL),
+        ("PRUNE_CALL", &session::PRUNE_CALL),
+        ("ARCHIVE_STAMP", &session::ARCHIVE_STAMP),
+        ("CLEAN_SWITCH", &rules::CLEAN_SWITCH),
+        ("ROLE_NOTE", &notes::ROLE_NOTE),
+        ("GUARDED_VAR", &shell::GUARDED_VAR),
+        ("ANY_VAR", &shell::ANY_VAR),
+        ("NAMED_VAR", &shell::NAMED_VAR),
         ("IN_PLACE", &rules::IN_PLACE),
         ("GIT_WRITES", &rules::GIT_WRITES),
         ("PY_HEREDOC", &rules::PY_HEREDOC),

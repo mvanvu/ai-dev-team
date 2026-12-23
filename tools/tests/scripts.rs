@@ -938,6 +938,473 @@ fn end_clean_fix_deletes_ignored_build_output_and_big_qa_artifacts_only() {
     }
 }
 
+fn put(path: PathBuf, body: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+}
+
+/// A repository under a path with a space, its team folder and the ignore lines the resolve snippet writes.
+fn archive_repo(t: &Tmp) -> (PathBuf, PathBuf) {
+    let repo = t.path().join("my repo");
+    let state = repo.join(".ai-dev-team");
+    put(
+        state.join(".gitignore"),
+        "**/qa-artifacts/\n**/*.png\n**/.task-base/\n",
+    );
+    git(t.path(), &["init", "-q", "my repo"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "init"]);
+    (repo, state)
+}
+
+fn generated(archive: &Path) {
+    put(archive.join("qa-artifacts/T1/big one.bin"), "x");
+    put(archive.join(".task-base/T1"), "x");
+    put(archive.join("shots/a b.png"), "x");
+}
+
+fn prune(t: &Tmp, args: &[&std::ffi::OsStr]) -> Output {
+    script("rule-checks.sh")
+        .args(args)
+        .env("AI_DEV_TEAM_LOCK", t.path().join("heavy.lock"))
+        .env("AI_DEV_TEAM_SLOTS", "1")
+        .env("AI_DEV_TEAM_ARCHIVE_SETTLE_MIN", "0")
+        .env("AI_DEV_TEAM_PROC_SCAN", "0")
+        .output()
+        .unwrap()
+}
+
+const ROWS: &str = "| ID | Task | Status |\n|---|---|---|\n| T1 | a | done |\n| T2 | b | todo |\n";
+
+#[test]
+fn prune_archives_clears_every_closed_batch_in_one_run() {
+    let t = Tmp::new();
+    let (repo, state) = archive_repo(&t);
+    let archive = |n: usize| state.join(format!("workspace_2025010{n}-1000"));
+    for n in 1..=8 {
+        put(archive(n).join("02_tasks.md"), &format!("board {n}\n"));
+    }
+    put(archive(1).join("01_spec.md"), "# Spec: Order list — filters\n\n## Goal\nx\n");
+    put(archive(1).join("02_tasks.md"), ROWS);
+    put(archive(1).join("02_tasks-polish.md"), ROWS);
+    put(archive(2).join("01_spec.md"), "# Danh sách đơn hàng\n\n## Goal\nFilter orders\n");
+    put(archive(3).join("01_spec.md"), "\n## Goal\n\nExport the monthly report\n");
+    let live = state.join("workspace");
+    put(live.join("02_tasks.md"), ROWS);
+    generated(&live);
+    put(state.join("memory/history.md"), "- 2025-01-04 batch four: `workspace_20250104-1000`.");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "archives"]);
+    put(archive(4).join("02_tasks.md"), "changed after the commit\n");
+    put(archive(5).join("notes/04 dev.md"), "never committed\n");
+    put(archive(6).join("staged.md"), "x");
+    git(&repo, &["add", "."]);
+    put(archive(9).join("a\nb"), "x");
+    for n in 1..=8 {
+        generated(&archive(n));
+    }
+    let outside = t.path().join("outside");
+    put(outside.join("f"), "x");
+    std::os::unix::fs::symlink(&outside, archive(7).join("link")).unwrap();
+    std::os::unix::fs::symlink(&outside, state.join("workspace_20250110-1000")).unwrap();
+    let alike = [
+        "workspace_old/a", "workspace_20250101-1000-2/a", "workspace_20250101-1000.bak/a", "workspace_2025010-1000/a",
+        "workspace_20250111-1000", "xworkspace_20250101-1000/a",
+    ];
+    for name in alike {
+        put(state.join(name), "x");
+    }
+    let run = prune(&t, &["prune-archives".as_ref(), state.as_os_str()]);
+    let out = text(&run);
+    assert_eq!(run.status.code(), Some(0), "{out}");
+    for n in 1..=9 {
+        assert!(!archive(n).exists(), "{n} is left: {out}");
+    }
+    for name in alike.iter().copied().chain(["workspace/02_tasks.md", "workspace/qa-artifacts/T1/big one.bin"]) {
+        assert!(state.join(name).exists(), "{name} is lost: {out}");
+    }
+    assert!(outside.join("f").exists() && state.join("workspace_20250110-1000").is_symlink(), "{out}");
+    let history = fs::read_to_string(state.join("memory/history.md")).unwrap();
+    let lines: Vec<&str> = history.lines().collect();
+    assert_eq!(lines.len(), 9, "{history}");
+    for want in [
+        "- 2025-01-04 batch four: `workspace_20250104-1000`.",
+        "- workspace_20250101-1000: Order list — filters; 2 of 4 rows finished",
+        "- workspace_20250102-1000",
+        "- workspace_20250103-1000: Export the monthly report",
+        "- workspace_20250105-1000",
+    ] {
+        assert!(lines.contains(&want), "{want}: {history}");
+    }
+    let tracked = out.lines().find(|l| l.contains("commit the removal of tracked files")).unwrap_or("");
+    assert!(tracked.contains("workspace_20250101-1000") && !tracked.contains("workspace_20250109-1000"), "{out}");
+    assert!(!out.contains("at most 5"), "{out}");
+    let long = "- 2025-01-09 five lines\n  a\n  b\n  c\n  d\n- 2025-01-10 six lines\n  a\n\n  b\n  c\n  d\n  e\n";
+    let history = history + long;
+    fs::write(state.join("memory/history.md"), &history).unwrap();
+    let again = prune(&t, &["prune-archives".as_ref(), state.as_os_str()]);
+    assert_eq!(again.status.code(), Some(0), "{}", text(&again));
+    assert!(text(&again).contains("an entry of 6 lines (at most 5): - 2025-01-10 six"), "{}", text(&again));
+    assert_eq!(text(&again).matches("at most 5").count(), 1, "{}", text(&again));
+    assert_eq!(fs::read_to_string(state.join("memory/history.md")).unwrap(), history);
+    let keep = prune(&t, &["prune-archives".as_ref(), state.as_os_str(), "1".as_ref()]);
+    assert_eq!(keep.status.code(), Some(64), "a count of archives to keep is no longer read");
+}
+
+#[test]
+fn prune_archives_keeps_an_archive_it_cannot_name_or_that_just_changed() {
+    let t = Tmp::new();
+    let state = t.path().join("no repo/.ai-dev-team");
+    let archive = state.join("workspace_20250101-1000");
+    put(archive.join("02_tasks.md"), ROWS);
+    generated(&archive);
+    let run = || prune(&t, &["prune-archives".as_ref(), state.as_os_str()]);
+    fs::create_dir_all(state.join("memory/history.md")).unwrap();
+    let kept = run();
+    assert_eq!(kept.status.code(), Some(1), "{}", text(&kept));
+    assert!(text(&kept).contains("workspace_20250101-1000: ") && text(&kept).contains("cannot be written"), "{}", text(&kept));
+    assert!(archive.join("qa-artifacts/T1/big one.bin").exists(), "{}", text(&kept));
+    fs::remove_dir_all(state.join("memory")).unwrap();
+
+    put(archive.join("notes.md"), "x");
+    let recent = script("rule-checks.sh").arg("prune-archives").arg(&state).output().unwrap();
+    assert_eq!(recent.status.code(), Some(0), "{}", text(&recent));
+    assert!(text(&recent).contains("next run") && archive.join("02_tasks.md").exists(), "{}", text(&recent));
+    assert!(!state.join("memory/history.md").exists(), "no entry before the archive goes");
+    let done = run();
+    assert!(!archive.exists(), "{}", text(&done));
+    let history = fs::read_to_string(state.join("memory/history.md")).unwrap();
+    assert_eq!(history, "- workspace_20250101-1000: 1 of 2 rows finished\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn prune_archives_keeps_only_a_claude_config_a_process_uses() {
+    let t = Tmp::new();
+    let (_repo, state) = archive_repo(&t);
+    let archive = state.join("workspace_20250101-1000");
+    let qa = archive.join("qa-artifacts/M5");
+    let (env, cwd, open, idle) = (qa.join("env [1]"), qa.join("cwd"), qa.join("open"), qa.join("idle"));
+    for dir in [&env, &cwd, &open, &idle] {
+        put(dir.join(".credentials.json"), "secret-value");
+        put(dir.join("logs/a.log"), "x");
+    }
+    put(archive.join("02_tasks.md"), ROWS);
+    generated(&archive);
+    let sleeper = || {
+        let mut c = cmd("sleep");
+        c.arg("60").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        c
+    };
+    let mut users = [
+        sleeper().env("CLAUDE_CONFIG_DIR", &env).spawn().unwrap(),
+        sleeper().current_dir(&cwd).spawn().unwrap(),
+        sleeper().stdin(fs::File::open(open.join("logs/a.log")).unwrap()).spawn().unwrap(),
+        sleeper().env("CLAUDE_CONFIG_DIR", t.path()).spawn().unwrap(),
+    ];
+    let run = || prune(&t, &["prune-archives".as_ref(), state.as_os_str()]);
+    let busy = run();
+    let out = text(&busy);
+    for user in &mut users {
+        user.kill().unwrap();
+        user.wait().unwrap();
+    }
+    for (dir, name) in [(&env, "env [1]"), (&cwd, "cwd"), (&open, "open")] {
+        assert!(dir.join(".credentials.json").exists() && dir.join("logs/a.log").exists(), "{name}: {out}");
+        assert!(out.contains(&format!("M5/{name}: ")), "{name}: {out}");
+    }
+    for gone in ["qa-artifacts/M5/idle", "qa-artifacts/T1", "02_tasks.md", ".task-base", "shots"] {
+        assert!(!archive.join(gone).exists(), "{gone}: {out}");
+    }
+    assert!(!out.contains("secret-value") && busy.status.code() == Some(0), "{out}");
+    let free = run();
+    assert!(!archive.exists(), "{}", text(&free));
+    let history = fs::read_to_string(state.join("memory/history.md")).unwrap();
+    assert_eq!(history.lines().count(), 1, "{history}");
+}
+
+#[test]
+fn end_clean_prunes_archives_while_a_heavy_command_runs() {
+    let t = Tmp::new();
+    let (repo, state) = archive_repo(&t);
+    let archive = state.join("workspace_20261101-1000");
+    let linked = state.join("workspace_20261102-1000");
+    let outside = t.path().join("outside");
+    put(outside.join("f"), "x");
+    put(archive.join("02_tasks.md"), "board\n");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "archive"]);
+    generated(&archive);
+    fs::create_dir_all(&linked).unwrap();
+    std::os::unix::fs::symlink(&outside, linked.join("qa-artifacts")).unwrap();
+    let live = state.join("workspace/qa-artifacts/T9");
+    put(live.join("home/.claude.json"), "{}");
+    put(live.join("old/b.bin"), "x");
+    let end_clean = |fix: bool| {
+        let mut args = vec!["end-clean".as_ref(), repo.as_os_str()];
+        if fix {
+            args.push("--fix".as_ref());
+        }
+        prune(&t, &args)
+    };
+    let dry = end_clean(false);
+    assert_eq!(dry.status.code(), Some(1), "{}", text(&dry));
+    assert!(text(&dry).contains("prune-archives"), "{}", text(&dry));
+    assert!(archive.join("shots/a b.png").exists() && !state.join("memory").exists());
+
+    let slot = hold_slot(t.path());
+    let busy = end_clean(true);
+    drop(slot);
+    let out = text(&busy);
+    assert!(out.contains("a heavy command is running"), "{out}");
+    let proof = format!("COST-22 end-clean --fix ran for {}", repo.canonicalize().unwrap().display());
+    assert_eq!(out.lines().last(), Some(proof.as_str()), "the line the guard reads: {out}");
+    assert!(!archive.exists() && !linked.exists(), "{out}");
+    assert!(outside.join("f").exists(), "{out}");
+
+    let mut fix = script("rule-checks.sh");
+    let done = fix
+        .arg("end-clean")
+        .arg(&repo)
+        .arg("--fix")
+        .env("AI_DEV_TEAM_LOCK", t.path().join("heavy.lock"))
+        .env("AI_DEV_TEAM_DISK_MIN_MB", "0")
+        .env("AI_DEV_TEAM_PROC_SCAN", "0")
+        .output()
+        .unwrap();
+    assert!(live.join("home/.claude.json").exists(), "{}", text(&done));
+    assert!(!live.join("old").exists(), "{}", text(&done));
+    assert!(outside.join("f").exists(), "{}", text(&done));
+}
+
+#[test]
+fn prune_archives_leaves_an_archive_whose_close_step_just_ran() {
+    let t = Tmp::new();
+    let (repo, state) = archive_repo(&t);
+    let (live, archive) = (state.join("workspace"), state.join("workspace_20250101-1000"));
+    put(live.join("02_tasks.md"), ROWS);
+    put(live.join("04_dev_T2.md"), "notes of an open row\n");
+    put(live.join(".task-base/T2"), "x");
+    for file in ["02_tasks.md", "04_dev_T2.md", ".task-base/T2"] {
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::open(live.join(file)).unwrap().set_modified(old).unwrap();
+    }
+    fs::rename(&live, &archive).unwrap();
+    let at = |mode: &str, path: &Path, minutes: &str| {
+        let mut c = script("rule-checks.sh");
+        c.arg(mode).arg(path);
+        if mode == "end-clean" {
+            c.arg("--fix");
+        }
+        c.env("AI_DEV_TEAM_LOCK", t.path().join("heavy.lock"))
+            .env("AI_DEV_TEAM_DISK_MIN_MB", "0")
+            .env("AI_DEV_TEAM_PROC_SCAN", "0")
+            .env("AI_DEV_TEAM_ARCHIVE_SETTLE_MIN", minutes)
+            .output()
+            .unwrap()
+    };
+    let run = at("prune-archives", &state, "5");
+    assert_eq!(run.status.code(), Some(0), "the close step goes on: {}", text(&run));
+    assert!(text(&run).contains("next run"), "{}", text(&run));
+    for file in ["02_tasks.md", "04_dev_T2.md", ".task-base/T2"] {
+        assert!(archive.join(file).exists(), "{file}: {}", text(&run));
+    }
+    at("end-clean", &repo, "5");
+    assert!(archive.join("04_dev_T2.md").exists(), "end-clean of another session");
+    let later = at("prune-archives", &state, "0");
+    assert!(!archive.exists(), "{}", text(&later));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn prune_archives_keeps_a_config_a_process_names_by_its_old_path() {
+    let t = Tmp::new();
+    let (_repo, state) = archive_repo(&t);
+    let (live, archive) = (state.join("workspace"), state.join("workspace_20250101-1000"));
+    for name in ["used", "idle"] {
+        put(live.join("qa-artifacts/M5").join(name).join(".credentials.json"), "x");
+    }
+    let mut user = cmd("sleep")
+        .arg("60")
+        .env("CLAUDE_CONFIG_DIR", live.join("qa-artifacts/M5/used"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    fs::rename(&live, &archive).unwrap();
+    let moved = prune(&t, &["prune-archives".as_ref(), state.as_os_str()]);
+    put(live.join("qa-artifacts/M5/used/.credentials.json"), "x");
+    let twin = prune(&t, &["prune-archives".as_ref(), state.as_os_str()]);
+    user.kill().unwrap();
+    user.wait().unwrap();
+    for run in [&moved, &twin] {
+        assert_eq!(run.status.code(), Some(0), "{}", text(run));
+        assert!(text(run).contains("M5/used: "), "{}", text(run));
+    }
+    assert!(archive.join("qa-artifacts/M5/used/.credentials.json").exists(), "{}", text(&twin));
+    assert!(!archive.join("qa-artifacts/M5/idle").exists(), "{}", text(&moved));
+    prune(&t, &["prune-archives".as_ref(), state.as_os_str()]);
+    assert!(!archive.exists());
+}
+
+#[test]
+fn end_clean_and_disk_leave_what_prune_archives_kept() {
+    let t = Tmp::new();
+    let (repo, state) = archive_repo(&t);
+    let archive = state.join("workspace_20250101-1000");
+    let (big, built) = (archive.join("qa-artifacts/T1/big.bin"), archive.join("qa-artifacts/T1/target/a"));
+    put(big.clone(), "x");
+    put(built.clone(), "x");
+    fs::create_dir_all(state.join("memory/history.md")).unwrap();
+    for (mode, floor) in [("end-clean", None), ("disk", Some("0"))] {
+        let run = script("rule-checks.sh")
+            .arg(mode)
+            .arg(&repo)
+            .args(floor)
+            .arg("--fix")
+            .env("AI_DEV_TEAM_LOCK", t.path().join("heavy.lock"))
+            .env("AI_DEV_TEAM_DISK_MIN_MB", "0")
+            .env("AI_DEV_TEAM_PROC_SCAN", "0")
+            .env("AI_DEV_TEAM_ARCHIVE_SETTLE_MIN", "0")
+            .output()
+            .unwrap();
+        assert!(big.exists() && built.exists(), "{mode}: {}", text(&run));
+    }
+}
+
+#[test]
+fn end_clean_runs_where_the_project_root_is_no_work_tree() {
+    let t = Tmp::new();
+    let (plain, bare) = (t.path().join("no repo"), t.path().join("bare one"));
+    fs::create_dir_all(&plain).unwrap();
+    fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare", ".bare"]);
+    fs::write(bare.join(".git"), "gitdir: ./.bare\n").unwrap();
+    let outer = t.path().join("outer");
+    let inner = outer.join("project");
+    put(outer.join("build/a"), "x");
+    put(outer.join(".gitignore"), "build/\n");
+    git(t.path(), &["init", "-q", "outer"]);
+    fs::create_dir_all(&inner).unwrap();
+    for repo in [&plain, &bare, &inner] {
+        let state = repo.join(".ai-dev-team");
+        let archive = state.join("workspace_20250101-1000");
+        put(archive.join("02_tasks.md"), ROWS);
+        put(state.join("workspace/02_tasks.md"), ROWS);
+        put(state.join("workspace/qa-artifacts/T1/big"), "x");
+        put(repo.join("build/a"), "x");
+        let end_clean = |fix: Option<&str>| {
+            script("rule-checks.sh")
+                .arg("end-clean")
+                .arg(repo)
+                .args(fix)
+                .env("AI_DEV_TEAM_LOCK", t.path().join("heavy.lock"))
+                .env("AI_DEV_TEAM_PROC_SCAN", "0")
+                .env("AI_DEV_TEAM_DISK_MIN_MB", "0")
+                .env("AI_DEV_TEAM_ARCHIVE_SETTLE_MIN", "0")
+                .output()
+                .unwrap()
+        };
+        let dry = end_clean(None);
+        assert_eq!(dry.status.code(), Some(1), "{}", text(&dry));
+        assert!(archive.exists() && !text(&dry).contains(" ran for "), "{}", text(&dry));
+        let run = end_clean(Some("--fix"));
+        let out = text(&run);
+        assert!(out.ends_with(&format!("COST-22 end-clean --fix ran for {}\n", repo.display())), "{out}");
+        assert!(!archive.exists() && !state.join("workspace/qa-artifacts/T1/big").exists(), "{out}");
+        assert!(state.join("workspace/02_tasks.md").exists() && outer.join("build/a").exists(), "{out}");
+        assert_eq!(repo.join("build/a").exists(), repo != &inner, "without git nothing tells what is ignored: {out}");
+        assert_eq!(run.status.code(), Some(0), "{out}");
+        if repo != &inner {
+            let disk = script("rule-checks.sh").arg("disk").arg(repo).arg("--fix").output().unwrap();
+            assert_eq!(disk.status.code(), Some(64), "never on /: {}", text(&disk));
+        }
+    }
+    let none = prune(&t, &["end-clean".as_ref(), t.path().join("gone").as_os_str(), "--fix".as_ref()]);
+    assert_eq!(none.status.code(), Some(64), "{}", text(&none));
+}
+
+#[test]
+fn two_prunes_at_once_write_one_digest_line() {
+    let t = Tmp::new();
+    let (_repo, state) = archive_repo(&t);
+    let archive = state.join("workspace_20250101-1000");
+    put(archive.join("02_tasks.md"), ROWS);
+    let slow = t.path().join("slow-tool");
+    fs::write(&slow, format!("#!/bin/sh\nsleep 0.7\nexec '{TOOL}' \"$@\"\n")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+    let start = || {
+        script("rule-checks.sh")
+            .arg("prune-archives")
+            .arg(&state)
+            .env("AI_DEV_TEAM_TOOL", &slow)
+            .env("AI_DEV_TEAM_ARCHIVE_SETTLE_MIN", "0")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut runs = [start(), start()];
+    for run in &mut runs {
+        run.wait().unwrap();
+    }
+    let history = fs::read_to_string(state.join("memory/history.md")).unwrap();
+    assert_eq!(history, "- workspace_20250101-1000: 1 of 2 rows finished\n");
+    let left: Vec<_> = fs::read_dir(state.join("memory")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+
+    let index = fs::read_to_string(state.join("memory/MEMORY.md")).unwrap();
+    assert_eq!(index.matches("](history.md)").count(), 1, "{index}");
+    fs::write(state.join("memory/MEMORY.md"), "- [Batches](history.md) — mine").unwrap();
+    put(state.join("workspace_20250102-1000/02_tasks.md"), ROWS);
+    let mut again = start();
+    again.wait().unwrap();
+    assert_eq!(fs::read_to_string(state.join("memory/MEMORY.md")).unwrap(), "- [Batches](history.md) — mine");
+    put(state.join("workspace_20250103-1000/02_tasks.md"), ROWS);
+    fs::write(state.join("memory/history.md.lock"), "").unwrap();
+    let mut stale = start();
+    stale.wait().unwrap();
+    assert!(!state.join("workspace_20250103-1000").exists(), "the lock of a killed run does not hold for ever");
+}
+
+#[test]
+fn prune_archives_names_its_state_folder_and_what_the_user_must_delete() {
+    let t = Tmp::new();
+    let (repo, state) = archive_repo(&t);
+    let archive = state.join("workspace_20250101-1000");
+    put(archive.join("qa-artifacts/M5/cfg/.claude.json"), "{}");
+    put(archive.join("02_tasks.md"), ROWS);
+    put(state.join("workspace/02_tasks.md"), ROWS);
+    put(state.join("workspace/02_tasks_b.md"), ROWS);
+    put(state.join("workspace/02_tasks-log.md"), "- old\n");
+    let end_clean = |fix: Option<&str>| {
+        script("rule-checks.sh")
+            .arg("end-clean")
+            .arg(&repo)
+            .args(fix)
+            .env("AI_DEV_TEAM_LOCK", t.path().join("heavy.lock"))
+            .env("AI_DEV_TEAM_PROC_SCAN", "0")
+            .env("AI_DEV_TEAM_ARCHIVE_SETTLE_MIN", "0")
+            .env("AI_DEV_TEAM_PROC_DIR", t.path().join("no proc"))
+            .output()
+            .unwrap()
+    };
+    let pruned = format!("COST-22 prune-archives: {}: ", state.display());
+    let ran = format!("COST-22 end-clean --fix ran for {}\n", repo.display());
+    let dry = text(&end_clean(None));
+    assert!(!dry.contains(&pruned) && !dry.contains(&ran), "a dry run is no clean-up: {dry}");
+    let out = text(&end_clean(Some("--fix")));
+    assert!(out.contains(&pruned) && out.ends_with(&ran), "{out}");
+    assert!(archive.join("qa-artifacts/M5/cfg/.claude.json").exists() && !archive.join("02_tasks.md").exists(), "{out}");
+    let kept = out.lines().find(|l| l.contains("M5/cfg: ")).unwrap_or("");
+    assert!(kept.contains("the user deletes it"), "no /proc, so no later run can tell: {out}");
+    let boards: Vec<&str> = out.lines().filter(|l| l.contains("second board")).collect();
+    assert_eq!(boards.len(), 1, "{out}");
+    assert!(boards[0].contains("02_tasks_b.md") && boards[0].contains("team-paths.md"), "{out}");
+}
+
 /// A stand-in browser: a shell loop whose arguments carry the profile flag as Chrome's do, and, when it answers, a
 /// DevTools endpoint served by this test (port written to the profile's DevToolsActivePort as Chrome writes it).
 fn fake_browser(tools: &Path, key: &str, answering: bool) -> std::process::Child {
@@ -1662,4 +2129,28 @@ fn run_heavy_warns_on_a_shell_chain_of_heavy_commands() {
     assert!(warned("true cargo build\ntrue cargo test"));
     assert!(!warned("true; true flutter test --no-pub > test.log"));
     assert!(!warned("true && echo done"));
+}
+
+#[test]
+fn a_close_and_clean_task_agree_on_the_folders_of_a_task() {
+    let t = Tmp::new();
+    let state = t.path().join(".ai-dev-team");
+    let ws = state.join("workspace");
+    let names = [
+        "T1", "T1-qc", "T1-dev", "T1-developer", "T1-review", "T1-reviewer", "T1-r2", "T1-r12-qc", "T10", "T1-3", "T1-r", "T1-rx",
+        "T1-r2-x", "T1-r2-qc-2", "T1-", "T1x", "T1_b", "AT1", "t1",
+    ];
+    for name in names {
+        put(ws.join("qa-artifacts").join(name).join("target/x"), "x");
+    }
+    let rows = "| ID | Task | Status |\n|---|---|---|\n| T1 | a | done |\n| T2 | b | todo |\n";
+    put(ws.join("02_tasks.md"), rows);
+    let cleaned = script("rule-checks.sh").arg("clean-task").arg(&ws).arg("T1").output().unwrap();
+    let out = text(&cleaned);
+    let of_clean_task: Vec<&str> =
+        names.into_iter().filter(|n| !ws.join("qa-artifacts").join(n).join("target").exists()).collect();
+    assert_eq!(of_clean_task.len(), 8, "{out}");
+    let closed = script("rule-checks.sh").args(["prune-archives".as_ref(), state.as_os_str(), "--close".as_ref(), "all".as_ref()]).output().unwrap();
+    let of_close: Vec<&str> = names.into_iter().filter(|n| !ws.join("qa-artifacts").join(n).exists()).collect();
+    assert_eq!(of_close, of_clean_task, "{}{}", text(&closed), String::from_utf8_lossy(&closed.stderr));
 }

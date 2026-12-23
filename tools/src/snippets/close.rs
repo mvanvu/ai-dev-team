@@ -1,0 +1,423 @@
+//! `close-batch <TEAM_STATE> [<running board> | all]` (COST-22): the finished tasks of the other boards go to an archive,
+//! their open rows to the running board, which ends as `02_tasks.md`; `all` closes every board and leaves only open rows.
+//!
+//! Nothing moves on a guess: a board is read whole or the close is refused with the lines it cannot read, the leader
+//! names the running board among several, and an entry leaves the workspace only when its name is that of a finished
+//! task which no board left there names. What stays is printed.
+//!
+//! It may be killed between any two changes, and the next run goes on from what `closing/` holds: `running.<board |
+//! all>` is what the first run closed, `next` the new board, the other boards copies. The rename of `next` onto
+//! `02_tasks.md` is the turning point: before it nothing has moved and a run starts over, after it no open row is only
+//! on an old board, so there is no moment without a board and none with a row missing from the workspace.
+
+use super::board::{self, is_second_board, naming, note_blocks, task_rows, Kind, Row};
+use crate::guard::{py, stamp};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+type Res<T> = Result<T, (i32, String)>;
+type Boards = BTreeMap<String, String>;
+
+const BOARD: &str = "02_tasks.md";
+const ALL: &str = "all";
+/// The code of a run that a test stopped as a kill would, `closing/` left as it is.
+const STOPPED: i32 = 75;
+
+pub fn close_batch(args: &[String]) -> i32 {
+    let (state, which) = match args {
+        [state] => (state, None),
+        [state, which] => (state, Some(which.as_str())),
+        _ => return 64,
+    };
+    match close(Path::new(state), which, usize::MAX) {
+        Ok(lines) => {
+            lines.iter().for_each(|l| println!("COST-22 close: {l}"));
+            0
+        }
+        Err((code, why)) => {
+            eprintln!("COST-22 close: {why}");
+            code
+        }
+    }
+}
+
+struct Close<'a> {
+    ws: PathBuf,
+    closing: PathBuf,
+    before: &'a mut dyn FnMut(&Path) -> bool,
+}
+
+fn failed(path: &Path) -> impl Fn(std::io::Error) -> (i32, String) + '_ {
+    move |e| (1, format!("{}: {e}; run it again once this is solved", path.display()))
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut names: Vec<String> = entries.filter_map(|e| e.file_name().into_string().ok()).collect();
+    names.sort();
+    names
+}
+
+fn is_board(name: &str) -> bool {
+    name == BOARD || is_second_board(name)
+}
+
+/// The boards of `dir` with their text; one that is not UTF-8 is an error, or read as far as it is with `lossy`.
+fn read_boards(dir: &Path, lossy: bool) -> Res<Boards> {
+    let read = |n: String| {
+        let path = dir.join(&n);
+        let bytes = std::fs::read(&path).map_err(failed(&path))?;
+        let text = if lossy { Ok(String::from_utf8_lossy(&bytes).into_owned()) } else { String::from_utf8(bytes) };
+        text.map(|text| (n, text)).map_err(|_| (1, format!("nothing moved: {} is not UTF-8 text", path.display())))
+    };
+    names(dir).into_iter().filter(|n| is_board(n)).map(read).collect()
+}
+
+fn rows_of(name: &str, text: &str) -> Result<Vec<Row>, String> {
+    task_rows(text).map_err(|unread| unread.iter().map(|line| format!("\n  {name} {line}")).collect())
+}
+
+/// Whether `name` is the task `id` itself or one of its rounds and roles (`<id>-r2`, `<id>-r2-qc`, `<id>-qc`), as
+/// clean-task reads them; a longer number and `<id>-3` are other tasks.
+fn belongs(name: &str, id: &str) -> bool {
+    let role = |s: &str| ["qc", "dev", "developer", "review", "reviewer"].contains(&s);
+    let Some(rest) = name.strip_prefix(id) else { return false };
+    let Some(rest) = rest.strip_prefix('-') else { return rest.is_empty() };
+    let round = rest.strip_prefix('r').map(|r| r.split_once('-').unwrap_or((r, "qc")));
+    role(rest) || round.is_some_and(|(n, r)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && role(r))
+}
+
+/// What an entry's name says of its task: `<id>-r2` for `04_dev_<id>-r2.md`, a folder's whole name.
+fn task_part(name: &str) -> &str {
+    let numbered = name.len() > 3 && name.as_bytes()[..2].iter().all(u8::is_ascii_digit) && name.as_bytes()[2] == b'_';
+    match name[if numbered { 3 } else { 0 }..].split_once('_') {
+        Some((_, rest)) if numbered => rest.rsplit_once('.').map_or(rest, |(stem, _)| stem),
+        _ => name,
+    }
+}
+
+/// Closes as the module text says, making at most `steps` changes on disk, so that a test can stop it like a kill.
+/// Returns what to print, or the exit code and why.
+pub fn close(state: &Path, which: Option<&str>, steps: usize) -> Res<Vec<String>> {
+    let mut left = steps;
+    close_with(state, which, &mut |_| {
+        let go = left > 0;
+        left = left.saturating_sub(1);
+        go
+    })
+}
+
+/// The same, with `before` called ahead of each change with the path it makes; false stops the run there.
+pub fn close_with(state: &Path, which: Option<&str>, before: &mut dyn FnMut(&Path) -> bool) -> Res<Vec<String>> {
+    let mut run = Close { ws: state.join("workspace"), closing: state.join("closing"), before };
+    let mut said = Vec::new();
+    let left = names(&run.closing);
+    let begun = left.iter().find_map(|n| n.strip_prefix("running."));
+    let turned = left.iter().any(|n| is_board(n)) && !left.iter().any(|n| n == "next");
+    if turned {
+        run.finish(state, &mut said)?;
+        if which.is_none() || which == begun {
+            return Ok(said);
+        }
+    } else {
+        run.drop_copies(&left)?;
+    }
+    let boards = read_boards(&run.ws, false)?;
+    if let Some(running) = run.running(which.or(begun.filter(|_| !turned)), &boards, &mut said)? {
+        run.begin(&running, &boards, &mut said)?;
+        run.finish(state, &mut said)?;
+    }
+    Ok(said)
+}
+
+impl Close<'_> {
+    fn change<T>(&mut self, path: &Path, f: impl FnOnce(&Path) -> std::io::Result<T>) -> Res<T> {
+        if !(self.before)(path) {
+            return Err((STOPPED, "stopped".to_string()));
+        }
+        f(path).map_err(failed(path))
+    }
+
+    /// Removes what a run left before its turning point: copies only.
+    fn drop_copies(&mut self, left: &[String]) -> Res<()> {
+        if let Some(foreign) = left.iter().find(|n| !(is_board(n) || *n == "next" || n.starts_with("running."))) {
+            return Err((1, format!("nothing moved: closing/{foreign} is not from this command; move it out of closing/")));
+        }
+        // `next` last: boards without it are past the turning point
+        for name in left.iter().filter(|n| *n != "next").chain(left.iter().filter(|n| *n == "next")) {
+            self.change(&self.closing.join(name), |p| std::fs::remove_file(p))?;
+        }
+        if self.closing.is_dir() {
+            self.change(&self.closing.clone(), |p| std::fs::remove_dir(p))?;
+        }
+        Ok(())
+    }
+
+    /// The board that goes on, or `all`; None when no board closes. Refuses what the close cannot be sure of.
+    fn running(&mut self, which: Option<&str>, boards: &Boards, said: &mut Vec<String>) -> Res<Option<String>> {
+        let list = boards.keys().cloned().collect::<Vec<_>>().join(", ");
+        let which = match (which, boards.keys().next()) {
+            (_, None) => return Err((64, format!("no board in {}", self.ws.display()))),
+            (Some(ALL), _) => ALL,
+            (Some(name), _) if boards.contains_key(name) => name,
+            (Some(name), _) => return Err((64, format!("nothing moved: no board {name}; there are {list}"))),
+            (None, Some(only)) if boards.len() == 1 => only.as_str(),
+            (None, _) => {
+                let how = "name the board this session works from as the last argument, or `all` when none of them runs";
+                return Err((64, format!("nothing moved: {how}: {list}")));
+            }
+        };
+        if let Some(name) = boards.keys().find(|n| board::in_use(&self.ws.join(n).to_string_lossy())) {
+            return Err((1, format!("nothing moved: {name} has an `in use` note of another session")));
+        }
+        let unread: String = boards.iter().filter_map(|(n, text)| rows_of(n, text).err()).collect();
+        let over = |name: &String| rows_of(name, &boards[name]).is_ok_and(|rows| rows.iter().any(Row::finished));
+        let alone = boards.keys().next().filter(|_| boards.len() == 1);
+        if let Some(only) = alone.filter(|n| which != ALL || (unread.is_empty() && !over(n))) {
+            if only == BOARD {
+                said.push("nothing to close: one board, and `all` was not asked or no row of it is finished".into());
+            } else {
+                let from = self.ws.join(only);
+                self.change(&self.ws.join(BOARD), |p| std::fs::rename(from, p))?;
+                said.push(format!("{only} goes on as {BOARD}"));
+            }
+            return Ok(None);
+        }
+        if !unread.is_empty() {
+            let how = "make each a row of a table with the columns ID and Status, or move it under `## Notes`";
+            return Err((1, format!("nothing moved: these lines may be tasks that no row stands for; {how}:{unread}")));
+        }
+        Ok(Some(which.to_string()))
+    }
+
+    /// Stages the new board and the copies, then turns: `next` becomes the board unless a board changed meanwhile.
+    /// A failure before the turn leaves no `closing/`.
+    fn begin(&mut self, which: &str, boards: &Boards, said: &mut Vec<String>) -> Res<()> {
+        let running = boards.get(which).map(String::as_str);
+        let old: Vec<(&String, &String)> = boards.iter().filter(|(n, _)| *n != which).collect();
+        let next = self.merged(which, running, &old, said)?;
+        let (closing, ws) = (self.closing.clone(), self.ws.clone());
+        let staged = closing.join("next");
+        let mut stage = || {
+            self.change(&closing.join(format!("running.{which}")), |p| {
+                std::fs::create_dir_all(&closing)?;
+                std::fs::write(p, running.unwrap_or(""))
+            })?;
+            self.change(&staged, |p| std::fs::write(p, &next))?;
+            for (name, text) in &old {
+                self.change(&closing.join(name), |p| std::fs::write(p, text))?;
+            }
+            self.change(&ws.join(BOARD), |p| {
+                let same = read_boards(&ws, false).is_ok_and(|now| now == *boards);
+                if same {
+                    std::fs::rename(&staged, p)?;
+                }
+                Ok(same)
+            })
+        };
+        let why = match stage() {
+            Ok(true) => {
+                said.extend(running.filter(|_| which != BOARD).map(|_| format!("{which} goes on as {BOARD}")));
+                return Ok(());
+            }
+            Err(stop) if stop.0 == STOPPED => return Err(stop),
+            Ok(false) => (1, "nothing moved: a board changed while the close read it; run it again".to_string()),
+            Err(why) => why,
+        };
+        let _ = self.drop_copies(&names(&closing));
+        Err(why)
+    }
+
+    /// The running board's text with the open rows of each old board in a section before its notes, and the notes of
+    /// those rows at the top of its notes.
+    fn merged(&self, which: &str, running: Option<&str>, old: &[(&String, &String)], said: &mut Vec<String>) -> Res<String> {
+        let base = running.unwrap_or("# Task board\n");
+        let unread = |lines: String| (1, format!("nothing moved:{lines}"));
+        let mut taken: BTreeMap<String, String> =
+            rows_of(which, running.unwrap_or("")).map_err(unread)?.into_iter().map(|r| (r.id, r.task)).collect();
+        let mut used: String = old.iter().map(|(_, text)| text.as_str()).chain([base]).collect::<Vec<_>>().join("\n");
+        used.push_str(&py::read_text_ignore(&self.ws.join("02_tasks-log.md").to_string_lossy()).unwrap_or_default());
+        for dir in ["", "qa-artifacts", ".task-base"] {
+            used.push_str(&names(&self.ws.join(dir)).join("\n"));
+        }
+        let (mut tables, mut notes) = (String::new(), String::new());
+        for (name, text) in old {
+            let lines: Vec<&str> = text.lines().collect();
+            let rows = rows_of(name, text).map_err(unread)?;
+            let open: Vec<&Row> = rows.iter().filter(|r| !r.finished()).collect();
+            let (mut section, mut header) = (String::new(), None);
+            for row in &open {
+                let mut line = lines[row.line].to_string();
+                if let Some(why) = row.doubt() {
+                    said.push(format!("{} of {name} goes on as an open row: {why}", row.id));
+                }
+                match taken.get(&row.id) {
+                    Some(task) if *task == row.task => {
+                        let kept = "the row is not added again, its notes are";
+                        said.push(format!("{} of {name} is already on {which} with the same text: {kept}", row.id));
+                        continue;
+                    }
+                    Some(_) => {
+                        let (id, new) = (&row.id, free_id(&row.id, &used));
+                        used.push_str(&format!("\n{new}"));
+                        line.replace_range(row.id_at..row.id_at + id.len(), &new);
+                        notes.push_str(&format!("- {new} was {id} on {name}: a note or file that says {id} may be of either task\n"));
+                        said.push(format!("{id} of {name} is now {new} on {BOARD}"));
+                        taken.insert(new, row.task.clone());
+                    }
+                    None => {
+                        taken.insert(row.id.clone(), row.task.clone());
+                    }
+                }
+                if header.replace(row.header) != Some(row.header) {
+                    let head = lines[row.header];
+                    let columns = head.trim().trim_matches('|').split('|').count();
+                    section.push_str(&format!("\n{head}\n|{}\n", "---|".repeat(columns)));
+                }
+                section.push_str(&format!("{line}\n"));
+            }
+            if !section.is_empty() {
+                tables.push_str(&format!("\n## Carried over from {name}\n{section}"));
+            }
+            let theirs = naming(open.iter().map(|r| r.id.as_str()));
+            for (kind, key, body) in note_blocks(&lines) {
+                let body = body.join("\n");
+                let passing = key.is_some_and(|k| board::LATEST.contains(&k.as_str())) || body.contains("phase0:");
+                let named = theirs.as_ref().is_some_and(|re| re.is_match(&body).unwrap_or(false));
+                if body.starts_with("- ") && !passing && (kind == Kind::Pinned || named) && !base.contains(&body) {
+                    notes.push_str(&format!("{body}\n"));
+                }
+            }
+        }
+        if tables.is_empty() && notes.is_empty() {
+            return Ok(base.to_string());
+        }
+        let at = base.lines().position(|l| l.trim() == "## Notes").unwrap_or(usize::MAX);
+        let (rows, rest) = base.split_at(base.split_inclusive('\n').take(at).map(str::len).sum());
+        let rest = rest.split_once('\n').map_or("", |(_, after)| after);
+        Ok(format!("{}\n{tables}\n## Notes\n{notes}{rest}", rows.trim_end()))
+    }
+
+    /// After the turning point: the boards `closing/` holds leave the workspace, then the entries named after their
+    /// finished tasks, then `closing/` becomes the archive. An entry that cannot move stays and is named.
+    fn finish(&mut self, state: &Path, said: &mut Vec<String>) -> Res<()> {
+        let left = names(&self.closing);
+        for name in &left {
+            let original = name.strip_prefix("running.").unwrap_or(name);
+            let (copy, board) = (self.closing.join(name), self.ws.join(original));
+            if !is_second_board(original) || !board.exists() {
+                continue;
+            }
+            if std::fs::read(&copy).ok() != std::fs::read(&board).ok() {
+                let why = "changed after its rows moved to 02_tasks.md; copy its new lines there, delete it, then run this again";
+                return Err((1, format!("{} {why}", board.display())));
+            }
+            self.change(&board, |p| std::fs::remove_file(p))?;
+        }
+        let staying = read_boards(&self.ws, true)?.into_values().collect::<Vec<_>>().join("\n");
+        let named = |id: &str| naming([id]).is_some_and(|re| re.is_match(&staying).unwrap_or(true));
+        let (mut finished, mut open) = (BTreeSet::new(), 0);
+        for (name, text) in read_boards(&self.closing, true)? {
+            let Ok(rows) = rows_of(&name, &text) else {
+                said.push(format!("nothing of closing/{name} moves: its rows cannot be read any more"));
+                open += 1;
+                continue;
+            };
+            open += rows.iter().filter(|r| !r.finished()).count();
+            finished.extend(rows.into_iter().filter(Row::finished).map(|r| r.id));
+        }
+        let everything = open == 0 && left.iter().any(|n| n == "running.all");
+        let begun = left.iter().find(|n| n.starts_with("running.")).or(left.first());
+        let begun = begun.and_then(|n| py::getmtime(&self.closing.join(n).to_string_lossy()).ok()).unwrap_or(0.0);
+        let shared = ["qa-artifacts", ".task-base"];
+        let (mut moves, mut stay) = (Vec::new(), Vec::new());
+        let unnamed = |e: &std::fs::DirEntry| e.file_name().to_str().is_none();
+        let unnamed = std::fs::read_dir(&self.ws).into_iter().flatten().flatten().filter(unnamed).count();
+        let mut others = 0;
+        let mut sort = |path: String, name: &str| match finished.iter().find(|id| belongs(task_part(name), id)) {
+            Some(id) if named(id) => stay.push(format!("{path} (a board there names {id})")),
+            None if !everything => others += 1,
+            _ => moves.push(path),
+        };
+        for name in names(&self.ws).into_iter().filter(|n| !is_board(n)) {
+            if shared.contains(&name.as_str()) {
+                names(&self.ws.join(&name)).iter().for_each(|inside| sort(format!("{name}/{inside}"), inside));
+            } else {
+                sort(name.clone(), &name);
+            }
+        }
+        for path in moves {
+            self.take(&self.ws.join(&path), &self.closing.join(&path), begun, &path, &mut stay)?;
+        }
+        let history = py::read_text_ignore(&state.join("memory/history.md").to_string_lossy()).unwrap_or_default();
+        let mut at = py::now();
+        let archive = loop {
+            let name = format!("workspace_{}", stamp(at));
+            if state.join(&name).symlink_metadata().is_err() && !history.contains(&name) {
+                break name;
+            }
+            at += 60.0;
+        };
+        self.change(&self.closing.clone(), |p| std::fs::rename(p, state.join(&archive)))?;
+        let _ = shared.iter().try_for_each(|f| std::fs::remove_dir(self.ws.join(f)));
+        said.push(format!(
+            "{} finished tasks went to {archive}, {open} open rows are on {BOARD}; name {archive} in the batch's entry in \
+             memory/history.md now (dev-team references/team-paths.md §6): a later prune-archives deletes it",
+            finished.len()
+        ));
+        if !stay.is_empty() {
+            said.push(format!("left in the workspace: {}", stay.join(", ")));
+        }
+        if others > 0 {
+            let rule = "an entry moves only when its name is that of a finished task of a closed board";
+            said.push(format!("{others} more entries stay: {rule}; the rest goes with `all` once no row is open"));
+        }
+        if unnamed > 0 {
+            said.push(format!("{unnamed} entries stay whose names are not UTF-8"));
+        }
+        Ok(())
+    }
+
+    /// Moves `from` to `to`, but for the files changed after the close began, which are the new batch's, and for what
+    /// the system refuses to move: both stay and are named.
+    fn take(&mut self, from: &Path, to: &Path, begun: f64, name: &str, stay: &mut Vec<String>) -> Res<()> {
+        let Ok(meta) = from.symlink_metadata() else { return Ok(()) };
+        if !meta.is_dir() {
+            if py::mtime_of(&meta).unwrap_or(0.0) > begun {
+                stay.push(format!("{name} (changed since the close began)"));
+                return Ok(());
+            }
+        } else if to.exists() || newer_inside(from, begun) {
+            for child in names(from) {
+                self.take(&from.join(&child), &to.join(&child), begun, &format!("{name}/{child}"), stay)?;
+            }
+            let _ = std::fs::remove_dir(from);
+            return Ok(());
+        }
+        self.change(to, |p| {
+            std::fs::create_dir_all(p.parent().unwrap_or(p))?;
+            std::fs::rename(from, p).or_else(|e| Ok(stay.push(format!("{name} ({e})"))))
+        })
+    }
+}
+
+fn newer_inside(dir: &Path, begun: f64) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        let path = e.path();
+        path.symlink_metadata().is_ok_and(|m| {
+            if m.is_dir() { newer_inside(&path, begun) } else { py::mtime_of(&m).unwrap_or(0.0) > begun }
+        })
+    })
+}
+
+/// The next ID with the letters of `id` whose number nothing in `used` has.
+fn free_id(id: &str, used: &str) -> String {
+    let letters = id.trim_end_matches(|c: char| c.is_ascii_digit());
+    let letters = if letters == id { format!("{id}-") } else { letters.to_string() };
+    let whole = |at: &usize| !used[..*at].ends_with(|c: char| c.is_ascii_alphanumeric());
+    let numbers = used.match_indices(&letters).map(|(at, _)| at).filter(whole).filter_map(|at| {
+        let digits: String = used[at + letters.len()..].chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u64>().ok()
+    });
+    format!("{letters}{}", numbers.max().unwrap_or(1) + 1)
+}

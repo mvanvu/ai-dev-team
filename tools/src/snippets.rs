@@ -1,16 +1,19 @@
 //! Helpers the team's shell scripts call: `ai-dev-team-tool snippet <name> [args...]`.
 
 mod board;
+mod close;
 mod lint;
 mod plugin;
 mod procs;
 pub(crate) mod py;
 mod sessions;
 
+pub use board::{in_use, is_second_board, row_counts};
+pub use close::{close, close_with};
 pub use lint::{lines_of, restating, HISTORY_COMMENT};
 
 const USAGE: &str = "usage: ai-dev-team-tool snippet <e2e-lint | comments | agent-context | run-cost | end-clean-procs | \
-compact-board | marketplace | repo-url | installed-version | url-quote> [args...]";
+compact-board | archive-entry | close-batch | marketplace | repo-url | installed-version | url-quote> [args...]";
 
 pub fn run(args: &[String]) -> i32 {
     let Some((name, rest)) = args.split_first() else {
@@ -24,6 +27,8 @@ pub fn run(args: &[String]) -> i32 {
         "run-cost" => sessions::run_cost(rest),
         "end-clean-procs" => procs::end_clean_procs(rest),
         "compact-board" => board::compact_board(rest),
+        "archive-entry" => board::archive_entry(rest),
+        "close-batch" => close::close_batch(rest),
         "marketplace" => plugin::marketplace(rest),
         "repo-url" => plugin::repo_url(rest),
         "installed-version" => plugin::installed_version(rest),

@@ -2,6 +2,7 @@
 //! hand-off, running agents, checkpoints, the final report, accounts, and the hook entry point end to end.
 
 use ai_dev_team_tool::guard::{self, py, Data, Out};
+use ai_dev_team_tool::snippets;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,6 +16,7 @@ const ENV_KEYS: &[&str] = &[
     "AI_DEV_TEAM_ACCOUNT",
     "CLAUDE_PROJECT_DIR",
     "CLAUDE_CONFIG_DIR",
+    "AI_DEV_TEAM_ARCHIVE_SETTLE_MIN",
 ];
 
 /// Every test runs alone, with HOME and the temp folder inside one scratch folder, so no real state is touched.
@@ -465,7 +467,9 @@ fn hang_up_mode() {
         "🏁 Done.\n**Blocked: needs user:** delete old rows",
         "🏁 23:44 · đã xong 14/14 task · sửa lỗi 2/2",
     ];
+    let counted = PathBuf::from(py::gettempdir().unwrap()).join("ai-dev-team-final-test-hang");
     for t in left {
+        let _ = std::fs::remove_file(&counted);
         assert!(
             hang_stop(&hang, t, json!({})).contains("\"block\""),
             "left: {t}"
@@ -474,12 +478,13 @@ fn hang_up_mode() {
     for t in kept {
         assert!(hang_stop(&hang, t, json!({})).is_empty(), "kept: {t}");
     }
-    let max = guard::LEFT_MAX_BLOCKS as usize;
+    let max = guard::LEFT_MAX_BLOCKS;
+    std::fs::remove_file(&counted).unwrap();
     let repeats: Vec<String> = (0..=max)
         .map(|_| hang_stop(&hang, left[0], json!({"stop_hook_active": true})))
         .collect();
     assert!(repeats[..max].iter().all(|r| r.contains("\"block\"")) && repeats[max].is_empty());
-    assert!(hang_stop(&hang, left[1], json!({})).contains("\"block\""));
+    assert!(hang_stop(&hang, left[1], json!({})).is_empty(), "another wording is the same report");
     let readme = format!("{root}/README.md");
     let tmp = py::gettempdir().unwrap();
     let perms: Vec<(&str, Value, &str)> = vec![
@@ -925,7 +930,7 @@ fn end_clean(items: &[(&str, &str)]) -> bool {
         })
         .collect();
     write(&tr, &(rows.join("\n") + "\n"));
-    guard::end_clean_ran(&s(&tr)).unwrap()
+    guard::end_clean_ran(&s(&tr), "/r").unwrap()
 }
 
 #[test]
@@ -1215,6 +1220,1349 @@ fn team_chrome_at_final_report() {
         cases[2].is_empty() && cases[3].contains("COST-5") && cases[4].is_empty(),
         "{cases:?}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 9c6: finished batches (COST-22): the digest at the final report, archives before a spawn, one board per workspace
+
+const BOARD: &str = "# Board\n\n| ID | Task | Status | Rounds |\n|---|---|---|---|\n";
+
+/// A leader session on a run whose board has `rows`; returns the root, its transcript path and the event base. An
+/// archive made by the test counts at once.
+fn batch_run(sid: &str, rows: &str) -> (PathBuf, PathBuf, Value) {
+    let tmp = scratch();
+    let root = tmp.join("my repo");
+    std::env::set_var("AI_DEV_TEAM_ARCHIVE_SETTLE_MIN", "0");
+    write(root.join(".ai-dev-team/workspace/02_tasks.md"), &format!("{BOARD}{rows}"));
+    let tr = tmp.join("lead.jsonl");
+    write(&tr, &skill_load());
+    team_on(sid);
+    let lead = json!({"session_id": sid, "cwd": s(&root), "transcript_path": s(&tr)});
+    (root, tr, lead)
+}
+
+fn tool_line(name: &str, input: Value) -> String {
+    json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": input}]}})
+        .to_string()
+        + "\n"
+}
+
+fn text_line(text: &str) -> String {
+    json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}).to_string() + "\n"
+}
+
+#[test]
+fn a_finished_batch_reports_only_with_its_digest_entry() {
+    let _l = lock();
+    let done = "| T1 | a | done | 0 |\n| T2 | b | cancelled | 1 |\n";
+    let clean = tool_line("Bash", json!({"command": "$TEAM_BIN/rule-checks.sh end-clean /r --fix"}));
+    let report = |sid: &str, rows: &str, history: bool, lines: &str, extra: Value| {
+        let (root, tr, lead) = batch_run(sid, rows);
+        if history {
+            write(root.join(".ai-dev-team/memory/history.md"), "- x\n");
+        }
+        write(&tr, &format!("{}{lines}", skill_load()));
+        let stop = with(&lead, json!({"hook_event_name": "Stop", "last_assistant_message": "🏁 Done"}));
+        guard::hook_output(&with(&stop, extra).to_string())
+    };
+    let edit = tool_line("Edit", json!({"file_path": "/r/.ai-dev-team/memory/history.md"}));
+    let none = json!({});
+    let refused = report("test-digest-1", done, true, &clean, none.clone());
+    assert!(
+        refused.contains("COST-22")
+            && refused.contains("02_tasks.md")
+            && refused.contains("my repo/.ai-dev-team/memory/history.md"),
+        "{refused}"
+    );
+    for (i, call) in [
+        edit.clone(),
+        tool_line("Write", json!({"file_path": "/r/.ai-dev-team/memory/history.md"})),
+        tool_line("Bash", json!({"command": "cat >> \"$TEAM_STATE/memory/history.md\" <<'EOF'\n- x\nEOF"})),
+        tool_line("Bash", json!({"command": "(cd /r/.ai-dev-team/memory && echo '- x' >> history.md)"})),
+        tool_line("Bash", json!({"command": "f=/r/.ai-dev-team/memory/history.md; perl -pi -e 's/a/b/' $f"})),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let out = report(&format!("test-digest-ok-{i}"), done, true, &format!("{call}{clean}"), none.clone());
+        assert_eq!(out, "", "{call}");
+    }
+    let read = tool_line("Bash", json!({"command": "cat /r/.ai-dev-team/memory/history.md > /tmp/x"}));
+    assert!(report("test-digest-2", done, true, &format!("{read}{clean}"), none.clone()).contains("COST-22"));
+    let stale = format!("{edit}{}{clean}{}", text_line("🏁 First"), text_line("🏁 Done"));
+    assert!(report("test-digest-3", done, true, &stale, none.clone()).contains("digest"));
+    assert!(
+        report("test-digest-4", done, false, &format!("{edit}{clean}"), none.clone()).contains("digest"),
+        "a refused write leaves no file"
+    );
+    for (i, rows) in [
+        "| T1 | a | done | 0 |\n| T2 | b | blocked: needs user | 0 |\n",
+        "| T1 | a | merged unfinished: abc123 | 0 |\n",
+        "| T1 | a | done, push held for user | 0 |\n",
+        "| T1 | a | cancelled (waits for the user) | 0 |\n",
+        "",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let out = report(&format!("test-digest-open-{i}"), rows, true, &clean, none.clone());
+        assert_eq!(out, "", "{rows}");
+    }
+    assert!(report("test-digest-5", done, true, "", none.clone()).contains("end-clean"));
+    let again = json!({"stop_hook_active": true});
+    assert!(report("test-digest-6", done, true, &clean, again.clone()).contains("digest"));
+    guard::write_hangup(&d(json!({"session_id": "test-digest-7"})), "active").unwrap();
+    assert!(report("test-digest-7", done, true, &clean, none.clone()).contains("digest"));
+
+    let (root, tr, lead) = batch_run("test-digest-8", done);
+    write(root.join(".ai-dev-team/workspace/02_tasks-old.md"), &format!("{BOARD}| T9 | a | todo | 0 |\n"));
+    write(&tr, &format!("{}{clean}", skill_load()));
+    let stop = with(&lead, json!({"hook_event_name": "Stop", "last_assistant_message": "🏁 Done, 02_tasks-old.md stays"}));
+    assert_eq!(guard::hook_output(&stop.to_string()), "", "open rows of an older second board");
+    let other = with(&stop, json!({"session_id": "test-digest-plain"}));
+    assert_eq!(guard::hook_output(&other.to_string()), "", "no team session");
+}
+
+#[test]
+fn a_spawn_waits_for_one_prune_of_the_archives() {
+    let _l = lock();
+    let (root, tr, lead) = batch_run("test-prune", "| T1 | a | todo | 0 |\n");
+    let state = root.join(".ai-dev-team");
+    let spawn = |who: &Value, kind: &str| {
+        hook_reason(&with(
+            who,
+            json!({"tool_name": "Agent", "tool_input": {
+                "subagent_type": kind, "model": "sonnet", "description": "Review T1", "prompt": "x"}}),
+        ))
+    };
+    let team = "ai-dev-team:reviewer";
+    write(state.join("workspace/qa-artifacts/T1/a"), "x");
+    for alike in ["workspace_old", "workspace_20261101-1000-2", "workspace_20261101-1000.bak"] {
+        write(state.join(alike).join("qa-artifacts/a"), "x");
+    }
+    assert_eq!(spawn(&lead, team), "", "folders the script never deletes");
+    for n in 1..6 {
+        write(state.join(format!("workspace_2025010{n}-1000/02_tasks.md")), "x");
+    }
+    let reason = spawn(&lead, team);
+    assert!(
+        reason.contains("COST-22")
+            && reason.contains("workspace_20250101-1000")
+            && reason.contains(&format!("rule-checks.sh\" prune-archives \"{}\"", s(&state))),
+        "old archives with text only: {reason}"
+    );
+    write(state.join("workspace_20261101-1000/qa-artifacts/cfg/.claude.json"), "{}");
+    assert_eq!(spawn(&lead, "general-purpose"), "");
+    let plain = with(&lead, json!({"session_id": "test-prune-plain"}));
+    assert!(!spawn(&plain, team).contains("COST-22"));
+    let mention = tool_line("Bash", json!({"command": "grep -n prune-archives rule-checks.sh; rule-checks.sh end-clean /r"}));
+    write(&tr, &format!("{}{mention}", skill_load()));
+    assert!(spawn(&lead, team).contains("COST-22"));
+    for command in [
+        format!("\"$TEAM_BIN/rule-checks.sh\" prune-archives \"{}\"", s(&state)),
+        "/p/rule-checks.sh end-clean /r --fix".to_string(),
+    ] {
+        assert_eq!(hook_reason(&bash(&lead, &command)), "", "the fix itself is allowed");
+        write(&tr, &format!("{}{}", skill_load(), tool_line("Bash", json!({"command": command}))));
+        assert_eq!(spawn(&lead, team), "", "a config folder the script kept never blocks: {command}");
+    }
+    write(&tr, &format!("{}{}", std::fs::read_to_string(&tr).unwrap(), text_line("🏁 Done")));
+    assert_eq!(spawn(&lead, team), "", "once per session");
+}
+
+/// A Bash tool call of the leader with the time it was made.
+fn bash_line(command: &str, at: f64) -> String {
+    json!({"type": "assistant", "timestamp": iso(at), "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": command}}]}})
+    .to_string()
+        + "\n"
+}
+
+/// A transcript line with a prompt the user typed.
+fn user_line(text: &str) -> String {
+    json!({"type": "user", "message": {"role": "user", "content": text}}).to_string() + "\n"
+}
+
+/// A Bash call with an id and, when it is over, the result the transcript holds for it.
+fn call_lines(id: &str, command: &str, result: Option<&str>) -> String {
+    let call = json!({"type": "assistant", "timestamp": iso(py::now()), "message": {"content": [
+        {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}]}});
+    let mut lines = format!("{call}\n");
+    if let Some(text) = result {
+        let result = json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": id, "content": text, "is_error": text.starts_with("Exit code")}]}});
+        lines.push_str(&format!("{result}\n"));
+    }
+    lines
+}
+
+#[test]
+fn only_a_clean_up_that_ran_on_this_project_counts() {
+    let _l = lock();
+    let (root, tr, lead) = batch_run("test-proof", "| T1 | a | todo | 0 |\n");
+    let state = root.join(".ai-dev-team");
+    write(state.join("workspace_20250101-1000/02_tasks.md"), "x");
+    let spawn = with(
+        &lead,
+        json!({"tool_name": "Agent", "tool_input": {"subagent_type": "ai-dev-team:reviewer",
+            "model": "sonnet", "description": "Review T1", "prompt": "x"}}),
+    );
+    let stop = with(&lead, json!({"hook_event_name": "Stop", "last_assistant_message": "🏁 Done"}));
+    let (prune, clean) = ("$TEAM_BIN/rule-checks.sh prune-archives $TEAM_STATE", "$TEAM_BIN/rule-checks.sh end-clean /r --fix");
+    let pruned = format!("COST-22 prune-archives: {}: 1 archives, 1 left, 0 MB freed", s(&state));
+    let cleaned = format!("COST-22 end-clean --fix ran for {}", s(&root));
+    let elsewhere = "COST-22 prune-archives: /other/.ai-dev-team: 1 archives, 0 left, 0 MB freed\nCOST-22 end-clean --fix ran for /other";
+    let nested = format!("COST-22 prune-archives: {}/a/.ai-dev-team: 0 archives\nCOST-22 end-clean --fix ran for {}/a", s(&root), s(&root));
+    let out = scratch().join("run.output");
+    write(&out, &format!("{pruned}\n{cleaned}\n"));
+    let background = |file: &str| format!("Command running in background with ID: b1. Output is being written to: {file}. You will be notified when it completes.");
+    let long = format!("<persisted-output>\nOutput too large (50KB). Full output saved to: {}\n\nPreview (first 2KB):\nx\n</persisted-output>", s(&out));
+    let failed = "Exit code 127\nbash: /old/rule-checks.sh: No such file or directory";
+    let kept = format!("Exit code 1\nCOST-22 kept x\n{pruned}\n{cleaned}");
+    let quiet = background("/nowhere/b1.output");
+    let written = background(&s(&out));
+    for (label, result, counts) in [
+        ("failed", Some(failed), false),
+        ("on another project", Some(elsewhere), false),
+        ("on a folder inside this one", Some(nested.as_str()), false),
+        ("no output", Some(""), false),
+        ("interrupted", Some("[Request interrupted by user for tool use]"), false),
+        ("in the background, nothing to read", Some(quiet.as_str()), false),
+        ("in the background, its output read", Some(written.as_str()), true),
+        ("an output too long for the transcript", Some(long.as_str()), true),
+        ("kept something", Some(kept.as_str()), true),
+        ("not over yet", None, true),
+    ] {
+        write(&tr, &(skill_load() + &call_lines("c1", prune, result)));
+        assert_eq!(hook_reason(&spawn).is_empty(), counts, "prune-archives, {label}: {}", hook_reason(&spawn));
+        write(&tr, &(skill_load() + &call_lines("c1", clean, result)));
+        assert_eq!(hook_reason(&spawn).is_empty(), counts, "end-clean before a spawn, {label}");
+        let sent = guard::end_clean_ran(&s(&tr), &s(&root)).unwrap();
+        assert_eq!(sent, counts, "end-clean before the report, {label}");
+    }
+    for echoed in [prune, clean] {
+        write(&tr, &(skill_load() + &call_lines("c1", &format!("echo \"{echoed}\""), Some(echoed))));
+        assert!(!hook_reason(&spawn).is_empty(), "echo of {echoed}");
+    }
+    write(&tr, &(skill_load() + &call_lines("c1", prune, Some(failed)) + &call_lines("c2", prune, Some(&pruned))));
+    assert_eq!(hook_reason(&spawn), "", "the second try worked");
+    let first = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "c1",
+        "content": [{"type": "text", "text": pruned}]}]}});
+    write(&tr, &(skill_load() + &call_lines("c1", prune, None) + &first.to_string() + "\n"));
+    assert_eq!(hook_reason(&spawn), "", "a result in blocks");
+
+    write(&tr, &(skill_load() + &call_lines("c1", clean, Some(failed))));
+    let sent_back = guard::hook_output(&stop.to_string());
+    assert!(sent_back.contains("end-clean") && sent_back.contains(&s(&root)), "{sent_back}");
+    write(&tr, &(skill_load() + &call_lines("c1", clean, Some(&kept))));
+    assert_eq!(guard::hook_output(&stop.to_string()), "");
+}
+
+/// Runs a command as the leader's Bash tool would, the team scripts with this build's tool and archives kept 5 minutes.
+fn sh(command: &str) -> (i32, String) {
+    let out = Command::new("bash")
+        .args(["-c", command])
+        .env("AI_DEV_TEAM_TOOL", env!("CARGO_BIN_EXE_ai-dev-team-tool"))
+        .env("AI_DEV_TEAM_LOCK", scratch().join("heavy.lock"))
+        .env("AI_DEV_TEAM_PROC_SCAN", "0")
+        .env("AI_DEV_TEAM_ARCHIVE_SETTLE_MIN", "5")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    (out.status.code().unwrap_or(-1), text)
+}
+
+fn rule_checks(args: &str) -> String {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skills/project-profiling/references/rule-checks.sh");
+    format!("\"{}\" {args}", s(&script.canonicalize().unwrap()))
+}
+
+fn ago(path: &Path, minutes: u64) {
+    let at = std::time::SystemTime::now() - std::time::Duration::from_secs(minutes * 60);
+    std::fs::File::open(path).unwrap().set_modified(at).unwrap();
+}
+
+/// Every file under `dir` with its text.
+fn tree(dir: &Path) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(at) = dirs.pop() {
+        for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                out.insert(s(path.strip_prefix(dir).unwrap()), std::fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// The files of every archive, without the copy of the running board an archive may hold.
+fn archived(state: &Path) -> std::collections::BTreeMap<String, String> {
+    tree(state)
+        .into_iter()
+        .filter_map(|(path, text)| Some((path.strip_prefix("workspace_")?.split_once('/')?.1.to_string(), text)))
+        .filter(|(path, _)| !path.starts_with("running."))
+        .collect()
+}
+
+struct Batches {
+    /// Board name, rows, notes, minutes since its last change.
+    boards: &'static [(&'static str, &'static str, &'static str, u64)],
+    /// The files of the finished tasks that close.
+    old: &'static [&'static str],
+    stay: &'static [&'static str],
+    /// The task text of every row that goes on.
+    open: &'static [&'static str],
+    /// The last argument of the first close.
+    which: Option<&'static str>,
+}
+
+/// The running batch is on a suffixed board, 02_tasks.md is an old finished one with a held row that names a finished one.
+const MANY: Batches = Batches {
+    boards: &[
+        (
+            "02_tasks.md",
+            "| T1 | login | done | 0 |\n| T2 | export | done | 0 |\n| T3 | import after T4 | blocked: needs user | 0 |\n| T4 | audit | done | 0 |\n| T5 | mail | todo | 0 |\n",
+            "- held for user: push\n- eta: ~10:00\n- 09:10 T3 waits for the user's file\n  a sample row is enough\n- 09:12 T1 done\n",
+            120,
+        ),
+        ("02_tasks-polish.md", "| P1 | icons | done | 0 |\n| P2 | colours | todo | 0 |\n", "", 100),
+        ("02_tasks-fix.md", "| F1 | crash | done | 0 |\n", "", 90),
+        (
+            "02_tasks-run.md",
+            "| T2 | sync | in progress | 1 |\n| T5 | search | done | 0 |\n| T10 | list | done | 0 |\n| T12 | print | review | 0 |\n",
+            "- 11:00 T12 goes to review\n",
+            60,
+        ),
+    ],
+    old: &[
+        "04_dev_T1.md", "04_review_T1.md", "04_dev_T1-r2.md", "04_dev_P1.md", ".task-base/T1",
+        "qa-artifacts/T1/a", "qa-artifacts/T1-r2/a", "qa-artifacts/T1-r2-qc/a", "qa-artifacts/T1-qc/a", "qa-artifacts/F1/a",
+    ],
+    stay: &[
+        "04_dev_T2.md", "04_dev_T3.md", "04_dev_T4.md", "04_dev_T5.md", "04_dev_T10.md", "04_dev_T12.md", "04_dev_P2.md", "02_plan-polish.md",
+        "02_plan-fix.md", "01_spec-fix.md",
+        "01_spec.md", "05_qc_report.md", "decisions.md", "02_tasks-log.md", ".task-base/T10", "qa-artifacts/T10/a",
+        "qa-artifacts/T12/a", "qa-artifacts/T12-qc/a", "qa-artifacts/T2/a", "qa-artifacts/T1-3/a", "qa-artifacts/T1x/a",
+    ],
+    open: &["| sync |", "| print |", "| import after T4 |", "| mail |", "| colours |"],
+    which: Some("02_tasks-run.md"),
+};
+
+/// One board whose batch closes while a row waits for the user.
+const HELD: Batches = Batches {
+    boards: &[("02_tasks.md", "| T1 | login | done | 0 |\n| T10 | list | done | 0 |\n| T2 | mail | blocked: needs user | 0 |\n", "", 60)],
+    old: &["04_dev_T1.md", "04_dev_T10.md", "qa-artifacts/T1/a", "qa-artifacts/T10/a", ".task-base/T10"],
+    stay: &["04_dev_T2.md", "qa-artifacts/T2/a", "01_spec.md", "05_qc_report.md", "02_tasks-log.md"],
+    open: &["| mail |"],
+    which: Some("all"),
+};
+
+/// One board whose batch closes with every row finished.
+const DONE: Batches = Batches {
+    boards: &[("02_tasks.md", "| T1 | login | done | 0 |\n| T2 | mail | cancelled | 0 |\n", "", 60)],
+    old: &["04_dev_T1.md", "01_spec.md", "05_qc_report.md", "02_tasks-log.md", "qa-artifacts/T1/a", "qa-artifacts/sheets/a", ".task-base/T1"],
+    stay: &[],
+    open: &[],
+    which: Some("all"),
+};
+
+impl Batches {
+    fn lay(&self, ws: &Path) {
+        for file in self.old.iter().chain(self.stay) {
+            write(ws.join(file), &format!("text of {file}"));
+            ago(&ws.join(file), 60);
+        }
+        for (name, rows, notes, minutes) in self.boards {
+            write(ws.join(name), &format!("{BOARD}{rows}\n## Notes\n{notes}"));
+            ago(&ws.join(name), *minutes);
+        }
+    }
+}
+
+fn review_spawn(lead: &Value) -> Value {
+    with(
+        lead,
+        json!({"tool_name": "Agent", "tool_input": {"subagent_type": "ai-dev-team:reviewer",
+            "model": "sonnet", "description": "Review N1", "prompt": "x"}}),
+    )
+}
+
+/// The command a deny text gives between backticks, with its script taken from this checkout.
+fn given_command(reason: &str) -> String {
+    let command = reason.split('`').find(|part| part.contains("--close")).unwrap_or_else(|| panic!("no command: {reason}"));
+    let args = command.split_once("rule-checks.sh\" ").unwrap_or_else(|| panic!("{command}")).1;
+    rule_checks(args)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_close_stopped_at_any_step_loses_nothing_and_goes_on() {
+    let _l = lock();
+    for (label, batches) in [("many", MANY), ("held", HELD), ("done", DONE)] {
+        let (root, _, _) = batch_run("test-cut", "");
+        let state = root.join(".ai-dev-team");
+        batches.lay(&state.join("workspace"));
+        let said = snippets::close(&state, batches.which, usize::MAX).unwrap();
+        let (want, want_old) = (tree(&state.join("workspace")), archived(&state));
+        for file in batches.stay {
+            assert_eq!(want.get(*file), Some(&format!("text of {file}")), "{label}: {file} stays: {said:?}");
+        }
+        for file in batches.old {
+            assert_eq!(want_old.get(*file), Some(&format!("text of {file}")), "{label}: {file} closes: {said:?}");
+            assert!(!want.contains_key(*file), "{label}: {file}");
+        }
+        assert_eq!(want.keys().filter(|k| k.starts_with("02_tasks")).count(), 1 + usize::from(!batches.stay.is_empty()));
+        for step in 0..60 {
+            let at = format!("{label}, stopped after {step} changes");
+            let (root, _, lead) = batch_run(&format!("test-cut-{label}-{step}"), "");
+            let (state, ws) = (root.join(".ai-dev-team"), root.join(".ai-dev-team/workspace"));
+            batches.lay(&ws);
+            let whole = snippets::close(&state, batches.which, step).is_ok();
+            let board = std::fs::read_to_string(ws.join("02_tasks.md")).unwrap_or_else(|_| panic!("{at}: no board"));
+            let boards: String =
+                tree(&ws).into_iter().filter(|(k, _)| k.starts_with("02_tasks")).map(|(_, text)| text).collect();
+            let moved = batches.old.iter().any(|f| !ws.join(f).exists());
+            for row in batches.open {
+                assert!(boards.contains(row) && (!moved || board.contains(row)), "{at}: {row} in {board}");
+            }
+            let command = rule_checks(&format!("prune-archives \"{}\" --close", s(&state)));
+            if state.join("closing").exists() {
+                assert!(!whole, "{at}");
+                let reason = hook_reason(&review_spawn(&lead));
+                assert!(reason.contains("COST-22") && reason.contains("closing"), "{at}: {reason}");
+                assert_eq!(given_command(&reason), command, "{at}");
+                for check in [
+                    rule_checks(&format!("end-clean \"{}\" --fix", s(&root))),
+                    format!("cd \"{}\" && {}", s(&root), rule_checks("stray-team-files")),
+                ] {
+                    let (code, out) = sh(&check);
+                    assert!(code == 1 && out.contains("closing") && out.contains("--close"), "{at}: {check}: {out}");
+                }
+            } else if !whole {
+                assert_eq!(step, 0, "{at}");
+                snippets::close(&state, batches.which, usize::MAX).unwrap();
+            }
+            for run in ["resumed", "run once more"] {
+                let (code, out) = sh(&command);
+                assert_eq!(code, 0, "{at}, {run}: {out}");
+                assert_eq!(tree(&ws), want, "{at}, {run}: {out}");
+                assert_eq!(archived(&state), want_old, "{at}, {run}: {out}");
+                assert!(!state.join("closing").exists(), "{at}, {run}: {out}");
+            }
+            if whole {
+                assert!(step > 5, "{at}");
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_an_old_board_moves_nothing_of_the_running_batch() {
+    let _l = lock();
+    let (root, _tr, lead) = batch_run("test-route", "");
+    let (state, ws) = (root.join(".ai-dev-team"), root.join(".ai-dev-team/workspace"));
+    MANY.lay(&ws);
+    let reason = hook_reason(&review_spawn(&lead));
+    for part in ["02_tasks-", "team-paths.md", "in use", &s(&state)] {
+        assert!(reason.contains(part), "{part}: {reason}");
+    }
+    let (code, out) = sh(&format!("{} 02_tasks-run.md", given_command(&reason)));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("workspace_") && out.contains("history.md") && out.contains("04_dev_T2.md"), "{out}");
+    assert!(out.contains("04_dev_T4.md (a board there names T4)") && out.contains("01_spec-fix.md") == false, "{out}");
+    let board = std::fs::read_to_string(ws.join("02_tasks.md")).unwrap();
+    assert!(board.starts_with(&format!("{BOARD}| T2 | sync | in progress | 1 |\n| T5 | search | done | 0 |\n")), "{board}");
+    for line in [
+        "| T3 | import after T4 | blocked: needs user | 0 |",
+        "| T13 | mail | todo | 0 |",
+        "| P2 | colours | todo | 0 |",
+        "- held for user: push",
+        "- 09:10 T3 waits for the user's file",
+        "  a sample row is enough",
+    ] {
+        assert_eq!(board.lines().filter(|l| *l == line).count(), 1, "{line}: {board}");
+    }
+    assert!(board.contains("- T13 was T5 on 02_tasks.md"), "{board}");
+    assert!(!board.contains("09:12") && !board.contains("eta: ~10:00") && board.ends_with("- 11:00 T12 goes to review\n"), "{board}");
+    assert_eq!(snippets::row_counts(&board), (2, 5), "{board}");
+    assert!(!hook_reason(&review_spawn(&lead)).contains("--close"));
+    let (code, out) = sh(&rule_checks(&format!("prune-archives \"{}\" --close all", s(&state))));
+    assert_eq!(code, 0, "{out}");
+    let left = tree(&ws);
+    for (file, stays) in [("04_dev_T10.md", false), ("04_dev_T5.md", true), ("04_dev_T12.md", true), ("01_spec.md", true)] {
+        assert_eq!(left.contains_key(file), stays, "T13, once T5, is still open; {file}: {out}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_batch_begun_over_a_stopped_close_keeps_its_files() {
+    let _l = lock();
+    for step in 1..60 {
+        let (root, _, _) = batch_run(&format!("test-over-{step}"), "");
+        let (state, ws) = (root.join(".ai-dev-team"), root.join(".ai-dev-team/workspace"));
+        DONE.lay(&ws);
+        let whole = snippets::close(&state, Some("all"), step).is_ok();
+        if std::fs::read_to_string(ws.join("02_tasks.md")).unwrap().contains("login") {
+            continue;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let new = format!("{BOARD}| T1 | invoices | todo | 0 |\n");
+        write(ws.join("02_tasks.md"), &new);
+        write(ws.join("01_spec.md"), "the new spec");
+        write(ws.join("qa-artifacts/N/a"), "new");
+        let old_notes = ws.join("04_dev_T1.md").exists();
+        let (code, out) = sh(&rule_checks(&format!("prune-archives \"{}\" --close", s(&state))));
+        assert_eq!(code, 0, "step {step}: {out}");
+        assert_eq!(std::fs::read_to_string(ws.join("02_tasks.md")).unwrap(), new, "step {step}");
+        assert_eq!(std::fs::read_to_string(ws.join("01_spec.md")).unwrap(), "the new spec", "step {step}: {out}");
+        assert!(ws.join("qa-artifacts/N/a").exists(), "step {step}: {out}");
+        assert_eq!(ws.join("04_dev_T1.md").exists(), old_notes, "an ID on the running board never moves, step {step}");
+        assert!(!ws.join("05_qc_report.md").exists() && !state.join("closing").exists(), "step {step}: {out}");
+        if whole {
+            return;
+        }
+    }
+    panic!("the close never ends");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_close_that_cannot_be_sure_moves_nothing() {
+    let _l = lock();
+    let case = |sid: &str, boards: &[(&str, &str, u64)]| {
+        let (root, _, _) = batch_run(sid, "");
+        let state = root.join(".ai-dev-team");
+        for (name, rows, minutes) in boards {
+            write(state.join("workspace").join(name), &format!("{BOARD}{rows}"));
+            ago(&state.join("workspace").join(name), *minutes);
+        }
+        state
+    };
+    let close = |state: &Path, which: &str| sh(&rule_checks(&format!("prune-archives \"{}\" --close {which}", s(state))));
+    let refused = |state: &Path, which: &str, code: i32, part: &str| {
+        let before = tree(state);
+        let got = close(state, which);
+        assert!(got.0 == code && got.1.contains(part) && !got.1.contains("prune-archives: "), "{part}: {got:?}");
+        assert_eq!(tree(state), before, "{part}: {got:?}");
+    };
+    let (one, two) = ("| A1 | one | in progress | 0 |\n", "| B1 | two | fix | 0 |\n");
+    let state = case("test-sure-1", &[("02_tasks.md", one, 60), ("02_tasks-b.md", two, 60)]);
+    refused(&state, "", 64, "02_tasks-b.md");
+    refused(&state, "02_tasks-c.md", 64, "02_tasks-c.md");
+    write(state.join("workspace/02_tasks-b.md"), &format!("{BOARD}{two}\n## Notes\n- in use: session b, {}\n", clock(0)));
+    refused(&state, "02_tasks.md", 1, "in use");
+    ago(&state.join("workspace/02_tasks-b.md"), 60);
+    assert_eq!(close(&state, "02_tasks-b.md").0, 0, "the leader names it");
+    let board = std::fs::read_to_string(state.join("workspace/02_tasks.md")).unwrap();
+    assert!(board.find("| two |").unwrap() < board.find("| one |").unwrap(), "{board}");
+
+    let (odd, other) = (format!("{two}| B2 | odd one |\n"), "| C1 | x | done | 0 |\n| B2 | odd two |\n");
+    let state = case("test-sure-2", &[("02_tasks.md", one, 60), ("02_tasks-b.md", &odd, 50), ("02_tasks-c.md", other, 5)]);
+    refused(&state, "", 64, "last argument");
+    let (code, out) = close(&state, "02_tasks-b.md");
+    assert!(code == 0 && out.contains("02_tasks-b.md goes on"), "two run, the leader names one: {out}");
+    let board = std::fs::read_to_string(state.join("workspace/02_tasks.md")).unwrap();
+    assert!(board.contains("| B2 | odd one |") && board.contains("| B3 | odd two |"), "rows with a missing cell: {board}");
+    let board = std::fs::read_to_string(state.join("workspace/02_tasks.md")).unwrap();
+    assert!(board.find("| two |").unwrap() < board.find("| one |").unwrap(), "{board}");
+
+    let state = case("test-sure-3", &[("02_tasks.md", one, 60)]);
+    write(state.join("workspace/02_tasks-b.md"), "| Task | State |\n|---|---|\n| B1 | open |\n");
+    refused(&state, "02_tasks.md", 1, "02_tasks-b.md");
+    write(state.join("workspace/02_tasks-b.md"), &format!("{BOARD}| B1 | x | done | 0 |\n"));
+    write(state.join("closing/mine.txt"), "x");
+    refused(&state, "02_tasks.md", 1, "mine.txt");
+
+    let state = case("test-sure-5", &[("02_tasks.md", "| C1 | x | done | 0 |\n", 60), ("02_tasks-b.md", two, 50)]);
+    let (board, second) = (state.join("workspace/02_tasks.md"), state.join("workspace/02_tasks-b.md"));
+    let mut turned = false;
+    let cut = snippets::close_with(&state, Some("02_tasks.md"), &mut |path| {
+        let go = !turned;
+        turned |= path == board;
+        go
+    });
+    assert!(cut.is_err() && std::fs::read_to_string(&board).unwrap().contains("two"), "{cut:?}");
+    let late = format!("{BOARD}{two}| B2 | late | todo | 0 |\n");
+    write(&second, &late);
+    refused(&state, "", 1, "copy its new lines");
+    std::fs::remove_file(&second).unwrap();
+    assert_eq!(close(&state, "").0, 0);
+
+    let state = case("test-sure-4", &[("02_tasks.md", "| T1 | a | done | 0 |\n", 60)]);
+    let now = py::now();
+    let named: Vec<String> = (0..5).map(|n| format!("workspace_{}", guard::stamp(now + 60.0 * f64::from(n)))).collect();
+    for name in &named[..3] {
+        write(state.join(name).join("02_tasks.md"), "x");
+    }
+    write(state.join("memory/history.md"), &format!("- earlier: {}\n- earlier: {}\n", named[3], named[4]));
+    let (code, out) = close(&state, "all");
+    assert_eq!(code, 0, "{out}");
+    let found: Vec<String> = py::listdir(&s(&state)).unwrap().into_iter().filter(|n| n.starts_with("workspace_")).collect();
+    assert_eq!(found.len(), 4, "a stamp of its own, not a folder in another archive: {found:?}");
+    assert!(named[..3].iter().all(|n| tree(&state.join(n)).len() == 1), "{found:?}");
+    assert!(!named[3..].iter().any(|n| found.contains(n)), "a stamp the digest already gives to another batch");
+}
+
+/// The notes, review, qc report, test output and base a task leaves in a workspace.
+fn task_files(id: &str) -> Vec<String> {
+    ["04_dev_ID.md", "05_review_ID.md", "05_qc_ID-r2.md", "qa-artifacts/ID/test.log", "qa-artifacts/ID-qc/shot.txt", ".task-base/ID"]
+        .iter()
+        .map(|f| f.replace("ID", id))
+        .collect()
+}
+
+/// A workspace as real runs leave it: the hand-written boards of several batches, each with the minutes since its last
+/// change, the files of the tasks `ids` and the batches' own `files`. Returns the state folder, the workspace and the
+/// leader's event base.
+fn real_ws(sid: &str, boards: &[(&str, &str, u64)], ids: &[&str], files: &[&str]) -> (PathBuf, PathBuf, Value) {
+    let (root, _, lead) = batch_run(sid, "");
+    let (state, ws) = (root.join(".ai-dev-team"), root.join(".ai-dev-team/workspace"));
+    std::fs::remove_file(ws.join("02_tasks.md")).unwrap();
+    for file in ids.iter().flat_map(|id| task_files(id)).chain(files.iter().map(|f| f.to_string())) {
+        write(ws.join(&file), &format!("text of {file}"));
+        ago(&ws.join(&file), 90);
+    }
+    for (name, text, minutes) in boards {
+        write(ws.join(name), text);
+        ago(&ws.join(name), *minutes);
+    }
+    (state, ws, lead)
+}
+
+fn close_cmd(state: &Path, which: &str) -> (i32, String) {
+    sh(&rule_checks(&format!("prune-archives \"{}\" --close {which}", s(state))))
+}
+
+/// Whether the files of the task `id` are in the workspace; they are all there or all in an archive.
+fn stays(state: &Path, id: &str) -> bool {
+    let (ws, old) = (tree(&state.join("workspace")), archived(state));
+    let files = task_files(id);
+    let here = files.iter().filter(|f| ws.contains_key(*f)).count();
+    let there = files.iter().filter(|f| old.contains_key(*f)).count();
+    assert!([(files.len(), 0), (0, files.len())].contains(&(here, there)), "{id}: {here} stay, {there} archived");
+    here > 0
+}
+
+const RUN: &str = "# Board\n\n| ID | Task | Status |\n|---|---|---|\n| R1 | sync | in progress |\n\n## Notes\n- 11:00 R1 started\n";
+const FIX: &str = concat!(
+    "# Fix batch\n\n| ID | Task | Owner | Status | Rounds |\n|---|---|---|---|---|\n",
+    "| F1 | crash on save | be | done | 2 |\n| F2 | typo | fe | cancelled | 0 |\n\n## Notes\n- 08:00 F1 done\n"
+);
+
+#[cfg(unix)]
+#[test]
+fn the_documents_of_the_running_batch_stay_whatever_their_names() {
+    let _l = lock();
+    let web = RUN.replace("R1", "W1");
+    for (n, (old, running, documents)) in [
+        ("02_tasks-fix.md", "02_tasks-web-fix.md", ["01_spec-web-fix.md", "02_plan-web-fix.md", "02_ui-spec-web-fix.md"]),
+        ("02_tasks2.md", "02_tasks.md", ["01_spec_v2.md", "02_plan2.md", "00_research2.md"]),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let boards = [(*old, FIX, 600), (*running, web.as_str(), 2)];
+        let (state, ws, _) = real_ws(&format!("test-doc-{n}"), &boards, &["W1", "F1"], documents);
+        let (code, out) = close_cmd(&state, running);
+        assert_eq!(code, 0, "{old}: {out}");
+        for file in documents {
+            assert!(ws.join(file).exists(), "{file} is the running batch's, {old} closed: {out}");
+        }
+        assert!(stays(&state, "W1") && !stays(&state, "F1"), "{old}: {out}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_running_board_is_named_by_the_leader_never_guessed() {
+    let _l = lock();
+    let stale = "# Board\n\n| ID | Task | Status |\n|---|---|---|\n| A1 | import | done |\n| A2 | export | in progress |\n";
+    let live = "# Board\n\n| ID | Task | Status |\n|---|---|---|\n| B1 | search | done |\n| B2 | filters | todo |\n";
+    let boards = [("02_tasks.md", stale, 14400), ("02_tasks-search.md", live, 1)];
+    let (state, ws, lead) = real_ws("test-named", &boards, &["A1", "B1"], &["01_spec.md"]);
+    let before = tree(&state);
+    let (code, out) = close_cmd(&state, "");
+    assert!(code == 64 && out.contains("02_tasks-search.md") && out.contains("last argument"), "{code}: {out}");
+    assert_eq!(tree(&state), before, "{out}");
+    let reason = hook_reason(&review_spawn(&lead));
+    assert!(reason.contains("02_tasks-search.md, 02_tasks.md") && reason.contains("last argument"), "{reason}");
+    let (code, out) = close_cmd(&state, "02_tasks-search.md");
+    assert_eq!(code, 0, "{out}");
+    assert!(stays(&state, "B1") && !stays(&state, "A1"), "{out}");
+    let board = std::fs::read_to_string(ws.join("02_tasks.md")).unwrap();
+    assert!(board.contains("| B2 | filters | todo |") && board.contains("| A2 | export | in progress |"), "{board}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_board_closes_only_when_every_row_of_it_is_read() {
+    let _l = lock();
+    let hand = concat!(
+        "# Sprint 3\n\n",
+        "| # | Id | Title | **status** | Remarks |\n|--:|:--|---|---|---|\n",
+        "| 1 | [T1](#t1) | login | Done ✅ | shipped |\n",
+        "| 2 | T2 (retry) | export | **in review** | |\n",
+        "| 3 | `T3` | import | done, push held for user | |\n",
+        "| 4 | ~~T4~~ | old idea | cancelled | |\n",
+        "\nSecond wave:\n\n",
+        "| Id | Title | Status |\n|---|---|---|\n| T5 | mail | todo |\n| T6 | print | merged |\n",
+        "\n| ID | Minutes |\n|---|---|\n| T1 | 40 |\n| T6 | 15 |\n",
+        "\n## Notes\n- 09:00 T2 in review\n- [ ] ask about T5\n| a | b |\n"
+    );
+    let ids = ["R1", "T1", "T2", "T3", "T4", "T5", "T6"];
+    let (state, ws, _) = real_ws("test-read", &[("02_tasks.md", RUN, 5), ("02_tasks-s3.md", hand, 900)], &ids, &[]);
+    let (code, out) = close_cmd(&state, "02_tasks.md");
+    assert_eq!(code, 0, "{out}");
+    let board = std::fs::read_to_string(ws.join("02_tasks.md")).unwrap();
+    for row in ["| 2 | T2 (retry) | export |", "| 3 | `T3` | import | done, push held for user |", "| T5 | mail | todo |", "- [ ] ask about T5"] {
+        assert_eq!(board.matches(row).count(), 1, "{row}: {board}");
+    }
+    for (id, here) in [("T1", false), ("T2", true), ("T3", true), ("T4", false), ("T5", true), ("T6", false), ("R1", true)] {
+        assert_eq!(stays(&state, id), here, "{id}: {out}");
+    }
+    assert!(out.contains("T3") && out.contains("done, push held for user"), "a status that says more is printed: {out}");
+    assert_eq!(snippets::row_counts(&board), (0, 4), "{board}");
+
+    let over = hand.replace("**in review**", "done").replace("done, push held for user", "done").replace("| todo |", "| dropped |");
+    let (state, ws, _) = real_ws("test-read-all", &[("02_tasks.md", &over, 900)], &["T1", "T5"], &["01_spec.md"]);
+    let (code, out) = close_cmd(&state, "all");
+    assert!(code == 0 && out.contains(" 0 open rows"), "the side table opens no row: {out}");
+    assert!(!stays(&state, "T1") && !stays(&state, "T5") && !ws.join("01_spec.md").exists(), "{out}");
+
+    for (n, (label, text, part)) in [
+        ("a checklist", "# Todo\n\n- [x] B1 login\n- [ ] B2 export\n", "B2 export"),
+        ("no ID column", "| Task | State |\n|---|---|\n| B1 | open |\n", "| Task | State |"),
+        ("two IDs in a cell", "| ID | Task | Status |\n|---|---|---|\n| B1, B2 | pair | done |\n", "B1, B2"),
+        ("no ID in a row", "| ID | Task | Status |\n|---|---|---|\n| B1 | a | done |\n| | pair | todo |\n", "pair"),
+        ("a side table of a task with no row", "| ID | Task | Status |\n|---|---|---|\n| B1 | a | done |\n\n| ID | Minutes |\n|---|---|\n| B7 | 5 |\n", "B7"),
+        ("rows under no header", "Rows:\n\n| B1 | a | todo |\n| B2 | b | done |\n", "| B1 | a | todo |"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let boards = [("02_tasks.md", RUN, 5), ("02_tasks-b.md", *text, 900)];
+        let (state, _, _) = real_ws(&format!("test-unread-{n}"), &boards, &["B1", "B2", "R1"], &[]);
+        let before = tree(&state);
+        let (code, out) = close_cmd(&state, "02_tasks.md");
+        assert!(code == 1 && out.contains("nothing moved") && out.contains("02_tasks-b.md") && out.contains(part), "{label}: {code}: {out}");
+        assert_eq!(tree(&state), before, "{label}: {out}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_open_row_already_on_the_running_board_is_named_and_keeps_its_notes() {
+    let _l = lock();
+    let held = "| T7 | mail digest | blocked: needs user | 1 |\n";
+    let old = format!("{BOARD}{held}| T8 | icons | done | 0 |\n\n## Notes\n- 09:10 T7 waits for the sender address\n  the user knows it\n- 09:20 T8 done\n");
+    let run = format!("{BOARD}{held}| N1 | search | in progress | 0 |\n\n## Notes\n- 11:00 N1 started\n");
+    let boards = [("02_tasks-old.md", old.as_str(), 600), ("02_tasks.md", run.as_str(), 3)];
+    let (state, ws, _) = real_ws("test-same", &boards, &["T7", "T8", "N1"], &[]);
+    let (code, out) = close_cmd(&state, "02_tasks.md");
+    assert_eq!(code, 0, "{out}");
+    assert!(out.lines().any(|l| l.contains("T7") && l.contains("02_tasks-old.md") && l.contains("already")), "{out}");
+    let board = std::fs::read_to_string(ws.join("02_tasks.md")).unwrap();
+    assert_eq!(board.matches(held).count(), 1, "{board}");
+    assert!(board.contains("- 09:10 T7 waits for the sender address\n  the user knows it\n") && !board.contains("09:20"), "{board}");
+    assert!(stays(&state, "T7") && stays(&state, "N1") && !stays(&state, "T8"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_entry_that_cannot_move_stays_and_the_close_ends() {
+    use std::os::unix::fs::PermissionsExt;
+    let _l = lock();
+    let boards = [("02_tasks.md", RUN, 5), ("02_tasks-fix.md", FIX, 600)];
+    let (state, ws, lead) = real_ws("test-stuck", &boards, &["F1", "R1"], &[]);
+    let stuck = ws.join("qa-artifacts/F1");
+    let mode = |m: u32| std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    if std::fs::rename(&stuck, ws.join("probe")).is_ok() {
+        // a user that no permission stops
+        return;
+    }
+    let (code, out) = close_cmd(&state, "02_tasks.md");
+    mode(0o755);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.lines().any(|l| l.contains("qa-artifacts/F1") && l.contains("left")) && stuck.join("test.log").exists(), "{out}");
+    assert!(!ws.join("04_dev_F1.md").exists() && !ws.join("02_tasks-fix.md").exists() && !state.join("closing").exists(), "{out}");
+    assert!(!hook_reason(&review_spawn(&lead)).contains("--close"), "nothing is left to close");
+
+    let (state, ws, lead) = real_ws("test-stuck-use", &boards, &["F1", "R1"], &[]);
+    assert!(snippets::close(&state, Some("02_tasks.md"), 2).is_err() && state.join("closing").exists());
+    write(ws.join("02_tasks-fix.md"), &format!("{FIX}- in use: session b, {}\n", clock(0)));
+    let reason = hook_reason(&review_spawn(&lead));
+    assert!(reason.contains("closing"), "{reason}");
+    let (code, out) = sh(&given_command(&reason));
+    assert!(code == 1 && out.contains("in use") && !state.join("closing").exists(), "{code}: {out}");
+    assert_eq!(hook_reason(&review_spawn(&lead)), "", "the other session's note lets the spawn go on");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_row_written_while_the_close_works_is_not_lost() {
+    let _l = lock();
+    let open = FIX.replace("| cancelled |", "| todo |");
+    let boards = [("02_tasks.md", RUN, 5), ("02_tasks-fix.md", open.as_str(), 600)];
+    let (state, ws, _) = real_ws("test-late", &boards, &["F1", "R1"], &[]);
+    let board = ws.join("02_tasks.md");
+    let late = RUN.replace("\n\n## Notes", "\n| R2 | added by an agent | todo |\n\n## Notes");
+    let mut wrote = false;
+    let got = snippets::close_with(&state, Some("02_tasks.md"), &mut |path| {
+        if path == board && !wrote {
+            wrote = true;
+            write(&board, &late);
+        }
+        true
+    });
+    let text = std::fs::read_to_string(&board).unwrap();
+    assert!(wrote && text.contains("| R2 | added by an agent | todo |"), "{got:?}: {text}");
+    assert!(got.is_err_and(|(code, why)| code == 1 && why.contains("nothing moved")) && !state.join("closing").exists());
+    let (code, out) = close_cmd(&state, "02_tasks.md");
+    assert_eq!(code, 0, "{out}");
+    let text = std::fs::read_to_string(&board).unwrap();
+    assert!(text.contains("| R2 | added by an agent | todo |") && text.contains("| F2 | typo | fe | todo | 0 |"), "{text}");
+    assert!(!stays(&state, "F1"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn all_after_a_cut_close_of_an_old_board_closes_every_board() {
+    let _l = lock();
+    let over = RUN.replace("in progress", "done");
+    let boards = [("02_tasks.md", over.as_str(), 5), ("02_tasks-fix.md", FIX, 600)];
+    let (state, ws, _) = real_ws("test-then-all", &boards, &["F1", "R1"], &["01_spec.md"]);
+    let board = ws.join("02_tasks.md");
+    let mut turned = false;
+    let cut = snippets::close_with(&state, Some("02_tasks.md"), &mut |path| {
+        let go = !turned;
+        turned |= path == board;
+        go
+    });
+    assert!(cut.is_err() && state.join("closing").exists() && !state.join("closing/next").exists(), "{cut:?}");
+    let (code, out) = close_cmd(&state, "all");
+    assert_eq!(code, 0, "{out}");
+    assert!(!stays(&state, "F1") && !stays(&state, "R1") && !ws.join("01_spec.md").exists(), "{out}");
+    assert_eq!(snippets::row_counts(&std::fs::read_to_string(&board).unwrap()), (0, 0), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lone_board_under_another_name_becomes_the_board() {
+    let _l = lock();
+    let (state, ws, _) = real_ws("test-lone", &[("02_tasks-web.md", RUN, 45)], &["R1"], &["01_spec.md"]);
+    let stray = format!("cd \"{}\" && {}", s(state.parent().unwrap()), rule_checks("stray-team-files"));
+    let (code, out) = sh(&stray);
+    assert!(code == 1 && out.contains("02_tasks-web.md") && out.contains("--close"), "{out}");
+    let before = tree(&ws).len();
+    let (code, out) = close_cmd(&state, "");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(std::fs::read_to_string(ws.join("02_tasks.md")).unwrap_or_default(), RUN, "{out}");
+    assert!(!ws.join("02_tasks-web.md").exists() && tree(&ws).len() == before && !state.join("closing").exists(), "{out}");
+    assert!(!sh(&stray).1.contains("02_tasks"), "nothing is left to close");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_row_that_takes_a_new_id_changes_nothing_else() {
+    let _l = lock();
+    let old = format!(
+        "{BOARD}| 3 | fix 3 of the 12 warnings | todo | 0 |\n| 3 | the same number again | blocked | 3 |\n| 4 | x | done | 0 |\n\n## Notes\n- 09:00 3 of 5 checks pass for task 3\n"
+    );
+    let run = format!("{BOARD}| 3 | search | in progress | 0 |\n");
+    let boards = [("02_tasks-old.md", old.as_str(), 600), ("02_tasks.md", run.as_str(), 3)];
+    let (state, ws, _) = real_ws("test-new-id", &boards, &[], &[]);
+    let (code, out) = close_cmd(&state, "02_tasks.md");
+    assert_eq!(code, 0, "{out}");
+    let board = std::fs::read_to_string(ws.join("02_tasks.md")).unwrap();
+    let id_of = |rest: &str| {
+        let line = board.lines().find(|l| l.ends_with(rest)).unwrap_or_else(|| panic!("{rest}: {board}"));
+        line.trim_start_matches("| ").strip_suffix(rest).unwrap().to_string()
+    };
+    let (first, second) = (id_of(" | fix 3 of the 12 warnings | todo | 0 |"), id_of(" | the same number again | blocked | 3 |"));
+    assert!(first != "3" && second != "3" && first != second, "{first}, {second}: {board}");
+    assert!(board.contains("- 09:00 3 of 5 checks pass for task 3\n") && board.contains("| 3 | search | in progress | 0 |"), "{board}");
+    assert!(out.contains(&format!("is now {first}")) && out.contains(&format!("is now {second}")), "{out}");
+}
+
+#[test]
+fn a_step_done_for_a_report_stays_done() {
+    let _l = lock();
+    let flow = |sid: &str, digest_first: bool| {
+        let (root, tr, lead) = batch_run(sid, "| T1 | a | done | 0 |\n");
+        let state = root.join(".ai-dev-team");
+        let second = state.join("workspace/02_tasks-b.md");
+        write(&second, &format!("{BOARD}| B1 | a | done | 0 |\n"));
+        let mut lines = skill_load();
+        let mut report = |done: &str| {
+            lines.push_str(done);
+            lines.push_str(&text_line("🏁 Done"));
+            write(&tr, &lines);
+            let stop = json!({"hook_event_name": "Stop", "last_assistant_message": "🏁 Done", "stop_hook_active": true});
+            guard::hook_output(&with(&lead, stop).to_string())
+        };
+        let digest = tool_line("Edit", json!({"file_path": s(&state.join("memory/history.md"))}));
+        let cleaned = format!("COST-22 end-clean --fix ran for {}", s(&root));
+        let clean = call_lines("c1", "$TEAM_BIN/rule-checks.sh end-clean /r --fix", Some(&cleaned));
+        let last = if digest_first {
+            write(state.join("memory/history.md"), "- x\n");
+            let sent_back = report(&format!("{digest}{clean}"));
+            assert!(sent_back.contains("02_tasks-b.md"), "{sid}: {sent_back}");
+            std::fs::remove_file(&second).unwrap();
+            String::new()
+        } else {
+            let sent_back = report("");
+            assert!(sent_back.contains("end-clean"), "{sid}: {sent_back}");
+            let sent_back = report(&clean);
+            assert!(sent_back.contains("02_tasks-b.md") && !sent_back.contains("end-clean"), "{sid}: {sent_back}");
+            std::fs::remove_file(&second).unwrap();
+            let sent_back = report("");
+            assert!(sent_back.contains("history.md") && !sent_back.contains("end-clean"), "{sid}, the clean-up was done: {sent_back}");
+            write(state.join("memory/history.md"), "- x\n");
+            digest.clone()
+        };
+        assert_eq!(report(&last), "", "{sid}: every step was done once");
+        let sent_back = report("");
+        assert!(sent_back.contains("end-clean"), "{sid}, the next report is checked from the start: {sent_back}");
+    };
+    flow("test-steps-1", false);
+    flow("test-steps-2", true);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_name_that_is_not_utf8_switches_no_check_off() {
+    use std::os::unix::ffi::OsStrExt;
+    let _l = lock();
+    let (root, _, lead) = batch_run("test-odd-name", "| T1 | a | done | 0 |\n");
+    let ws = root.join(".ai-dev-team/workspace");
+    let odd = ws.join(std::ffi::OsStr::from_bytes(b"shot-\xff.png"));
+    std::fs::write(&odd, "x").unwrap();
+    let stop = with(&lead, json!({"hook_event_name": "Stop", "last_assistant_message": "🏁 Done"}));
+    assert!(guard::hook_output(&stop.to_string()).contains("end-clean"), "the report is still checked");
+    let (code, out) = close_cmd(&root.join(".ai-dev-team"), "all");
+    assert!(code == 0 && odd.exists() && out.contains("1 entries stay whose names are not UTF-8"), "{out}");
+}
+
+/// The local time `minutes` ago as a note writes it.
+fn clock(minutes: i64) -> String {
+    let tm = py::localtime(py::now() - 60.0 * minutes as f64);
+    format!("{:02}:{:02}", tm.hour, tm.min)
+}
+
+#[test]
+fn a_report_is_sent_back_a_bounded_number_of_times() {
+    let _l = lock();
+    let (root, _, lead) = batch_run("test-bound", "| T1 | a | done | 0 |\n");
+    write(root.join(".ai-dev-team/workspace/02_tasks-b.md"), &format!("{BOARD}| T2 | a | done | 0 |\n"));
+    let stop = |sid: &str, text: &str, active: bool| {
+        guard::hook_output(
+            &with(&lead, json!({"session_id": sid, "hook_event_name": "Stop", "last_assistant_message": text, "stop_hook_active": active}))
+                .to_string(),
+        )
+    };
+    let until_sent = |sid: &str, from: usize| {
+        (0..60).position(|n| stop(sid, &format!("🏁 Done, wording {}", from + n), n > 0).is_empty())
+    };
+    let first = until_sent("test-bound", 0);
+    assert!(first.is_some_and(|n| (6..=12).contains(&n)), "three open checks, a new wording each time: {first:?}");
+    assert_eq!(until_sent("test-bound", 100), first, "the next report is checked again");
+
+    guard::write_hangup(&d(json!({"session_id": "test-bound-away"})), "active").unwrap();
+    team_on("test-bound-away");
+    let left = (0..90).position(|n| stop("test-bound-away", &format!("🏁 Done.\n**Next steps:**\n- item {n}"), n > 0).is_empty());
+    assert!(left.is_some_and(|n| (10..=30).contains(&n)), "{left:?}");
+}
+
+#[test]
+fn a_final_report_names_a_board_that_stays() {
+    let _l = lock();
+    let (root, tr, lead) = batch_run("test-stays", "| T1 | a | todo | 0 |\n");
+    write(&tr, &(skill_load() + &tool_line("Bash", json!({"command": "$TEAM_BIN/rule-checks.sh end-clean /r --fix"}))));
+    let report = |text: &str| guard::hook_output(&with(&lead, json!({"hook_event_name": "Stop", "last_assistant_message": text})).to_string());
+    assert_eq!(report("🏁 Done"), "");
+    write(root.join(".ai-dev-team/workspace/02_tasks-b.md"), &format!("{BOARD}| B1 | a | todo | 0 |\n"));
+    let sent_back = report("🏁 Done");
+    assert!(sent_back.contains("COST-22") && sent_back.contains("02_tasks-b.md") && sent_back.contains("--close"), "{sent_back}");
+    assert_eq!(report("🏁 Done. 02_tasks-b.md stayed: another session works from it"), "");
+    std::fs::remove_file(root.join(".ai-dev-team/workspace/02_tasks-b.md")).unwrap();
+    write(root.join(".ai-dev-team/closing/02_tasks-b.md"), "x");
+    assert!(report("🏁 Done").contains("closing"));
+}
+
+#[test]
+fn a_team_command_never_sets_the_test_switches_of_the_clean_up() {
+    let _l = lock();
+    let (_root, _tr, lead) = batch_run("test-switch", "| T1 | a | todo | 0 |\n");
+    let dev = with(&lead, json!({"agent_id": "a1", "agent_type": "ai-dev-team:developer"}));
+    let plain = with(&lead, json!({"session_id": "test-switch-plain"}));
+    for command in [
+        "AI_DEV_TEAM_ARCHIVE_SETTLE_MIN=0 $TEAM_BIN/rule-checks.sh prune-archives $TEAM_STATE",
+        "export AI_DEV_TEAM_PROC_DIR=/tmp/x; $TEAM_BIN/rule-checks.sh end-clean /r --fix",
+        "env AI_DEV_TEAM_PROC_DIR=\"/tmp/x\" $TEAM_BIN/rule-checks.sh end-clean /r --fix",
+        "bash -c 'AI_DEV_TEAM_ARCHIVE_SETTLE_MIN=0 ./rule-checks.sh prune-archives x'",
+    ] {
+        for who in [&lead, &dev] {
+            assert!(hook_reason(&bash(who, command)).contains("COST-22"), "{command}");
+        }
+        assert_eq!(hook_reason(&bash(&plain, command)), "", "{command}");
+    }
+    for command in ["grep -n AI_DEV_TEAM_PROC_DIR a.sh", "echo $AI_DEV_TEAM_ARCHIVE_SETTLE_MIN", "AI_DEV_TEAM_LOCK=/tmp/l ls"] {
+        assert_eq!(hook_reason(&bash(&dev, command)), "", "{command}");
+    }
+}
+
+#[test]
+fn an_archive_waits_for_a_prune_after_it_settled() {
+    let _l = lock();
+    let (root, tr, lead) = batch_run("test-settle", "| T1 | a | todo | 0 |\n");
+    write(root.join(".ai-dev-team/workspace_20250101-1000/02_tasks.md"), "x");
+    assert!(hook_reason(&review_spawn(&lead)).contains("prune-archives"));
+    std::env::remove_var("AI_DEV_TEAM_ARCHIVE_SETTLE_MIN");
+    assert_eq!(hook_reason(&review_spawn(&lead)), "", "a prune now would leave it");
+
+    let now = py::now();
+    let name = |ago: f64| format!("workspace_{}", guard::stamp(now - ago));
+    let prune = "$TEAM_BIN/rule-checks.sh prune-archives $TEAM_STATE";
+    let dry = format!("{prune} --dry-run");
+    let clean = "rule-checks.sh end-clean /r --fix";
+    let old = "workspace_20250101-1000".to_string();
+    // the archives, each with the seconds since it changed, the calls with the seconds since they were made
+    for (label, archives, calls, waits) in [
+        ("no run", vec![(old.clone(), 400.0)], vec![], Some(0)),
+        ("just changed", vec![(old.clone(), 200.0)], vec![], None),
+        ("a run while it settled", vec![(old.clone(), 400.0)], vec![(prune, 390.0)], Some(0)),
+        ("a run after that, whatever it kept", vec![(old.clone(), 400.0)], vec![(prune, 390.0), (prune, 50.0)], None),
+        ("end-clean", vec![(name(600.0), 600.0)], vec![(clean, 200.0)], None),
+        ("a dry run", vec![(name(600.0), 600.0)], vec![(&dry, 200.0)], Some(0)),
+        ("made after the run", vec![(old, 9000.0), (name(600.0), 600.0)], vec![(prune, 3600.0)], Some(1)),
+        ("a change time the system does not record", vec![(name(600.0), 9000.0)], vec![(prune, 3600.0)], Some(0)),
+        ("a stamp ahead of the clock", vec![(name(-86400.0), 600.0)], vec![(prune, 60.0)], None),
+    ] {
+        let lines: String = calls.iter().map(|(c, ago)| bash_line(c, now - ago)).collect();
+        write(&tr, &(skill_load() + &lines));
+        let archives: Vec<(String, f64)> = archives.into_iter().map(|(n, ago)| (n, now - ago)).collect();
+        let got = guard::unpruned(&s(&tr), &s(&root), &archives, 300.0).unwrap();
+        assert_eq!(got, waits.map(|i: usize| &archives[i].0), "{label}");
+    }
+}
+
+#[test]
+fn product_text_and_captured_output_in_notes() {
+    let _l = lock();
+    let (root, tr, lead) = batch_run("test-literal", "| T1 | a | todo | 0 |\n");
+    let typed = "Cho tôi xem báo cáo doanh thu theo từng chi nhánh trước đã";
+    let queued = json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "Nhớ làm thêm phần xuất hoá đơn điện tử"}});
+    let report = "<task-notification>Trạng thái: đang đồng bộ dữ liệu với máy chủ</task-notification>";
+    write(&tr, &format!("{}{}{queued}\n{}", skill_load(), user_line(typed), user_line(report)));
+    let dev = with(&lead, json!({"agent_id": "a1", "agent_type": "ai-dev-team:qc"}));
+    let put = |path: &str, body: &str| {
+        let file = s(&root.join(".ai-dev-team").join(path));
+        hook_reason(&with(&dev, json!({"tool_name": "Write", "tool_input": {"file_path": file, "content": body}})))
+    };
+    let (review, qc) = ("workspace/03_review_T1.md", "workspace/05_qc_report.md");
+
+    let hint = "Mật khẩu mới phải dài hơn mật khẩu cũ ít nhất hai ký tự";
+    let line = format!("- Scenario: \"{hint}\" does not say longer than what.\n");
+    assert!(put(review, &line).contains("BASE-52"), "no language file holds it");
+    for hidden in ["docs/vi.md", "node_modules/x/locales/vi.json", ".cache/locales/vi.json", "src/seed.json"] {
+        write(root.join(hidden), &format!("{{\"a\": \"{hint}\"}}"));
+    }
+    assert!(put(review, &line).contains("BASE-52"), "only a language file of the project counts");
+    for file in ["web/src/locales/vi.json", "lib/l10n/app_vi.arb", "res/values-vi/strings.xml", "messages.vi.yaml"] {
+        write(root.join(file), &format!("x: \"{hint}.\"\n"));
+        assert_eq!(put(review, &line), "", "{file}");
+        assert_eq!(put(review, &line.replace('"', "`")), "", "{file}, in backticks");
+        for own in [
+            format!("- the user said: \"{hint}\"\n"),
+            format!("- REQ-3 (user): \"{hint}\"\n"),
+            format!("- {hint}\n"),
+            "- Scenario: \"Mật khẩu mới phải dài hơn mật khẩu cũ một chút thôi nhé\" is unclear\n".to_string(),
+        ] {
+            assert!(put(review, &own).contains("BASE-52"), "{own}");
+        }
+        std::fs::remove_file(root.join(file)).unwrap();
+    }
+
+    let escaped: String = hint
+        .encode_utf16()
+        .map(|u| if u < 128 { char::from(u as u8).to_string() } else { format!("\\u{u:04X}") })
+        .collect();
+    write(root.join("web/src/locales/vi.json"), &format!("{{\"a\": \"\\ud83d\\udd11 {escaped}\", \"b\": \"\\ud83d \\u12\"}}"));
+    assert_eq!(put(review, &line), "", "a JSON file with \\u escapes");
+    assert_eq!(put(review, &line.replace(hint, &format!("🔑 {hint}"))), "", "a pair of escapes");
+    std::fs::remove_file(root.join("web/src/locales/vi.json")).unwrap();
+    assert!(put(review, &line).contains("language files"), "the deny text names the way that passes");
+
+    let screen = "Trạng thái: đang đồng bộ dữ liệu với máy chủ\n  Còn lại 3 mục chưa tải lên";
+    let fenced = |text: &str| format!("## T1\nThe terminal after the run:\n```output\n{text}\n```\nPass.\n");
+    for path in [qc, review, "workspace/04_dev_T1.md"] {
+        assert_eq!(put(path, &fenced(screen)), "", "{path}");
+    }
+    let refused = put(qc, &format!("Screen:\n{screen}\n"));
+    assert!(refused.contains("BASE-52") && refused.contains("```output"), "{refused}");
+    for path in ["workspace/02_tasks.md", "workspace/decisions.md", "workspace/01_spec.md", "memory/qc-notes.md"] {
+        assert!(put(path, &fenced(screen)).contains("BASE-52"), "{path}");
+    }
+    for (label, body) in [
+        ("no output tag", fenced(screen).replace("```output", "```")),
+        ("never closed", format!("```output\n{screen}\n")),
+        ("after the block", format!("{}{screen}\n", fenced("ok"))),
+        ("the user's message", fenced(typed)),
+        ("part of it", fenced("> xem báo cáo doanh thu theo từng")),
+        ("typed while agents ran", fenced("nhớ làm thêm phần xuất hoá đơn")),
+        ("named as the user's", fenced("user: đang đồng bộ dữ liệu với máy chủ")),
+        ("quoted as the user's", fenced("the user said \"đang đồng bộ dữ liệu\" here")),
+        ("headed as the user's", fenced(screen).replace("The terminal after the run:", "The user wrote:")),
+        ("a request entry", fenced("REQ-4: đang đồng bộ dữ liệu với máy chủ")),
+    ] {
+        assert!(put(qc, &body).contains("BASE-52"), "{label}");
+    }
+    write(root.join(".ai-dev-team").join(qc), &fenced("ok"));
+    let edit = |new: &str| {
+        hook_reason(&with(&dev, json!({"tool_name": "Edit", "tool_input": {
+            "file_path": s(&root.join(".ai-dev-team").join(qc)), "old_string": "ok", "new_string": new}})))
+    };
+    assert_eq!(edit(screen), "", "an edit inside the block");
+    assert!(edit(typed).contains("BASE-52"));
+    let append = |file: &str, text: &str| {
+        hook_reason(&bash(&dev, &format!("cat >> \"$TEAM_WS/{file}\" <<'EOF'\n{}EOF", fenced(text))))
+    };
+    assert_eq!(append("05_qc_report.md", screen), "");
+    assert!(append("05_qc_report.md", typed).contains("BASE-52"));
+    assert!(append("02_tasks.md", screen).contains("BASE-52"));
+    std::fs::remove_file(&tr).unwrap();
+    assert!(put(qc, &fenced(screen)).contains("BASE-52"), "no transcript to compare with");
+}
+
+#[test]
+fn an_rm_path_is_guarded() {
+    let _l = lock();
+    let (_root, _tr, lead) = batch_run("test-rm", "| T1 | a | todo | 0 |\n");
+    let dev = with(&lead, json!({"agent_id": "a1", "agent_type": "ai-dev-team:developer"}));
+    let plain = with(&lead, json!({"session_id": "test-rm-plain"}));
+    for command in [
+        "rm $S/$N/file",
+        "rm -rf \"$DIR\"/x",
+        "rm -rf \"$DIR/\"",
+        "rm -rf ${DIR}/*",
+        "rm -rf \"${DIR:-/tmp/x}/y\"",
+        "rm -rf \"${DIR?}/y\"",
+        "rm -rf \"$1/build\"",
+        "rm -rf /$A/$B",
+        "rm -rf \"/$A\"",
+        "D=/tmp/x; rm -rf \"$D/y\"",
+        "rm -f /tmp/a \"$D/y\"",
+        "# don't keep it\nrm -rf $D/y",
+        "ls && sudo rm -f -- $D/y 2>/dev/null",
+        "for f in a b; do rm -f \"$D/$f\"; done",
+        "echo \"$(rm -rf $D/y)\"",
+        "bash -c 'rm -rf $D/y'",
+        "bash -lc \"rm -rf \\$D/y\"",
+        "trap 'rm -rf \"$T/x\"' EXIT",
+        "T=/tmp/x; trap \"rm -rf \\$T/x\" EXIT INT; ls",
+        "trap -- 'ls; rm -rf $T/x' EXIT",
+        "cat <<'EOF' > /tmp/a && rm -rf $D/y\nx\nEOF",
+        "rm -rf ~/$X",
+        "rm -rf ~/\"$X\"/y",
+        "rm -rf $(cat f)/x",
+        "rm -rf \"$(cat f)/x\"",
+        "rm -rf `cat f`/x",
+        "ls | xargs -n 1 rm -rf $D/y",
+        "ls | xargs -I{} rm -f \"$D/{}\"",
+        "find . -name a -exec rm -rf $D/y \\;",
+    ] {
+        for who in [&lead, &dev] {
+            let reason = hook_reason(&bash(who, command));
+            assert!(reason.contains("BASE-13") && reason.contains("literal absolute path"), "{command}: {reason}");
+        }
+        assert_eq!(hook_reason(&bash(&plain, command)), "", "{command}");
+    }
+    for (command, fix) in [
+        ("rm $S/$N/file", "\"${S:?}/${N:?}/file\""),
+        ("rm -rf \"${D}\"/*", "\"${D:?}\"/*"),
+    ] {
+        let reason = hook_reason(&bash(&dev, command));
+        assert!(reason.contains(&format!("`{fix}`")), "{command}: {reason}");
+    }
+    for command in [
+        "rm -rf \"${DIR:-/tmp/x}/y\"",
+        "rm -rf ${D%/}/x",
+        "rm -rf $D/{a,b}",
+        "rm -rf $HOME/x",
+        "rm -rf \"$PWD/x\"",
+        "rm -rf ~/$X",
+        "rm -rf $(cat f)/x",
+        "rm -rf \"$@/x\"",
+        "rm -rf \"$D\"y/z",
+        "rm -rf $D\"\"y/z",
+    ] {
+        let reason = hook_reason(&bash(&dev, command));
+        assert!(reason.contains("Write the literal absolute path") && !reason.contains(":?}"), "{command}: {reason}");
+    }
+    assert!(hook_reason(&bash(&dev, "rm -rf $(cat f)/x")).contains("`$(…)/x`"));
+    for command in [
+        "rm -rf \"${S:?}/${N:?}/file\"",
+        "rm -rf \"${S:?no scratch folder}/x\"",
+        "rm -rf \"${D:?}\"/*",
+        "rm -rf /tmp/work/x build/x ./y",
+        "rm -rf \"/tmp/work/$N/x\" /tmp/$N",
+        "rm -f build/$N/x",
+        "rm -f \"$file\"",
+        "for f in /tmp/a /tmp/b; do rm -f $f; done",
+        "rm -rf '$S/x'",
+        "trap 'rm -rf \"${T:?}/x\"' EXIT",
+        "trap 'rm -f \"$T\"' EXIT",
+        "trap - EXIT; trap",
+        "rm -rf \\$S/x",
+        "echo 'rm -rf $S/x'",
+        "git log --grep \"rm -rf $S/x\"",
+        "grep -rn 'rm $S/x' src",
+        "grep -n bash \"rm $S/x\"",
+        "ls # rm -rf $S/x",
+        "# rm -rf $S/x\nls",
+        "cat > /tmp/t.sh <<'EOF'\nrm -rf $S/x\nEOF",
+        "cat > /tmp/t.sh <<EOF\nrm -rf $S/x\nEOF",
+        "ls $S/x && cp $S/x /tmp/y",
+        "rm -f /tmp/a > $S/log",
+        "docker run --rm $S/x",
+        "rm -rf ~/.cache/$X ~/old",
+        "rm -f $(ls /tmp/a/*.log)",
+        "rm -rf /tmp/work/$(date +%s)",
+        "ls /tmp/a | xargs -n 1 rm -f",
+        "ls | xargs grep -l rm $S/x",
+        "find $S/x -name a -exec rm -f {} +",
+    ] {
+        assert_eq!(hook_reason(&bash(&dev, command)), "", "{command}");
+    }
+}
+
+#[test]
+fn a_spawn_waits_until_an_old_second_board_is_closed() {
+    let _l = lock();
+    let (root, tr, lead) = batch_run("test-leftover", "| T9 | a | in progress | 0 |\n");
+    let ws = root.join(".ai-dev-team/workspace");
+    let spawn = |who: &Value, kind: &str| {
+        hook_reason(&with(
+            who,
+            json!({"tool_name": "Agent", "tool_input": {
+                "subagent_type": kind, "model": "sonnet", "description": "Review T9", "prompt": "x"}}),
+        ))
+    };
+    let team = "ai-dev-team:reviewer";
+    let (old, log) = (ws.join("02_tasks-polish.md"), ws.join("02_tasks-log.md"));
+    let (note, own_note) = (ws.join("04_dev_P1.md"), ws.join("04_dev_T9.md"));
+    write(&log, "- old notes\n");
+    ago(&log, 600);
+    assert_eq!(spawn(&lead, team), "", "the log is no board");
+    let rows = format!("{BOARD}| P1 | a | done | 0 |\n| P2 | b | todo | 0 |\n| T9 | c | done | 0 |\n\n## Notes\n");
+    write(&old, &rows);
+    write(&note, "x");
+    write(&own_note, "x");
+    assert_eq!(spawn(&lead, team), "", "a task of that board just worked on");
+    ago(&note, 60);
+    let reason = spawn(&lead, team);
+    assert!(
+        reason.contains("COST-22")
+            && reason.contains("02_tasks-polish.md")
+            && reason.contains("--close")
+            && reason.contains("prune-archives"),
+        "{reason}"
+    );
+    for (line, lifts) in [
+        ("- in use: session b, NOW".to_string(), true),
+        ("- NOW in use: session b".to_string(), true),
+        ("- in use: session b".to_string(), false),
+        (format!("- in use: session b, {}", clock(45)), false),
+        ("- NOW session b put it in use".to_string(), false),
+    ] {
+        write(&old, &format!("{rows}{}\n", line.replace("NOW", &clock(20))));
+        assert_eq!(spawn(&lead, team).is_empty(), lifts, "{line}");
+        ago(&old, 60);
+        assert!(!spawn(&lead, team).is_empty(), "a note of another day, {line}");
+    }
+    write(&old, &rows);
+    assert!(old.exists() && note.exists(), "the guard moves nothing");
+    assert_eq!(spawn(&lead, "general-purpose"), "");
+    assert_eq!(hook_reason(&with(&with(&lead, json!({"session_id": "test-leftover-plain"})), json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}))), "");
+
+    let other = tr.with_file_name("other-session.jsonl");
+    write(&other, "{}\n");
+    assert_eq!(spawn(&lead, team), "", "another live session of the project");
+    ago(&other, 60);
+    assert!(spawn(&lead, team).contains("02_tasks-polish.md"));
+    let its_agent = tr.with_file_name("other-session").join("subagents/agent-b1.jsonl");
+    write(&its_agent, "{}\n");
+    assert_eq!(spawn(&lead, team), "", "an agent of another session works");
+    ago(&its_agent, 60);
+    assert!(spawn(&lead, team).contains("02_tasks-polish.md"));
+
+    let sub = tr.with_extension("").join("subagents");
+    let meta = |done: bool| json!({"requestShape": "background", "finished": done, "description": "Fix T9"}).to_string();
+    write(sub.join("agent-a1.jsonl"), &format!("{}\n", json!({"timestamp": iso(py::now())})));
+    write(sub.join("agent-a1.meta.json"), &meta(false));
+    assert_eq!(spawn(&lead, team), "", "an agent of this session runs");
+    write(sub.join("agent-a1.meta.json"), &meta(true));
+    assert!(spawn(&lead, team).contains("02_tasks-polish.md"));
+
+    let state = root.join(".ai-dev-team");
+    std::fs::rename(&ws, state.join("workspace_20250101-1000")).unwrap();
+    write(ws.join("02_tasks.md"), &format!("{BOARD}| T9 | a | in progress | 0 |\n| P2 | b | todo | 0 |\n"));
+    assert!(spawn(&lead, team).contains("prune-archives"), "the archive goes next");
+    let prune = "$TEAM_BIN/rule-checks.sh prune-archives $TEAM_STATE";
+    write(&tr, &(skill_load() + &bash_line(prune, py::now())));
+    assert_eq!(spawn(&lead, team), "", "closed and pruned");
+}
+
+#[test]
+fn a_workspace_has_one_board() {
+    let _l = lock();
+    let (root, _tr, lead) = batch_run("test-board", "| T1 | a | todo | 0 |\n");
+    let ws = s(&root.join(".ai-dev-team/workspace"));
+    let dev = with(&lead, json!({"agent_id": "a1", "agent_type": "ai-dev-team:developer"}));
+    let plain = with(&lead, json!({"session_id": "test-board-plain"}));
+    let put = |who: &Value, path: &str| hook_reason(&with(who, write_call(path)));
+    let second = format!("{ws}/02_tasks-polish.md");
+    let reason = put(&lead, &second);
+    assert!(
+        reason.contains("COST-22") && reason.contains(&second) && reason.contains(&format!("{ws}/02_tasks.md")),
+        "{reason}"
+    );
+    assert!(put(&dev, &second).contains("COST-22"));
+    assert!(put(&lead, ".ai-dev-team/workspace/02_tasks-polish.md").contains("COST-22"));
+    assert_eq!(put(&plain, &second), "");
+    for path in ["02_tasks_b.md", "02_tasks2.md", "02_tasks.old.md"] {
+        assert!(put(&lead, &format!("{ws}/{path}")).contains("COST-22"), "{path}");
+    }
+    for path in ["02_tasks-log.md", "02_tasks.md", "04_dev_T1.md", "qa-artifacts/02_tasks-x.md"] {
+        assert_eq!(put(&lead, &format!("{ws}/{path}")), "", "{path}");
+    }
+    for (command, denied) in [
+        ("cat > \"$TEAM_WS/02_tasks-b.md\" <<'EOF'\n| ID |\nEOF", true),
+        ("cp \"$TEAM_STATE/workspace/02_tasks.md\" \"$TEAM_STATE/workspace/02_tasks-b.md\"", true),
+        ("TEAM_STATE=\"$r/.ai-dev-team\"; TEAM_WS=\"$TEAM_STATE/workspace\"; echo x | tee ${TEAM_WS}/02_tasks-b.md", true),
+        ("(cd .ai-dev-team/workspace && echo x > 02_tasks-b.md)", true),
+        ("touch \"$TEAM_WS/02_tasks_b.md\"", true),
+        ("cd .ai-dev-team/workspace && touch -c a.md 02_tasks-b.md", true),
+        ("touch \"$TEAM_WS/02_tasks.md\" \"$TEAM_WS/02_tasks-log.md\"", false),
+        ("echo '- old' >> \"$TEAM_WS/02_tasks-log.md\"", false),
+        ("cat \"$TEAM_WS/02_tasks-b.md\" > /tmp/b.md", false),
+        ("echo 'see 02_tasks-b.md' >> \"$TEAM_WS/02_tasks.md\"", false),
+        ("mv \"$TEAM_WS/02_tasks-b.md\" /tmp/02_tasks-b.md", false),
+    ] {
+        assert_eq!(hook_reason(&bash(&lead, command)).contains("COST-22"), denied, "{command}");
+        assert_eq!(hook_reason(&bash(&plain, command)), "", "{command}");
+    }
+    write(&second, "| ID |\n");
+    assert_eq!(put(&lead, &second), "", "an existing one stays editable");
+    assert_eq!(hook_reason(&bash(&lead, "echo x >> \"$TEAM_WS/02_tasks-polish.md\"")), "");
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -398,8 +398,7 @@ fn prune_caches(c: &mut Checker) {
     }
 }
 
-// COST-22 prune-archives: archives lose qa-artifacts/ and .task-base/, only the newest <keep> stay, the live
-// workspace and any folder holding a Claude config are left alone
+// COST-22 prune-archives: every archive goes whole once the digest names it, and the live workspace is left alone
 fn prune_archives(c: &mut Checker) {
     let rule_checks = c.tools_dir().join("rule-checks.sh");
     let tmp = TempDir::new();
@@ -408,38 +407,28 @@ fn prune_archives(c: &mut Checker) {
         "workspace/qa-artifacts/T1/a.png".to_string(),
         "workspace/.task-base/T1".to_string(),
     ];
-    for d in 1..5 {
+    for d in 1..3 {
         for f in ["02_tasks.md", "qa-artifacts/T1/a.png", ".task-base/T1"] {
             rels.push(format!("workspace_2026110{d}-1000/{f}"));
         }
     }
-    rels.push("workspace_20261104-1000/qa-artifacts/M5/cfg/.claude.json".into());
     for rel in &rels {
         write(&st.join(rel), "x");
     }
     let st_s = st.display().to_string();
-    let mut cmd = bash(&rule_checks, &["prune-archives", &st_s, "2"]);
-    cmd.env_remove("CLAUDE_CONFIG_DIR");
-    let code = output(&mut cmd).code;
+    let code = output(bash(&rule_checks, &["prune-archives", &st_s]).env("AI_DEV_TEAM_ARCHIVE_SETTLE_MIN", "0")).code;
     let left = files_under(st);
-    let want = [
-        "workspace/.task-base/T1",
-        "workspace/qa-artifacts/T1/a.png",
-        "workspace_20261103-1000/02_tasks.md",
-        "workspace_20261104-1000/02_tasks.md",
-        "workspace_20261104-1000/qa-artifacts/M5/cfg/.claude.json",
-        "workspace_20261104-1000/qa-artifacts/T1/a.png",
-    ];
+    let want = ["memory/MEMORY.md", "memory/history.md", "workspace/.task-base/T1", "workspace/qa-artifacts/T1/a.png"];
     if code != 0 || left != want {
         c.problem(
             &rule_checks,
-            format!("prune-archives 2 should keep two archives without generated output, exit {code}, left {}", repr_list(&left)),
+            format!("prune-archives should leave the live workspace and the digest only, exit {code}, left {}", repr_list(&left)),
         );
     }
     if output(&mut bash(&rule_checks, &["prune-archives", &st_s, "x"])).code != 64 {
         c.problem(
             &rule_checks,
-            "prune-archives must refuse a keep count that is not a number",
+            "prune-archives must refuse an argument it does not know",
         );
     }
 }

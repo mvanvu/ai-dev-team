@@ -840,6 +840,146 @@ pub fn bash_write_targets(command: &str, depth: u32, removes: bool) -> R<(Vec<St
     Ok((targets, unread))
 }
 
+py_re!(GUARDED_VAR, r"\$\{\w+:\?[^}]*\}");
+py_re!(ANY_VAR, r"\$(?:\w+|[@*?!$-]|\{[^}]*\})");
+py_re!(NAMED_VAR, r"\$(?:(\w+)|\{(\w+)\})");
+// a `$` and a `#` the shell takes as plain text, and an unguarded variable
+const PLAIN_DOLLAR: char = '\u{E000}';
+const PLAIN_HASH: char = '\u{E001}';
+const LOOSE: char = '\u{E002}';
+
+/// `text` on one line with its comments dropped and each `$` and `#` that is plain text masked; None when a quote
+/// does not close.
+fn masked_line(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut quote: Option<char> = None;
+    let mut prev = ' ';
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let next = chars.peek().copied();
+        match (ch, quote) {
+            ('\\', None | Some('"')) => {
+                out.push(ch);
+                if let Some(c) = chars.next() {
+                    out.push(if c == '$' { PLAIN_DOLLAR } else { c });
+                }
+            }
+            ('"' | '\'', None) => {
+                quote = Some(ch);
+                out.push(ch);
+            }
+            (_, Some(q)) if ch == q => {
+                quote = None;
+                out.push(ch);
+            }
+            ('$', q) if q == Some('\'') || matches!(next, Some('"' | '\'')) => out.push(PLAIN_DOLLAR),
+            ('#', None) if prev.is_whitespace() || PUNCT.contains(prev) => {
+                while chars.peek().is_some_and(|c| *c != '\n') {
+                    chars.next();
+                }
+            }
+            ('#', None) => out.push(PLAIN_HASH),
+            ('\n', None) => out.push_str(" ; "),
+            _ => out.push(ch),
+        }
+        prev = ch;
+    }
+    quote.is_none().then_some(out)
+}
+
+fn unmasked(text: &str) -> String {
+    text.replace(PLAIN_DOLLAR, "$").replace(PLAIN_HASH, "#")
+}
+
+/// The arguments of the `rm` that a simple command runs, itself or through `xargs` or `find -exec`; None without one.
+fn rm_args(words: &[String]) -> Option<&[String]> {
+    let base = py::basename(words.first()?);
+    let is_rm = |w: &String| py::basename(w) == "rm";
+    let at = match base {
+        "rm" => 0,
+        "xargs" => {
+            let mut i = 1;
+            while words.get(i).is_some_and(|w| w.starts_with('-')) {
+                i += if ["-n", "-I", "-P", "-L", "-d", "-s", "-a", "-E"].contains(&words[i].as_str()) { 2 } else { 1 };
+            }
+            i
+        }
+        "find" => words.iter().position(|w| ["-exec", "-execdir", "-ok", "-okdir"].contains(&w.as_str()))? + 1,
+        _ => return None,
+    };
+    words.get(at).is_some_and(is_rm).then(|| &words[at + 1..])
+}
+
+// a quote that ends a variable's name, as in `"$D"y`: without the quotes the name reads longer
+py_re!(NAME_ENDED_BY_QUOTE, r#"\$\w+["']+\w"#);
+
+/// What to write in place of an `rm` target of `command`: the guarded form where every variable can take one and the
+/// quotes break neither `~`, a brace list nor a variable's name, else the literal path only.
+fn rm_rewrite(target: &str, command: &str) -> R<String> {
+    let rest = GUARDED_VAR.sub_str(&NAMED_VAR.sub_str(target, "")?, "")?;
+    let fixed_name = NAMED_VAR.finditer(target)?.iter().any(|m| ["HOME", "PWD"].contains(&[group(m, 1), group(m, 2)].concat().as_str()));
+    if fixed_name || rest.contains(['$', '{', '~']) || rest.contains(SUBST) || NAME_ENDED_BY_QUOTE.is_match(command)? {
+        return Ok("the literal absolute path".into());
+    }
+    let quote = if target.contains(['*', '?', '[']) { "\"" } else { "" };
+    let fix = NAMED_VAR.sub(target, |m| Ok(format!("{quote}${{{}{}:?}}{quote}", group(m, 1), group(m, 2))))?;
+    let fix = if quote.is_empty() { format!("\"{fix}\"") } else { fix };
+    Ok(format!("`{}`, or a literal absolute path", unmasked(&fix)))
+}
+
+const SUBST: &str = "__SUBST__";
+
+/// The first `rm` target Claude Code's own check stops for a variable or `$(…)` that may be empty, and what to write
+/// instead: a path that starts with one, or whose top folder (under `/` or `~`) is made of them. A bare `"$file"`
+/// passes: empty, it removes nothing.
+pub fn unguarded_rm(command: &str, depth: u32) -> R<Option<(String, String)>> {
+    if depth > 6 || !command.contains("rm") {
+        return Ok(None);
+    }
+    let command = ANY_HEREDOC.sub(command, |m| Ok(group(m, 0).split('\n').next().unwrap_or("").to_string()))?;
+    let (flat, bodies) = split_substitutions(&LINE_CONT.sub_str(&command, "")?)?;
+    for body in bodies {
+        if let Some(found) = unguarded_rm(&body, depth + 1)? {
+            return Ok(Some(found));
+        }
+    }
+    let tokens = masked_line(&flat.replace(" __SUBST__ ", "__SUBST__")).and_then(|line| line_tokens(&line));
+    for seg in segments(&tokens.unwrap_or_default()) {
+        let at = command_at(&seg)?;
+        let Some((program, args)) = seg.get(at.max(0) as usize..).and_then(<[String]>::split_first) else {
+            continue;
+        };
+        let base = py::basename(program);
+        if base == "trap" || CODE_SHELLS.contains(&base) {
+            let code = match base {
+                "eval" => vec![args.join(" ")],
+                "trap" => args.iter().find(|a| !a.starts_with('-')).cloned().into_iter().collect(),
+                _ => option_values(args, "c", &["--command"]),
+            };
+            for text in code {
+                let live = unmasked(&text.replace(&format!("\\{PLAIN_DOLLAR}"), "$"));
+                if let Some(found) = unguarded_rm(&live, depth + 1)? {
+                    return Ok(Some(found));
+                }
+            }
+        }
+        for target in rm_args(&seg[at.max(0) as usize..]).unwrap_or_default() {
+            let loose = LOOSE.to_string();
+            let shape = ANY_VAR.sub_str(&GUARDED_VAR.sub_str(target, "x")?, &loose)?.replace(SUBST, &loose);
+            let shape = shape.strip_prefix('~').filter(|rest| rest.starts_with('/')).unwrap_or(&shape);
+            let top = shape.split('/').find(|part| !part.is_empty()).unwrap_or("");
+            let emptied = shape.replace(LOOSE, "");
+            let parts = emptied.split('/').filter(|part| !part.is_empty()).count();
+            if (shape.starts_with(LOOSE) && shape.contains('/'))
+                || (shape.starts_with('/') && top.contains(LOOSE) && parts <= 1)
+            {
+                return Ok(Some((unmasked(target).replace(SUBST, "$(…)"), rm_rewrite(target, &command)?)));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// The write targets of a Bash command, each with the `cd` arguments in force where it is written (each one relative
 /// to those before it); a subshell's `cd` ends with it. An interpreter (python, node, perl) adds an empty target: the
 /// folder its script runs in.

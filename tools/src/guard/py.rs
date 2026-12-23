@@ -739,7 +739,7 @@ pub fn exists(path: &str) -> bool {
     !path.contains('\0') && !path.is_empty() && fs::metadata(path).is_ok()
 }
 
-fn mtime_of(meta: &fs::Metadata) -> R<f64> {
+pub fn mtime_of(meta: &fs::Metadata) -> R<f64> {
     let t = meta.modified().map_err(|_| Fail)?;
     Ok(match t.duration_since(UNIX_EPOCH) {
         Ok(d) => d.as_secs_f64(),
@@ -1016,11 +1016,12 @@ pub fn remove(path: &str) -> R<()> {
     fs::remove_file(path).map_err(|_| Fail)
 }
 
+/// The entries of `path`; a name that is not UTF-8 is left out, as no rule can spell it.
 pub fn listdir(path: &str) -> R<Vec<String>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(path).map_err(|_| Fail)? {
         let entry = entry.map_err(|_| Fail)?;
-        names.push(entry.file_name().into_string().map_err(|_| Fail)?);
+        names.extend(entry.file_name().into_string());
     }
     Ok(names)
 }
@@ -1044,6 +1045,7 @@ pub fn now() -> f64 {
 /// `time.localtime(t)`: the fields the guard reads; `wday` counts from Monday = 0 as Python does.
 #[derive(Debug, Clone, Copy)]
 pub struct Tm {
+    pub year: i32,
     pub mon: i32,
     pub mday: i32,
     pub hour: i32,
@@ -1058,6 +1060,7 @@ pub fn localtime(t: f64) -> Tm {
     // SAFETY: both pointers are valid for the call.
     unsafe { libc::localtime_r(&secs, &mut tm) };
     Tm {
+        year: tm.tm_year + 1900,
         mon: tm.tm_mon + 1,
         mday: tm.tm_mday,
         hour: tm.tm_hour,
@@ -1098,6 +1101,7 @@ pub fn localtime(t: f64) -> Tm {
     // SAFETY: both pointers are valid for the call.
     unsafe { _localtime64_s(&mut tm, &secs) };
     Tm {
+        year: tm.year + 1900,
         mon: tm.mon + 1,
         mday: tm.mday,
         hour: tm.hour,

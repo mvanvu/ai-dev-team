@@ -1,8 +1,10 @@
 //! The checks themselves and the hook's flow per event.
 
+use super::notes;
 use super::py::{self, Fail, R};
 use super::pyre::{self, group};
 use super::session::*;
+use crate::snippets::is_second_board;
 use super::shell::{self, NODE_EVAL, PY_INLINE};
 use super::Out;
 use crate::py_re;
@@ -619,6 +621,31 @@ fn misplaced_memory(target: &str) -> R<bool> {
     Ok(rest.split('/').nth(1) == Some("memory"))
 }
 
+fn inline_code_writes(command: &str) -> R<bool> {
+    Ok((PY_INLINE.is_match(command)? || NODE_EVAL.is_match(command)? || PERL_EVAL.is_match(command)?)
+        && CODE_CHANGES.is_match(command)?)
+}
+
+/// The files a Bash command writes, each under the `cd`s in force and with the variables of `assigned` filled in.
+fn command_writes(
+    command: &str,
+    cwd: &str,
+    assigned: &std::collections::HashMap<String, String>,
+) -> R<Vec<String>> {
+    let mut out = Vec::new();
+    for (folders, raw) in shell::placed_write_targets(command, &[], 0)? {
+        if raw.is_empty() {
+            continue;
+        }
+        let mut at = cwd.to_string();
+        for step in folders.iter().chain([&raw]) {
+            at = py::join(&at, &py::expanduser(&fill_vars(step, assigned)?));
+        }
+        out.push(if cwd.is_empty() { at } else { py::abspath(&at)? });
+    }
+    Ok(out)
+}
+
 /// The deny text for a call that writes memory anywhere but the project's memory folder, else None.
 pub fn memory_denied(data: &Data) -> R<Option<String>> {
     let cwd = project_cwd(data)?;
@@ -626,10 +653,7 @@ pub fn memory_denied(data: &Data) -> R<Option<String>> {
     if tool_is(data, "Bash") {
         let command = command_of(data)?;
         let assigned = assignments(command)?;
-        let code_writes = (PY_INLINE.is_match(command)?
-            || NODE_EVAL.is_match(command)?
-            || PERL_EVAL.is_match(command)?)
-            && CODE_CHANGES.is_match(command)?;
+        let code_writes = inline_code_writes(command)?;
         for (folders, raw) in shell::placed_write_targets(command, &[], 0)? {
             if raw.is_empty() && !code_writes {
                 continue;
@@ -1163,7 +1187,9 @@ pub const USER_WORDS_REASON: &str = concat!(
     "Otherwise what the user means is never guessed and never kept in their own words: ask them now with AskUserQuestion, one question per unclear ",
     "point with the readings you see as options (a team agent reports the point to the leader instead), then write ",
     "the line in plain English. Literals stay quoted after the word naming them (on-screen text \"…\", error ",
-    "message \"…\") or in backticks. While the user is away, that part waits as `blocked: needs user` on the board ",
+    "message \"…\") or in backticks; captured output goes between a ```output line and a ``` line of a developer, ",
+    "review or QC note; a text of the product passes in quotes as the project's language files hold it (a file under ",
+    "a `locales`, `lang`, `i18n` or `l10n` folder, or named so). While the user is away, that part waits as `blocked: needs user` on the board ",
     "and other work goes on."
 );
 py_re!(USER_ENTRY, r"^[\s\-*|>#]*(?:\d+\.\s+)?(?:\d\d:\d\d\s+)?(?:REQ|USER)-\d+");
@@ -1198,8 +1224,8 @@ fn foreign_words(text: &str) -> usize {
 }
 
 /// The text a shell command writes into a team note: heredoc bodies and `echo` / `printf` arguments whose target is
-/// a Markdown file under the team folders.
-fn note_text_of_command(command: &str) -> R<Vec<String>> {
+/// a Markdown file under the team folders. True marks captured output.
+fn note_text_of_command(command: &str) -> R<Vec<(String, bool)>> {
     let lines = py::py_splitlines(command);
     let mut out = Vec::new();
     let mut i = 0;
@@ -1211,16 +1237,19 @@ fn note_text_of_command(command: &str) -> R<Vec<String>> {
         }
         if let Some(caps) = HEREDOC_START.search(line)? {
             let end = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            let start = i;
             while i < lines.len() && py::py_strip(lines[i]) != end {
-                out.push(lines[i].to_string());
                 i += 1;
             }
+            let file = TEAM_NOTE_TARGET.search(line)?.map_or(String::new(), |m| group(&m, 0).to_string());
+            out.extend(marked_lines(&lines[start..i], &file)?);
             continue;
         }
         let edits = SED_INPLACE.finditer(line)?;
         if !edits.is_empty() {
             for edit in &edits {
-                out.extend(SED_REPLACEMENT.findall1(edit.get(0).map(|m| m.as_str()).unwrap_or(""))?);
+                let new = SED_REPLACEMENT.findall1(edit.get(0).map(|m| m.as_str()).unwrap_or(""))?;
+                out.extend(new.into_iter().map(|text| (text, false)));
             }
             continue;
         }
@@ -1230,17 +1259,27 @@ fn note_text_of_command(command: &str) -> R<Vec<String>> {
                 (Some(a), Some(b)) if arg.len() >= 2 && a == b && (a == '\'' || a == '"') => &arg[1..arg.len() - 1],
                 _ => arg,
             };
-            out.push(inner.replace("\\\"", "\"").replace("\\'", "'"));
+            out.push((inner.replace("\\\"", "\"").replace("\\'", "'"), false));
         }
     }
     Ok(out)
 }
 
-/// The new lines of a team note (a Markdown file under the team folders, or the text a shell command writes into
-/// one) that are not in English outside literals, quote the user's words, quote a long unnamed non-English sentence,
-/// or open a `REQ-n` / `USER-n` entry with a guessed reading: (line, why) for each.
+/// The lines of a note at `path`, each with whether it is captured output the note may hold.
+fn marked_lines(lines: &[&str], path: &str) -> R<Vec<(String, bool)>> {
+    let marks = if notes::is_role_note(path)? {
+        notes::output_lines(lines)?
+    } else {
+        vec![false; lines.len()]
+    };
+    Ok(lines.iter().map(|l| l.to_string()).zip(marks).collect())
+}
+
+/// The new lines of a team note, each with why it is refused: not in English outside literals, the user's words or a
+/// long unnamed non-English sentence quoted, or a `REQ-n` / `USER-n` entry opened with a guessed reading. A quote found
+/// in the project's language files and captured output that is not the user's words pass.
 pub fn user_words_lines(data: &Data, root: &str) -> R<Vec<(String, &'static str)>> {
-    let lines: Vec<String> = if tool_is(data, "Bash") {
+    let lines: Vec<(String, bool)> = if tool_is(data, "Bash") {
         let command = command_of(data)?;
         if !command.contains(".ai-dev-team") && !command.contains("TEAM_") {
             return Ok(Vec::new());
@@ -1255,14 +1294,24 @@ pub fn user_words_lines(data: &Data, root: &str) -> R<Vec<(String, &'static str)
         }
         let current = current_text(&target);
         let old = old_lines(data, &current)?;
-        py::py_splitlines(&edited_text(data, &current)?)
+        marked_lines(&py::py_splitlines(&edited_text(data, &current)?), &target)?
             .into_iter()
-            .filter(|l| !old.contains(*l))
-            .map(String::from)
+            .filter(|(l, _)| !old.contains(l))
             .collect()
     };
+    let (texts, typed) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
+    let translated = |span: &str| {
+        let texts = texts.get_or_init(|| notes::language_texts(root));
+        texts.iter().any(|t| t.contains(py::py_strip(span)))
+    };
     let mut found = Vec::new();
-    for line in &lines {
+    for (line, captured) in &lines {
+        if *captured && foreign_words(line) > 0 {
+            let typed = typed.get_or_init(|| user_messages(&leader_transcript(data)));
+            if typed.as_ref().is_some_and(|t| notes::not_the_users(line, t).unwrap_or(false)) {
+                continue;
+            }
+        }
         let shown = py::head_chars(py::py_strip(line), 160).to_string();
         let entry = USER_ENTRY.match_start(line)?;
         let mut body: &str = line;
@@ -1292,11 +1341,17 @@ pub fn user_words_lines(data: &Data, root: &str) -> R<Vec<(String, &'static str)
                 continue;
             } else if backtick {
                 // a long backtick span with no code characters is the writer's own prose, held to the English rule
-                if span.split_whitespace().count() >= 8 && !span.contains(['(', '=', '/', '{']) {
+                if span.split_whitespace().count() >= 8
+                    && !span.contains(['(', '=', '/', '{'])
+                    && !(words >= 1 && entry.is_none() && translated(span))
+                {
                     outside.push(' ');
                     outside.push_str(span);
                 }
-            } else if words >= 1 && span.split_whitespace().count() >= 8 {
+            } else if words >= 1
+                && span.split_whitespace().count() >= 8
+                && (entry.is_some() || !translated(span))
+            {
                 quoted = Some("the user's message quoted");
             }
         }
@@ -1421,6 +1476,16 @@ py_re!(
     )
 );
 py_re!(SPEC_COMMENT, r"\s*(//|\*|/\*|#)");
+py_re!(CLEAN_SWITCH, r"\bAI_DEV_TEAM_(?:ARCHIVE_SETTLE_MIN|PROC_DIR)=");
+pub const CLEAN_SWITCH_REASON: &str = concat!(
+    "ai-dev-team guard (COST-22): AI_DEV_TEAM_ARCHIVE_SETTLE_MIN and AI_DEV_TEAM_PROC_DIR are for the plugin's own tests; ",
+    "they switch off what keeps files changed minutes ago and a Claude config in use. Run the command without them."
+);
+pub const RM_REASON: &str = concat!(
+    "ai-dev-team guard (BASE-13): Claude Code stops an `rm` whose path is built from a variable that may be empty (here ",
+    "`{target}`, also when this command sets it) and asks for permission, which fails the command in an unattended ",
+    "session. Write {fix}."
+);
 pub const E2E_REASON: &str = concat!(
     "ai-dev-team guard (E2E-7, qa-verification e2e-quality.md): this edit adds {line!r} to an e2e spec. Specs wait ",
     "for a visible condition or a response (expect(...).toBeVisible(), waitForResponse, pumpAndSettle), never a fixed ",
@@ -1658,62 +1723,272 @@ pub const CHECKPOINT_REASON: &str = concat!(
 );
 pub const END_CLEAN_REASON: &str = concat!(
     "ai-dev-team leader guard (COST-22, COST-39, dev-team Phase 6): the final report goes out without the end-of-run ",
-    "cleanup. Run `$TEAM_BIN/rule-checks.sh end-clean <repo> --fix` now (the run's build output and leaked processes ",
-    "go, however much disk is free); what it could not remove goes through `disk --fix` or `clean-task`, never a ",
-    "hand-written `rm` or a step for the user. Then send the 🏁 report with the space it freed."
+    "cleanup, or that call failed or cleaned another folder. Run `\"{bin}/rule-checks.sh\" end-clean \"{root}\" --fix` ",
+    "now, its last output line kept (the run's build output and leaked processes go, however much disk is free); what ",
+    "it could not remove goes through `disk --fix` or `clean-task`, never a hand-written `rm` or a step for the user. ",
+    "Then send the 🏁 report with the space it freed."
 );
 
-fn digest16(text: &str) -> String {
-    let hex = sha1_smol::Sha1::from(text.as_bytes()).digest().to_string();
-    hex[..16].to_string()
+pub const DIGEST_REASON: &str = concat!(
+    "ai-dev-team leader guard (COST-22, dev-team Phase 6): every row of {board} is finished, but the batch's digest ",
+    "entry was not written since the last 🏁 report. Write or update this batch's entry in {history} with the Edit or ",
+    "Write tool (format: dev-team `references/team-paths.md` §6), then send the report."
+);
+
+/// True when every task row of the workspace's boards is finished and there is at least one.
+fn batch_finished(root: &str) -> R<bool> {
+    let ws = py::join_all(&[root, ".ai-dev-team", "workspace"]);
+    let mut finished = 0;
+    for name in py::listdir(&ws)? {
+        if name == "02_tasks.md" || is_second_board(&name) {
+            let text = py::read_text_ignore(&py::join(&ws, &name)).map_err(|_| Fail)?;
+            let (done, open) = crate::snippets::row_counts(&text);
+            if open > 0 {
+                return Ok(false);
+            }
+            finished += done;
+        }
+    }
+    Ok(finished > 0)
 }
 
-const FINAL_MAX_BLOCKS: i128 = 3;
+const DIGEST: &str = "memory/history.md";
 
-/// Counts the sends-back of this 🏁 text by `check` in a per-session temp file; a new text starts again at 1.
-fn final_block_count(data: &Data, text: &str, check: &str) -> R<i128> {
-    let path = py::join(
-        &py::gettempdir()?,
-        &format!("ai-dev-team-final-{}-{check}", session(data)),
-    );
-    let digest = digest16(text);
-    let count = match py::read_text(&path) {
-        Ok(stored) => {
-            let words = py::py_split_ws(&stored);
-            match words.as_slice() {
-                [seen, count] => match py::parse_int(count) {
-                    Some(n) if *seen == digest => n,
-                    Some(_) => 0,
-                    None => 0,
-                },
-                _ => 0,
+/// Whether a tool call in the transcript writes the digest.
+fn writes_digest(block: &Data) -> R<bool> {
+    let input = py::or_dict(block.get("input"));
+    if ["Write", "Edit", "MultiEdit"].iter().any(|n| py::is_str(block.get("name"), n)) {
+        return Ok(py::str_of_or_empty(py::get(input, "file_path")?).ends_with(DIGEST));
+    }
+    if !py::is_str(block.get("name"), "Bash") {
+        return Ok(false);
+    }
+    let command = py::str_of_or_empty(py::get(input, "command")?);
+    let assigned = assignments(&command)?;
+    Ok(command_writes(&command, "", &assigned)?.iter().any(|t| t.ends_with(DIGEST))
+        || (inline_code_writes(&command)? && command.contains(DIGEST)))
+}
+
+/// The digest exists and was written after the previous 🏁 report.
+fn digest_written(root: &str, transcript: &str) -> R<bool> {
+    let events = report_events(transcript, &["history.md"], |b, _| Ok(writes_digest(b).unwrap_or(false)))?;
+    Ok(since_final(events) && py::isfile(&py::join_all(&[root, ".ai-dev-team", DIGEST])))
+}
+
+pub const PRUNE_REASON: &str = concat!(
+    "ai-dev-team leader guard (COST-22): the archive folder {left} is still on disk and no prune of this session ran on ",
+    "{state} since it was archived, or since the 5 minutes after its last change, in which a prune leaves it alone. Run ",
+    "`\"{bin}/rule-checks.sh\" prune-archives \"{state}\"` once, in the foreground with its last output line kept, then ",
+    "spawn again: it deletes every archive whole, committed or not, so first move out what an open row still needs. ",
+    "What it keeps and names blocks nothing after that."
+);
+
+/// When the folder itself last changed; a rename counts, where the system records it.
+fn folder_changed(meta: &std::fs::Metadata) -> f64 {
+    #[cfg(unix)]
+    return std::os::unix::fs::MetadataExt::ctime(meta) as f64;
+    #[cfg(not(unix))]
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// An archive that waits for a prune of the session, for a spawn of a team agent.
+pub fn unpruned_archive(data: &Data, root: &str) -> R<Option<String>> {
+    let kind = py::str_of_or_empty(py::get(tool_input(data), "subagent_type")?);
+    if !kind.starts_with("ai-dev-team:") {
+        return Ok(None);
+    }
+    let state = py::join(root, ".ai-dev-team");
+    let mut archives: Vec<(String, f64)> = Vec::new();
+    for name in py::listdir(&state)? {
+        if ARCHIVE_STAMP.fullmatch(&name)? {
+            if let Ok(meta) = std::fs::symlink_metadata(py::join(&state, &name)) {
+                if meta.is_dir() {
+                    archives.push((name, folder_changed(&meta)));
+                }
             }
         }
-        Err(_) => 0,
-    };
-    if py::write_text(&path, &format!("{digest} {}", count + 1)).is_err() {
-        return Ok(FINAL_MAX_BLOCKS + 1);
     }
-    Ok(count + 1)
+    if archives.is_empty() {
+        return Ok(None);
+    }
+    archives.sort_by(|a, b| a.0.cmp(&b.0));
+    let transcript = py::str_of_or_empty(data.get("transcript_path"));
+    Ok(unpruned(&transcript, root, &archives, archive_settle())?.map(|n| py::join(&state, n)))
 }
 
-/// The 🏁 report checks (team Chrome closed, end-clean run). They also run on a stop the hook already sent back,
-/// since a hang-up send-back keeps stop_hook_active on for the rest of the work; each text is sent back at most
-/// FINAL_MAX_BLOCKS times per check. Returns True when sent back.
+pub const LEFTOVER_REASON: &str = concat!(
+    "ai-dev-team leader guard (COST-22, dev-team `references/team-paths.md` §6): {left} is left of an old batch. Run ",
+    "`\"{bin}/rule-checks.sh\" prune-archives \"{state}\" --close`, then go on: it finishes an interrupted close and makes ",
+    "a lone board 02_tasks.md. With several boards (here: {boards}) add the one this session works from as the last ",
+    "argument, or `all` when none of them runs: the others close once their open rows are on 02_tasks.md. It moves nothing ",
+    "it cannot read for sure and names the lines to fix. While another session still works from a board, add the note `- in ",
+    "use: <session>, <HH:MM>` to it instead: spawns go on for 30 minutes, and a 🏁 report names each board that stays."
+);
+
+const RECENT: f64 = 1800.0;
+
+fn left_boards(root: &str) -> R<Vec<String>> {
+    let ws = py::join_all(&[root, ".ai-dev-team", "workspace"]);
+    Ok(py::listdir(&ws)?.iter().filter(|n| is_second_board(n)).map(|n| py::join(&ws, n)).collect())
+}
+
+fn leftover_reason(root: &str, left: &str) -> String {
+    let state = py::join(root, ".ai-dev-team");
+    let mut boards = py::listdir(&py::join(&state, "workspace")).unwrap_or_default();
+    boards.retain(|n| n == "02_tasks.md" || is_second_board(n));
+    boards.sort();
+    fill(LEFTOVER_REASON, &[("left", left), ("state", &state), ("bin", &team_bin()), ("boards", &boards.join(", "))])
+}
+
+/// The folder of a close that did not end.
+fn unfinished_close(root: &str) -> Option<String> {
+    Some(py::join_all(&[root, ".ai-dev-team", "closing"])).filter(|p| py::isdir(p))
+}
+
+/// What a close still has to end, for a spawn of a team agent. A second board waits while something else can be using
+/// it: an agent of this session runs, another session of the project or an agent of one wrote its transcript lately,
+/// a board says it is in use, or the notes of a task only that board lists changed lately.
+pub fn leftover_board(data: &Data, root: &str) -> R<Option<String>> {
+    if !py::str_of_or_empty(py::get(tool_input(data), "subagent_type")?).starts_with("ai-dev-team:") {
+        return Ok(None);
+    }
+    if let Some(closing) = unfinished_close(root) {
+        return Ok(Some(closing));
+    }
+    let ws = py::join_all(&[root, ".ai-dev-team", "workspace"]);
+    let boards = left_boards(root)?;
+    let transcript = py::str_of_or_empty(data.get("transcript_path"));
+    let main = py::join(&ws, "02_tasks.md");
+    if boards.is_empty()
+        || boards.iter().chain([&main]).any(|b| crate::snippets::in_use(b))
+        || !running_agents(&transcript)?.is_empty()
+    {
+        return Ok(None);
+    }
+    let recent = |path: &str| -> R<bool> { Ok(py::now() - py::getmtime(path)? < RECENT) };
+    let sessions = py::dirname(&transcript).to_string();
+    let own = py::basename(&transcript).trim_end_matches(".jsonl");
+    for name in py::listdir(&sessions)? {
+        if name.trim_end_matches(".jsonl") == own {
+            continue;
+        }
+        let path = py::join(&sessions, &name);
+        let agents = py::join(&path, "subagents");
+        let files = if name.ends_with(".jsonl") {
+            vec![path]
+        } else {
+            py::listdir(&agents).unwrap_or_default().iter().filter(|n| n.ends_with(".jsonl")).map(|n| py::join(&agents, n)).collect()
+        };
+        for file in files {
+            if recent(&file)? {
+                return Ok(None);
+            }
+        }
+    }
+    let rows = |path: &str| py::read_text_ignore(path).unwrap_or_default();
+    let current = rows(&main);
+    let old: String = boards.iter().map(|b| rows(b)).collect();
+    for name in &py::listdir(&ws)? {
+        let Some(id) = name.strip_prefix("04_dev_").and_then(|n| n.strip_suffix(".md")) else {
+            continue;
+        };
+        let cell = format!("| {id} |");
+        if old.contains(&cell) && !current.contains(&cell) && recent(&py::join(&ws, name))? {
+            return Ok(None);
+        }
+    }
+    Ok(boards.into_iter().next())
+}
+
+pub const BOARD_REASON: &str = concat!(
+    "ai-dev-team guard (COST-22, technical-design board rules): {file} would be a second board, which keeps the batch ",
+    "from ever closing. Add the rows to {board} with the Edit tool (new IDs; `02_tasks-log.md` holds old notes); a new, ",
+    "unrelated request closes the batch instead (dev-team Phase 0 step 3)."
+);
+
+/// The second board file a Write, Edit or shell write would create in a workspace; an existing one stays editable.
+pub fn second_board(data: &Data, root: &str) -> R<Option<String>> {
+    let targets = if tool_is(data, "Bash") {
+        let command = command_of(data)?;
+        if !command.contains("02_tasks") {
+            return Ok(None);
+        }
+        // `touch` creates its files too, and only here does that count as a write
+        let command = &command.replace("touch ", "truncate ");
+        let state = py::join(root, ".ai-dev-team");
+        let mut assigned = assignments(command)?;
+        for (name, value) in [("TEAM_WS", py::join(&state, "workspace")), ("TEAM_STATE", state)] {
+            if assigned.get(name).map_or(true, |v| v.contains('$')) {
+                assigned.insert(name.into(), value);
+            }
+        }
+        command_writes(command, &project_cwd(data)?, &assigned)?
+    } else {
+        tool_target(data)?.into_iter().collect()
+    };
+    Ok(targets.into_iter().find(|t| {
+        py::dirname(t).ends_with("/.ai-dev-team/workspace")
+            && is_second_board(py::basename(t))
+            && !t.contains(['$', '*'])
+            && !py::exists(t)
+    }))
+}
+
+/// How often one check sends back a 🏁 report, whatever its wording, until one goes out.
+const FINAL_MAX_BLOCKS: usize = 3;
+
+fn blocks_file(data: &Data) -> R<String> {
+    Ok(py::join(&py::gettempdir()?, &format!("ai-dev-team-final-{}", session(data))))
+}
+
+/// Counts one more send-back of a 🏁 report by `check`; False when it has had `max` of them already.
+fn may_block(data: &Data, check: &str, max: usize) -> R<bool> {
+    let path = blocks_file(data)?;
+    let stored = py::read_text(&path).unwrap_or_default();
+    let more = stored.split_whitespace().filter(|w| *w == check).count() < max;
+    Ok(more && py::write_text(&path, &format!("{stored}{check}\n")).is_ok())
+}
+
+/// The 🏁 report checks: team Chrome closed, end-clean run, digest of a finished batch written, a board that stays
+/// named. They also run on a stop the hook already sent back, since a hang-up send-back keeps stop_hook_active on for
+/// the rest of the work. Returns True when sent back.
 fn final_checks(data: &Data, root: &str, transcript: &str, out: &mut Out) -> R<bool> {
     let text = final_text(data, transcript)?;
     if !py::py_lstrip(&text).starts_with('🏁') {
         return Ok(false);
     }
-    if team_chrome_running(root)? && final_block_count(data, &text, "chrome")? <= FINAL_MAX_BLOCKS {
-        out.block(TEAM_CHROME_REASON);
-        return Ok(true);
+    let state = py::join(root, ".ai-dev-team");
+    let unnamed = left_boards(root)?.into_iter().find(|p| !text.contains(py::basename(p)));
+    let left = unfinished_close(root).or(unnamed);
+    // a report sent back is the next one's "previous report" in the transcript, so a step seen done is kept here
+    let counted = blocks_file(data)?;
+    let kept = py::read_text(&counted).unwrap_or_default();
+    let cleaned = kept.contains("ok:clean\n") || end_clean_ran(transcript, root)?;
+    let written = kept.contains("ok:digest\n") || digest_written(root, transcript)?;
+    let reason = if team_chrome_running(root)? && may_block(data, "chrome", FINAL_MAX_BLOCKS)? {
+        TEAM_CHROME_REASON.to_string()
+    } else if !cleaned && may_block(data, "clean", FINAL_MAX_BLOCKS)? {
+        fill(END_CLEAN_REASON, &[("bin", &team_bin()), ("root", root)])
+    } else if left.is_some() && may_block(data, "board", FINAL_MAX_BLOCKS)? {
+        leftover_reason(root, &left.unwrap_or_default())
+    } else if !written && batch_finished(root)? && may_block(data, "digest", FINAL_MAX_BLOCKS)? {
+        let board = py::join_all(&[&state, "workspace", "02_tasks.md"]);
+        fill(DIGEST_REASON, &[("board", &board), ("history", &py::join(&state, DIGEST))])
+    } else {
+        return Ok(false);
+    };
+    let mut steps = py::read_text(&counted).unwrap_or_default();
+    for (step, done) in [("ok:clean\n", cleaned), ("ok:digest\n", written)] {
+        if done && !steps.contains(step) {
+            steps.push_str(step);
+        }
     }
-    if !end_clean_ran(transcript)? && final_block_count(data, &text, "clean")? <= FINAL_MAX_BLOCKS {
-        out.block(END_CLEAN_REASON);
-        return Ok(true);
-    }
-    Ok(false)
+    let _ = py::write_text(&counted, &steps);
+    out.block(&reason);
+    Ok(true)
 }
 
 /// Stop hook: the leader may not end a turn with agents running and no checkpoint armed.
@@ -1818,7 +2093,8 @@ py_re!(
     "I"
 );
 py_re!(CLOSING_QUESTION, r"\?[\s*`)]*$");
-pub const LEFT_MAX_BLOCKS: i128 = 3;
+/// More than FINAL_MAX_BLOCKS: each round may be real work the last report left.
+pub const LEFT_MAX_BLOCKS: usize = 10;
 
 pub const HANGUP_ASK_REASON: &str = concat!(
     "ai-dev-team hang-up: the user is away and no question may reach them until /iam-back. Take the Recommended ",
@@ -1851,7 +2127,7 @@ pub const HANGUP_STOP_LEFTOVERS: &str = concat!(
     "`references/hang-up.md` item 5 never decides while away go under `held for user`. A new decision takes the ",
     "Recommended option, never waits for the user's return, except what the user meant by their words (BASE-52, ",
     "`blocked: needs user`). Held steps and blocked tasks go on lines that say ",
-    "`held for user` or `blocked: needs user`. This check repeats until the 🏁 report leaves nothing to pick."
+    "`held for user` or `blocked: needs user`. The next 🏁 report is checked the same way."
 );
 pub const HANGUP_HOLD: &str = concat!(
     "ai-dev-team hang-up: an outward or out-of-project step is never approved for the user while they are away. ",
@@ -1881,45 +2157,9 @@ pub fn left_for_user(text: &str) -> R<String> {
     Ok(String::new())
 }
 
-/// Counts the sends-back of this same 🏁 text in the hang-up state; a reworded report starts again at 1.
-fn left_block_count(data: &Data, text: &str) -> R<i128> {
-    let Some(marker) = hangup_marker(data) else {
-        return Ok(LEFT_MAX_BLOCKS + 1);
-    };
-    let digest = digest16(text);
-    let Ok(stored) = py::read_text(&marker) else {
-        return Ok(LEFT_MAX_BLOCKS + 1);
-    };
-    let Ok(state) = serde_json::from_str::<Value>(&stored) else {
-        return Ok(LEFT_MAX_BLOCKS + 1);
-    };
-    let Value::Object(mut state) = state else {
-        return Err(Fail);
-    };
-    let seen = if py::is_str(state.get("left_hash"), &digest) {
-        state.get("left_blocks").cloned()
-    } else {
-        Some(0.into())
-    };
-    let seen: i128 = match seen {
-        Some(Value::Bool(b)) => i128::from(b),
-        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => py::py_int(&Value::Number(n))?,
-        _ => 0,
-    };
-    let count = seen + 1;
-    state.insert("left_hash".into(), Value::String(digest));
-    let stored_count = i64::try_from(count)
-        .map(Value::from)
-        .unwrap_or_else(|_| Value::from(count as f64));
-    state.insert("left_blocks".into(), stored_count);
-    py::write_text(&marker, &py::dumps(&Value::Object(state)))?;
-    Ok(count)
-}
-
-/// Stop hook in hang-up mode. Hand-off: a final message opening with ✅ switches the mode on; one that neither does
-/// that nor waits on the user (a question, a ⏳ not-ready message) is sent back once. Active: a turn that ends with a
-/// question or idle with nothing running and no checkpoint is sent back once; a 🏁 report that leaves work for the user
-/// to pick is sent back up to LEFT_MAX_BLOCKS times for the same text, also on a stop the hook already sent back.
+/// Hang-up mode's own end-of-turn check. Hand-off: a message opening with ✅ switches the mode on; one that neither does
+/// that nor waits on the user is sent back once. Active: so is a turn that ends with a question or idle; a 🏁 report
+/// that leaves work for the user to pick up to LEFT_MAX_BLOCKS times, also on a stop the hook already sent back.
 pub fn hangup_stop(data: &Data, out: &mut Out) -> R<bool> {
     let Some(state) = hangup_state(data) else {
         return Ok(false);
@@ -1950,8 +2190,8 @@ pub fn hangup_stop(data: &Data, out: &mut Out) -> R<bool> {
     } else {
         String::new()
     };
-    // before the stop_hook_active test, so a report sent back once is checked again; the count per text ends a loop
-    if !left.is_empty() && left_block_count(data, &text)? <= LEFT_MAX_BLOCKS {
+    // before the stop_hook_active test, so a report sent back once is checked again; the count ends a loop
+    if !left.is_empty() && may_block(data, "left", LEFT_MAX_BLOCKS)? {
         out.block(&format!("{HANGUP_STOP_LEFTOVERS} Matched line: \"{left}\""));
         return Ok(true);
     }
@@ -2367,6 +2607,14 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
             out.deny(SUBST_REASON);
             return Ok(());
         }
+        if CLEAN_SWITCH.is_match(command)? {
+            out.deny(CLEAN_SWITCH_REASON);
+            return Ok(());
+        }
+        if let Some((target, fix)) = shell::unguarded_rm(command, 0)? {
+            out.deny(&fill(RM_REASON, &[("target", &target), ("fix", &fix)]));
+            return Ok(());
+        }
     }
     if tool_in(data, &["Bash", "Edit", "Write", "MultiEdit"]) && (agent || leading_run(data, true)?) {
         let found = user_words_lines(data, &root)?;
@@ -2377,6 +2625,11 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
             }
             let lines = format!("{} line(s): {}", found.len(), shown.join("; "));
             out.deny(&fill(USER_WORDS_REASON, &[("why", why), ("lines", &lines)]));
+            return Ok(());
+        }
+        if let Some(file) = second_board(data, &root)? {
+            let board = py::join(&py::dirname(&file), "02_tasks.md");
+            out.deny(&fill(BOARD_REASON, &[("file", &file), ("board", &board)]));
             return Ok(());
         }
     }
@@ -2427,6 +2680,15 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
         }
         if let Some((task, notes)) = resume_denied(data, find_run_root(data)?.as_deref())? {
             out.deny(&fill(RESUME_REASON, &[("task", &task), ("notes", &notes)]));
+            return Ok(());
+        }
+        if let Some(board) = leftover_board(data, &root)? {
+            out.deny(&leftover_reason(&root, &board));
+            return Ok(());
+        }
+        if let Some(left) = unpruned_archive(data, &root)? {
+            let state = py::join(&root, ".ai-dev-team");
+            out.deny(&fill(PRUNE_REASON, &[("left", &left), ("state", &state), ("bin", &team_bin())]));
             return Ok(());
         }
         if let Some(size) = drain_denied(data)? {
@@ -2482,7 +2744,15 @@ pub fn handle(data: &Data, out: &mut Out) -> R<()> {
             return Ok(());
         }
         // leader sessions only (leading_run)
-        return stop_check(data, out);
+        stop_check(data, out)?;
+        let counted = blocks_file(data)?;
+        if out.text().is_empty() && py::exists(&counted) {
+            let text = final_text(data, py::str_or(data.get("transcript_path"), "")?)?;
+            if py::py_lstrip(&text).starts_with('🏁') {
+                py::remove(&counted)?;
+            }
+        }
+        return Ok(());
     }
     if py::is_str(event, "UserPromptSubmit") {
         return user_prompt(data, out);

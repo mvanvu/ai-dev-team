@@ -1074,18 +1074,25 @@ py_re!(
     r#"rule-checks\.sh["\']?\s+end-clean\b[^\n]*--fix"#
 );
 
-/// True when a Bash call ran `rule-checks.sh end-clean … --fix` after the previous 🏁 report (the one being sent
-/// now is not counted as previous).
-pub fn end_clean_ran(transcript: &str) -> R<bool> {
+py_re!(
+    PRUNE_CALL,
+    r#"rule-checks\.sh["\']?\s+(?:prune-archives\s+(?![^\n;&|]*--dry-run)\S|end-clean\b[^\n]*--fix)"#
+);
+
+/// The leader's 🏁 reports (false) and the tool calls `hit` accepts (true), in transcript order; only lines holding
+/// a hint are read for calls, each with its time. None when the transcript cannot be read.
+pub fn report_events(
+    transcript: &str,
+    hints: &[&str],
+    mut hit: impl FnMut(&Map<String, Value>, Option<i64>) -> R<bool>,
+) -> R<Option<Vec<bool>>> {
     let Ok(text) = py::read_text_ignore(transcript) else {
-        return Ok(true);
+        return Ok(None);
     };
-    let mut events: Vec<&str> = Vec::new();
+    let mut events = Vec::new();
     for line in text.split_inclusive('\n') {
         if !line.contains("\"assistant\"")
-            || !(line.contains("end-clean")
-                || line.contains('🏁')
-                || line.contains("\\ud83c\\udfc1"))
+            || !(hints.iter().any(|h| line.contains(h)) || line.contains('🏁') || line.contains("\\ud83c\\udfc1"))
         {
             continue;
         }
@@ -1097,28 +1104,228 @@ pub fn end_clean_ran(transcript: &str) -> R<bool> {
         {
             continue;
         }
+        let at = py::ts(&py::str_of_or_empty(py::get(&entry, "timestamp")?));
         let message = py::or_dict(py::get(&entry, "message")?);
         for block in py::iter_items(py::get(message, "content")?)? {
             let Value::Object(b) = block else { continue };
             if py::is_str(b.get("type"), "text")
                 && py::py_lstrip(&py::str_of_or_empty(b.get("text"))).starts_with('🏁')
             {
-                events.push("final");
-            } else if py::is_str(b.get("type"), "tool_use") && py::is_str(b.get("name"), "Bash") {
-                let input = py::or_dict(b.get("input"));
-                if END_CLEAN_CALL.is_match(&py::str_of_or_empty(py::get(input, "command")?))? {
-                    events.push("clean");
-                }
+                events.push(false);
+            } else if py::is_str(b.get("type"), "tool_use") && hit(b, at)? {
+                events.push(true);
             }
         }
     }
-    if events.last() == Some(&"final") {
+    Ok(Some(events))
+}
+
+/// Whether a call was made after the previous 🏁 report (the one being sent now is not counted as previous).
+pub fn since_final(events: Option<Vec<bool>>) -> bool {
+    let Some(mut events) = events else {
+        return true;
+    };
+    if events.last() == Some(&false) {
         events.pop();
     }
-    Ok(match events.iter().rposition(|e| *e == "final") {
-        Some(i) => events[i + 1..].contains(&"clean"),
-        None => events.contains(&"clean"),
+    let from = events.iter().rposition(|e| !e).map_or(0, |i| i + 1);
+    events[from..].contains(&true)
+}
+
+/// `path` as both sides of a comparison write it: Git Bash prints `/c/x` or `C:/x` for Windows' `C:\x`.
+fn plain_path(path: &str) -> String {
+    if !cfg!(windows) {
+        return path.to_string();
+    }
+    let p = path.replace('\\', "/").to_lowercase();
+    let p = p.strip_prefix("//?/").unwrap_or(&p);
+    match p.as_bytes() {
+        [b'/', drive, b'/', ..] => format!("{}:{}", *drive as char, &p[2..]),
+        _ => p.to_string(),
+    }
+}
+
+/// Whether a printed line names `folder` right after `marker`.
+fn names_after(text: &str, marker: &str, folder: &str) -> bool {
+    let real = std::fs::canonicalize(folder).ok().and_then(|p| p.to_str().map(str::to_string));
+    let folders = [Some(folder.to_string()), real];
+    text.lines().filter_map(|l| l.split_once(marker)).any(|(_, rest)| {
+        let rest = plain_path(rest.trim_end());
+        folders.iter().flatten().any(|f| {
+            rest.strip_prefix(&plain_path(f)).is_some_and(|more| more.is_empty() || more.starts_with(": "))
+        })
     })
+}
+
+/// What a tool result says, with the output file it names in place of the output (a long one, a background run).
+fn result_text(block: &Value) -> String {
+    let mut text = match block.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    };
+    let named = ["output saved to: ", "being written to: "]
+        .iter()
+        .find_map(|m| text.split_once(m))
+        .map(|(_, rest)| rest.lines().next().unwrap_or(""));
+    if let Some(named) = named {
+        let file = named.find(".output").map_or(named, |at| &named[..at + 7]);
+        let output = py::read_text_ignore(file.trim()).unwrap_or_default();
+        text.push('\n');
+        text.push_str(&output);
+    }
+    text
+}
+
+/// Those of the calls `ids` that are over without a result `ran` accepts. A call whose result the transcript does not
+/// hold yet is not among them.
+fn failed_calls(transcript: &str, ids: &[String], ran: impl Fn(&str) -> bool) -> std::collections::HashSet<String> {
+    let mut failed = std::collections::HashSet::new();
+    let text = if ids.is_empty() { String::new() } else { py::read_text_ignore(transcript).unwrap_or_default() };
+    for line in text.lines().filter(|l| l.contains("\"tool_result\"")) {
+        if !ids.iter().any(|id| !id.is_empty() && line.contains(id.as_str())) {
+            continue;
+        }
+        let entry: Value = serde_json::from_str(line).unwrap_or_default();
+        let blocks = entry.pointer("/message/content").and_then(Value::as_array);
+        for block in blocks.into_iter().flatten() {
+            let id = py::str_of_or_empty(block.get("tool_use_id"));
+            if ids.contains(&id) && !ran(&result_text(block)) {
+                failed.insert(id);
+            }
+        }
+    }
+    failed
+}
+
+const END_CLEAN_RAN: &str = "COST-22 end-clean --fix ran for ";
+const PRUNE_RAN: &str = "COST-22 prune-archives: ";
+
+/// True when `rule-checks.sh end-clean … --fix` ran on the project `root` after the previous 🏁 report.
+pub fn end_clean_ran(transcript: &str, root: &str) -> R<bool> {
+    let mut ids = Vec::new();
+    let events = report_events(transcript, &["end-clean"], |b, _| {
+        let input = py::or_dict(b.get("input"));
+        let hit = py::is_str(b.get("name"), "Bash")
+            && END_CLEAN_CALL.is_match(&py::str_of_or_empty(py::get(input, "command")?))?;
+        if hit {
+            ids.push(py::str_of_or_empty(b.get("id")));
+        }
+        Ok(hit)
+    })?;
+    let failed = failed_calls(transcript, &ids, |text| names_after(text, END_CLEAN_RAN, root));
+    let mut ids = ids.into_iter();
+    let ran = |call: &bool| !call || !failed.contains(&ids.next().unwrap_or_default());
+    Ok(since_final(events.map(|e| e.into_iter().filter(ran).collect())))
+}
+
+py_re!(ARCHIVE_STAMP, r"workspace_([0-9]{8}-[0-9]{4})");
+
+/// Local time in the form an archive's name carries.
+pub fn stamp(t: f64) -> String {
+    let tm = py::localtime(t);
+    format!("{:04}{:02}{:02}-{:02}{:02}", tm.year, tm.mon, tm.mday, tm.hour, tm.min)
+}
+
+/// Seconds after its last change in which prune-archives leaves an archive alone (rule-checks.sh reads the same name).
+pub fn archive_settle() -> f64 {
+    let minutes = std::env::var("AI_DEV_TEAM_ARCHIVE_SETTLE_MIN").ok().and_then(|v| v.parse::<u32>().ok());
+    f64::from(minutes.unwrap_or(5)) * 60.0
+}
+
+/// The first of `archives` (ARCHIVE_STAMP names, each with the time the folder itself last changed) that waits for a
+/// `prune-archives` or `end-clean --fix` run on the project `root`. A run while it settles left it alone, so one after
+/// that counts, and none made before the time in its name, unless that is still ahead of the clock.
+pub fn unpruned<'a>(
+    transcript: &str,
+    root: &str,
+    archives: &'a [(String, f64)],
+    settle: f64,
+) -> R<Option<&'a String>> {
+    let mut calls: Vec<(String, Option<i64>)> = Vec::new();
+    let read = report_events(transcript, &["rule-checks.sh"], |b, at| {
+        let command = py::str_of_or_empty(py::get(py::or_dict(b.get("input")), "command")?);
+        if py::is_str(b.get("name"), "Bash") && PRUNE_CALL.is_match(&command)? {
+            calls.push((py::str_of_or_empty(b.get("id")), at));
+        }
+        Ok(false)
+    })?;
+    if read.is_none() {
+        return Ok(None);
+    }
+    let ids: Vec<String> = calls.iter().map(|c| c.0.clone()).collect();
+    let state = py::join(root, ".ai-dev-team");
+    let failed = failed_calls(transcript, &ids, |text| {
+        names_after(text, PRUNE_RAN, &state) || names_after(text, END_CLEAN_RAN, root)
+    });
+    let now = py::now();
+    let waits = |(archive, changed): &&(String, f64)| {
+        let made = archive.strip_prefix("workspace_").unwrap_or("");
+        let after = |at: i64| {
+            at as f64 + 1.0 >= changed + settle && (*made > *stamp(now) || *stamp(at as f64) >= *made)
+        };
+        now >= changed + settle && !calls.iter().any(|(id, at)| !failed.contains(id) && at.map_or(true, after))
+    };
+    Ok(archives.iter().find(waits).map(|a| &a.0))
+}
+
+/// What the user typed in the session, prompts sent while agents ran and answers to questions included, lower-case
+/// words only. None when the transcript cannot be read. Limit: words typed before a `/clear` or in another session stand in
+/// another transcript and are not seen.
+pub fn user_messages(transcript: &str) -> Option<String> {
+    let text = py::read_text_ignore(transcript).ok()?;
+    let mut out = String::new();
+    let mut add = |s: &str| {
+        // an agent's report arrives as a prompt too
+        if !s.trim_start().starts_with("<task-notification") {
+            out.push_str(&plain_words(s).join(" "));
+            out.push_str(" \n ");
+        }
+    };
+    for line in text.split_inclusive('\n') {
+        if !line.contains("\"user\"") && !line.contains("queued_command") {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let flag = |k: &str| py::truthy(entry.get(k));
+        if flag("isMeta") || flag("isSidechain") {
+            continue;
+        }
+        let queued = entry.get("attachment").filter(|a| py::is_str(a.get("type"), "queued_command"));
+        let content = match queued {
+            Some(a) => a.get("prompt"),
+            None if py::is_str(entry.get("type"), "user") => entry.get("message").and_then(|m| m.get("content")),
+            None => None,
+        };
+        match content {
+            Some(Value::String(s)) => add(s),
+            Some(Value::Array(blocks)) => {
+                for b in blocks {
+                    let answer = b.get("content").map(Value::to_string).unwrap_or_default();
+                    if let Some(s) = b.get("text").and_then(Value::as_str) {
+                        add(s);
+                    } else if ["questions have been answered", "answered your questions"].iter().any(|s| answer.contains(s)) {
+                        add(&answer);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+pub fn plain_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------------------------

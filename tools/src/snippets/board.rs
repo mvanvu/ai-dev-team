@@ -2,6 +2,7 @@
 //! `## Notes` section to the log file, in order, and the board keeps one `- log:` line pointing there.
 
 use super::{arg, py};
+use crate::guard::py::{getmtime, localtime, now, read_text_ignore};
 use fancy_regex::Regex;
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
@@ -18,52 +19,259 @@ fn strip_marks(s: &str) -> &str {
     s.trim_matches(|c| c == '*' || c == '`' || c == ' ')
 }
 
-/// The IDs of table rows above the notes whose Status is not finished, and whether any table has ID and Status.
-fn open_rows(lines: &[&str]) -> (BTreeSet<String>, bool) {
-    let mut header: Option<Vec<String>> = None;
-    let mut open = BTreeSet::new();
-    let mut has_status = false;
-    for l in lines {
-        if !l.trim_start().starts_with('|') {
-            header = None;
-            continue;
-        }
-        let row = l.replace("\\|", "\0");
-        let cells: Vec<String> = row
-            .trim()
-            .trim_matches('|')
-            .split('|')
-            .map(|c| c.trim().to_string())
-            .collect();
-        let Some(head) = &header else {
-            has_status |= cells.iter().any(|c| c == "ID") && cells.iter().any(|c| c == "Status");
-            header = Some(cells);
-            continue;
-        };
-        if cells[0].chars().all(|c| "-: ".contains(c)) || !head.iter().any(|c| c == "ID") {
-            continue;
-        }
-        let row_id = strip_marks(&cells[0]);
-        let done = head.iter().position(|c| c == "Status").is_some_and(|at| {
-            cells.len() == head.len() && {
-                let status = strip_marks(&cells[at]).to_lowercase();
-                ["done", "cancel", "dropped", "merged"]
-                    .iter()
-                    .any(|w| status.starts_with(w))
+/// (finished, unfinished) task rows of a board, over its tables with ID and Status above the notes.
+pub fn row_counts(text: &str) -> (usize, usize) {
+    let lines: Vec<&str> = text.lines().take_while(|l| l.trim() != "## Notes").collect();
+    let rows = board_rows(&lines).rows;
+    let finished = rows.iter().filter(|r| r.finished()).count();
+    (finished, rows.iter().filter(|r| r.status.is_some()).count() - finished)
+}
+
+/// A second board file of a workspace, by its name.
+pub fn is_second_board(name: &str) -> bool {
+    name.starts_with("02_tasks") && name.ends_with(".md") && !["02_tasks.md", "02_tasks-log.md"].contains(&name)
+}
+
+/// Whether the board holds a note `in use: <session, HH:MM>` of the last 30 minutes.
+pub fn in_use(board: &str) -> bool {
+    let changed = getmtime(board).unwrap_or(0.0);
+    let clock = localtime(now());
+    let (note, time) = (re(r"(?i)^[ \t]*[-*]?[ \t]*(?:\d\d:\d\d )?in use:"), re(r"\b([01]\d|2[0-3]):([0-5]\d)\b"));
+    let recent = |line: &str| {
+        time.captures_iter(line).flatten().any(|c| {
+            let part = |i: usize| c.get(i).and_then(|m| m.as_str().parse::<i32>().ok()).unwrap_or(0);
+            // a time up to 2 minutes ahead is another clock, not yesterday's
+            (clock.hour * 60 + clock.min - part(1) * 60 - part(2) + 2).rem_euclid(1440) <= 32
+        })
+    };
+    let text = read_text_ignore(board).unwrap_or_default();
+    now() - changed < 1920.0 && text.lines().any(|l| matches(&note, l) && recent(l))
+}
+
+/// A row of a table that has an ID column.
+pub(super) struct Row {
+    pub id: String,
+    pub task: String,
+    /// The row's line, where the ID stands in it, and its table header's line.
+    pub line: usize,
+    pub id_at: usize,
+    pub header: usize,
+    /// Lower case, empty when the row's cells do not fit the header; None when the table has no Status column.
+    pub status: Option<String>,
+}
+
+fn over(word: &str) -> bool {
+    ["done", "dropped", "merged"].contains(&word) || word.starts_with("cancel")
+}
+
+impl Row {
+    fn words(&self) -> impl Iterator<Item = &str> {
+        self.status.as_deref().unwrap_or("").split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty())
+    }
+    /// The status says nothing but that the task is over: `done (push held)` and `merged unfinished` are open.
+    pub fn finished(&self) -> bool {
+        self.words().next().is_some() && self.words().all(over)
+    }
+    /// Why the row counts as open though its status opens like a finished one, or its cells do not fit.
+    pub fn doubt(&self) -> Option<String> {
+        match self.status.as_deref() {
+            Some("") => Some("its cells do not fit the table header".into()),
+            Some(status) if !self.finished() && self.words().next().is_some_and(over) => {
+                Some(format!("its status `{status}` says more than done, cancelled, dropped or merged"))
             }
-        });
-        if !row_id.is_empty() && !done {
-            open.insert(row_id.to_string());
+            _ => None,
         }
     }
-    (open, has_status)
+}
+
+/// What the tables of a board hold: the rows of those with an ID column, whether one has both ID and Status, and the
+/// lines that may be tasks no row stands for, each with why.
+pub(super) struct Rows {
+    pub rows: Vec<Row>,
+    pub has_status: bool,
+    pub unread: Vec<(usize, &'static str)>,
+}
+
+/// The cells of a table line, each with where it begins.
+fn cells(line: &str) -> Vec<(usize, &str)> {
+    let mut at = 0;
+    let mut cells: Vec<(usize, &str)> = Vec::new();
+    for part in line.split('|') {
+        cells.push((at, part));
+        at += part.len() + 1;
+    }
+    cells.remove(0);
+    if cells.last().is_some_and(|(_, c)| c.trim().is_empty()) {
+        cells.pop();
+    }
+    cells
+}
+
+/// The task ID a cell of an ID column holds and where it begins: marks, a link around it and a remark in brackets
+/// after it aside. None for a cell that holds anything else, as two IDs do.
+fn task_id(cell: &str) -> Option<(usize, &str)> {
+    let at = cell.find(|c: char| !"*`~[ \t".contains(c))?;
+    let rest = &cell[at..];
+    let id = &rest[..rest.find(|c: char| !(c.is_ascii_alphanumeric() || "_.-".contains(c))).unwrap_or(rest.len())];
+    let after = rest[id.len()..].trim_start_matches(['*', '`', '~']);
+    let plain = after.trim().is_empty() || after.starts_with("](") || after.trim_start().starts_with('(');
+    (plain && id.starts_with(|c: char| c.is_ascii_alphanumeric())).then_some((at, id))
+}
+
+fn checklist_item(line: &str) -> bool {
+    let item = line.trim_start().strip_prefix(['-', '*', '+']).and_then(|rest| rest.strip_prefix(' '));
+    item.is_some_and(|rest| ["[ ]", "[x]", "[X]"].iter().any(|b| rest.starts_with(b)))
+}
+
+pub(super) fn board_rows(lines: &[&str]) -> Rows {
+    let mut header: Option<(usize, Vec<String>)> = None;
+    let mut out = Rows { rows: Vec::new(), has_status: false, unread: Vec::new() };
+    for (line, l) in lines.iter().enumerate() {
+        if !l.trim_start().starts_with('|') {
+            header = None;
+            if checklist_item(l) {
+                out.unread.push((line, "a checklist item, not a table row"));
+            }
+            continue;
+        }
+        // an escaped pipe is cell text, and masking it keeps every position
+        let masked = l.replace("\\|", "\0\0");
+        let cells = cells(&masked);
+        let Some((at, head)) = &header else {
+            let head: Vec<String> = cells.iter().map(|(_, c)| strip_marks(c).to_lowercase()).collect();
+            out.has_status |= ["id", "status"].iter().all(|n| head.iter().any(|c| c == n));
+            if !head.iter().any(|c| c == "id") {
+                out.unread.push((line, "a table without an ID column"));
+            }
+            header = Some((line, head));
+            continue;
+        };
+        let column = |name: &str| head.iter().position(|c| c == name);
+        let ruler = cells.iter().all(|(_, c)| c.chars().all(|c| "-: ".contains(c)));
+        let Some(id_column) = column("id").filter(|_| !ruler) else { continue };
+        let Some((id_at, id)) = cells.get(id_column).and_then(|(at, c)| Some((at, task_id(c)?))).map(|(at, (i, id))| (at + i, id)) else {
+            out.unread.push((line, "no single task ID in the ID column"));
+            continue;
+        };
+        let fits = cells.len() == head.len();
+        let cell = |name: &str| Some(if fits { strip_marks(cells[column(name)?].1) } else { "" });
+        let task = cell("task").filter(|t| !t.is_empty()).unwrap_or(l).to_string();
+        let status = cell("status").map(str::to_lowercase);
+        out.rows.push(Row { id: id.to_string(), task, line, id_at, header: *at, status });
+    }
+    out
+}
+
+/// The task rows of a board, when every table line and checklist item outside its `## Notes` section is one for sure;
+/// else those that are not, as `line <n>: <why>: <the line>`.
+pub(super) fn task_rows(text: &str) -> Result<Vec<Row>, Vec<String>> {
+    let mut lines: Vec<&str> = text.lines().collect();
+    if let Some(notes) = lines.iter().position(|l| l.trim() == "## Notes") {
+        let end = (notes + 1..lines.len()).find(|&i| lines[i].starts_with("## ")).unwrap_or(lines.len());
+        lines[notes + 1..end].fill("");
+    }
+    let Rows { rows, mut unread, .. } = board_rows(&lines);
+    let (tasks, beside): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|r| r.status.is_some());
+    let stray = beside.iter().filter(|r| !tasks.iter().any(|t| t.id == r.id));
+    unread.extend(stray.map(|r| (r.line, "a table without a Status column, and no row with a status has this ID")));
+    if unread.is_empty() {
+        return Ok(tasks);
+    }
+    unread.sort();
+    Err(unread.into_iter().map(|(n, why)| format!("line {}: {why}: {}", n + 1, lines[n].trim())).collect())
+}
+
+/// `archive-entry <archive>`: what the digest says of it — the spec's title, else the first line of its goal, when that
+/// is plain English, and the finished rows of its boards.
+pub fn archive_entry(args: &[String]) -> i32 {
+    let [dir] = args else { return 64 };
+    let read = |name: &str| std::fs::read_to_string(std::path::Path::new(dir).join(name)).unwrap_or_default();
+    let spec = read("01_spec.md");
+    let mut lines = spec.lines().map(str::trim);
+    let heading = lines.clone().find_map(|l| l.strip_prefix("# "));
+    let title = heading.or_else(|| {
+        lines.by_ref().find(|l| *l == "## Goal")?;
+        lines.find(|l| !l.is_empty())
+    });
+    let title = title.map(|t| t.trim_start_matches("Spec:").trim()).unwrap_or("");
+    let english = !title.chars().any(|c| c.is_control() || (c.is_alphabetic() && !c.is_ascii()));
+    let mut parts = Vec::new();
+    if !title.is_empty() && english {
+        parts.push(title.chars().take(120).collect::<String>());
+    }
+    let (mut finished, mut all) = (0, 0);
+    for name in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name()) {
+        let name = name.to_string_lossy();
+        if name == "02_tasks.md" || is_second_board(&name) {
+            let (done, open) = row_counts(&read(&name));
+            finished += done;
+            all += done + open;
+        }
+    }
+    if all > 0 {
+        parts.push(format!("{finished} of {all} rows finished"));
+    }
+    println!("{}", parts.join("; "));
+    0
 }
 
 #[derive(PartialEq)]
-enum Kind {
+pub(super) enum Kind {
     Pinned,
     Timed,
     Note,
+}
+
+/// The notes a newer one of the same key replaces.
+pub(super) const LATEST: [&str; 6] = ["eta", "presence", "hand-off", "resume", "running", "TEAM_BIN"];
+
+/// The notes between the lines of a `## Notes` section, each with its kind and key; the pointer to the log is no note.
+pub(super) fn note_blocks<'a>(lines: &'a [&'a str]) -> Vec<(Kind, Option<String>, &'a [&'a str])> {
+    let timed_re = re(TIMED);
+    let pointer_re = re(POINTER);
+    let keyed_re = re(
+        r"^- (?:\d\d:\d\d )?(?:(resume add|eta|presence|hand-off|resume|running)(?: add)?:|(TEAM_BIN)=)",
+    );
+    let pinned_re =
+        re(r"(?i)^- (?:\d\d:\d\d )?(phase0:|Needs your decision|waiting on user|held for user)");
+    let mut blocks = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let mut j = i + 1;
+        while j < lines.len()
+            && (lines[j].starts_with(' ') || lines[j].starts_with('\t'))
+            && !lines[j].trim().is_empty()
+        {
+            j += 1;
+        }
+        let head = lines[i];
+        let body = &lines[i..j];
+        let keyed = keyed_re.captures(head).ok().flatten();
+        if matches(&pointer_re, head) {
+            // compact-board writes a new one with the running count
+        } else if matches(&pinned_re, head) {
+            blocks.push((Kind::Pinned, None, body));
+        } else if let Some(c) = keyed {
+            let key = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str().to_string());
+            blocks.push((Kind::Note, key, body));
+        } else if matches(&timed_re, head) {
+            blocks.push((Kind::Timed, None, body));
+        } else {
+            blocks.push((Kind::Note, None, body));
+        }
+        i = j;
+    }
+    blocks
+}
+
+const TIMED: &str = r"^- ([01]\d|2[0-3]):[0-5]\d\b";
+const POINTER: &str = r"^- log: (\d+) earlier notes in 02_tasks-log\.md";
+
+/// Matches a text that names one of the task IDs as a whole word; None without IDs.
+pub(super) fn naming<'a>(ids: impl IntoIterator<Item = &'a str>) -> Option<Regex> {
+    let mut ids: Vec<String> = ids.into_iter().map(|s| fancy_regex::escape(s).into_owned()).collect();
+    ids.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    (!ids.is_empty()).then(|| re(&format!(r"(?<![\w-])({})(?![\w-])", ids.join("|"))))
 }
 
 pub fn compact_board(args: &[String]) -> i32 {
@@ -98,59 +306,9 @@ pub fn compact_board(args: &[String]) -> i32 {
     let end = (notes + 1..lines.len())
         .find(|&i| lines[i].starts_with("## "))
         .unwrap_or(lines.len());
-    let (open_ids, has_status) = open_rows(&lines[..notes]);
-
-    let timed_re = re(r"^- ([01]\d|2[0-3]):[0-5]\d\b");
-    let pointer_re = re(r"^- log: (\d+) earlier notes in 02_tasks-log\.md");
-    let keyed_re = re(
-        r"^- (?:\d\d:\d\d )?(?:(resume add|eta|presence|hand-off|resume|running)(?: add)?:|(TEAM_BIN)=)",
-    );
-    let pinned_re =
-        re(r"(?i)^- (?:\d\d:\d\d )?(phase0:|Needs your decision|waiting on user|held for user)");
-    const LATEST: [&str; 6] = [
-        "eta", "presence", "hand-off", "resume", "running", "TEAM_BIN",
-    ];
-
-    let mut blocks: Vec<(Kind, Option<String>, &[&str])> = Vec::new();
-    let mut i = notes + 1;
-    while i < end {
-        let mut j = i + 1;
-        while j < end
-            && (lines[j].starts_with(' ') || lines[j].starts_with('\t'))
-            && !lines[j].trim().is_empty()
-        {
-            j += 1;
-        }
-        let head = lines[i];
-        let body = &lines[i..j];
-        let keyed = keyed_re.captures(head).ok().flatten();
-        if matches(&pointer_re, head) {
-            // the old pointer is dropped here; a new one with the running count is inserted when notes move
-        } else if matches(&pinned_re, head) {
-            blocks.push((Kind::Pinned, None, body));
-        } else if let Some(c) = keyed {
-            let key = c
-                .get(1)
-                .or_else(|| c.get(2))
-                .map(|m| m.as_str().to_string());
-            blocks.push((Kind::Note, key, body));
-        } else if matches(&timed_re, head) {
-            blocks.push((Kind::Timed, None, body));
-        } else {
-            blocks.push((Kind::Note, None, body));
-        }
-        i = j;
-    }
-
-    let mut ids: Vec<&String> = open_ids.iter().collect();
-    ids.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    let names_open = (!ids.is_empty()).then(|| {
-        let alt: Vec<String> = ids
-            .iter()
-            .map(|s| fancy_regex::escape(s).into_owned())
-            .collect();
-        re(&format!(r"(?<![\w-])({})(?![\w-])", alt.join("|")))
-    });
+    let Rows { rows, has_status, .. } = board_rows(&lines[..notes]);
+    let blocks = note_blocks(&lines[notes + 1..end]);
+    let names_open = naming(rows.iter().filter(|r| !r.finished()).map(|r| r.id.as_str()));
     let names = |body: &[&str]| {
         names_open
             .as_ref()
@@ -197,6 +355,7 @@ pub fn compact_board(args: &[String]) -> i32 {
         return 0;
     }
 
+    let (timed_re, pointer_re) = (re(TIMED), re(POINTER));
     let mut before = 0u64;
     for l in &lines[notes + 1..end] {
         if let Ok(Some(c)) = pointer_re.captures(l) {

@@ -58,12 +58,17 @@
 #                           (pnpm store prune, uv cache prune, npm cache verify), each only when installed; skips
 #                           all while a team heavy command runs (an install outside run-heavy.sh is not seen);
 #                           prints MB freed on the repo's filesystem (default $HOME) and fails when a prune fails
-#   prune-archives <TEAM_STATE> [keep]
-#                           COST-22   not a check: in every archived workspace_*/, deletes qa-artifacts/ and
-#                           .task-base/; deletes whole archives beyond the newest <keep> (default 3); never touches
-#                           the live workspace, and skips any folder that holds a Claude config (.claude.json,
-#                           .credentials.json) or is the session's CLAUDE_CONFIG_DIR; prints the tracked paths the
-#                           leader commits as one prune commit
+#   prune-archives <TEAM_STATE> [--dry-run | --close [<running board> | all]]
+#                           COST-22   not a check: deletes every archived workspace_<YYYYMMDD-HHMM>/ whole, committed or
+#                           not, after adding a line for it to memory/history.md when none names it (and that file's
+#                           line to MEMORY.md); keeps an archive whose line cannot be written, one moved or changed in
+#                           the last 5 minutes (next run) and a Claude config folder a live process uses or, without
+#                           /proc, may use; prints the tracked paths to commit, then the state folder it ran on (the
+#                           guard looks for that line). `--close` first ends old boards: open rows go to 02_tasks.md, the
+#                           files named after their finished tasks to a new archive; the running board, which the leader
+#                           names among several, stays, with `all` none does, and a lone board becomes 02_tasks.md. It
+#                           moves nothing when a board has a line it cannot read as a task row, and prints what stays.
+#                           Stopped halfway, `--close` goes on. AI_DEV_TEAM_ARCHIVE_SETTLE_MIN, AI_DEV_TEAM_PROC_DIR: tests
 #   related-tests <id> | -- <files...>
 #                           not a check: test files that import or name a changed source file of task <id> (or of
 #                           the files given after --), found by the file's name stem across every test file of the
@@ -85,18 +90,20 @@
 #                           folders) of clean linked worktrees whose HEAD is merged into the main tree's HEAD,
 #                           printed as paths to delete once their task is done; read only without --fix. `--fix`
 #                           deletes them only for a worktree merged back with --no-ff (not reverted) whose output no
-#                           build touched for 20 minutes, the build output of archived tasks, and below <min GB>,
+#                           build touched for 20 minutes, and below <min GB>,
 #                           while no heavy command runs, the build output of tasks whose row on 02_tasks.md is done
 #                           and the main tree's compiler incremental caches
 #   end-clean <repo> [--fix]
-#                           COST-22 / COST-39   end of a run (no agent and no heavy command running), whatever the free
-#                           space: the main tree's git-ignored build output (target, build, dist, out, .next, .nuxt,
-#                           .svelte-kit, .turbo, coverage), every entry over 100 MB under the team's qa-artifacts, the
-#                           ignored output of merged worktrees, and the run's leaked processes (Linux: no terminal,
-#                           orphaned, started from this Claude Code session or an ended one, never another live one,
-#                           and whose folder, command or environment names the repository, never one started with
-#                           AI_DEV_TEAM_KEEP_CHILDREN=1; plus an orphaned `ssh-agent -s` started during this session
-#                           whose launcher is gone and whose socket no process uses); read only without
+#                           COST-22 / COST-39   end of a run, whatever the free space: prune-archives, also while a heavy
+#                           command runs; then, with no agent and no heavy command running, the main tree's git-ignored
+#                           build output (target, build, dist, out, .next, .nuxt, .svelte-kit, .turbo, coverage), every
+#                           entry over 100 MB under the team's qa-artifacts, the ignored output of merged worktrees, and
+#                           the run's leaked processes (Linux: no terminal, orphaned, started from this Claude Code
+#                           session or an ended one, never another live one, and whose folder, command or environment
+#                           names the repository, never one started with AI_DEV_TEAM_KEEP_CHILDREN=1; plus an orphaned
+#                           `ssh-agent -s` started during this session whose launcher is gone and whose socket no process
+#                           uses); outside a git work tree the git parts are skipped; names second board files and an
+#                           unfinished close, and keeps live folders holding a Claude config; read only without
 #                           --fix, `--fix` deletes and stops them (TERM, then KILL after 3 s); fails when any is left
 #   verdict-gate developer|reviewer|qc <file>
 #                           BASE / COST-26 / COST-31: the machine-checkable items of the DONE and verdict gates — a
@@ -395,6 +402,8 @@ team_chrome() {
 
 stray_team_files() {
   local hits="" d
+  hits=$(left_to_close .ai-dev-team)
+  hits="${hits:+$hits$'\n'}"
   for d in .superpowers _workspace .claude/team; do [ -e "$d" ] && hits="$hits$d/: move to \$TEAM_WS (team-paths.md §4)"$'\n'; done
   for d in _workspace_*; do [ -e "$d" ] && hits="$hits$d/: move to \$TEAM_STATE"$'\n'; done
   # Mockup code inside a source tree (lib/mockup*, src/mockup*, apps/*/lib/mockup*): design drafts belong in $TEAM_WS.
@@ -600,10 +609,9 @@ disk_check() {
     if [ "$a" = "--fix" ]; then fix=1; else args+=("$a"); fi
   done
   local repo="${args[0]:-.}" min_gb="${args[1]:-20}" free_kb free_gb status=0 wt="" head="" line
-  git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 ||
-    { echo "usage: $0 disk [repo] [min free GB] [--fix]" >&2; return 64; }
   printf '%s' "$min_gb" | grep -Eq '^[0-9]+$' || { echo "usage: $0 disk [repo] [min free GB] [--fix]" >&2; return 64; }
-  repo=$(git -C "$repo" rev-parse --show-toplevel)
+  repo=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) ||
+    { echo "usage: $0 disk [repo] [min free GB] [--fix]: ${args[0]:-.} is no git work tree" >&2; return 64; }
   DISK_FIX=$fix
   DISK_TOTAL_KB=0
   local min_mb="${AI_DEV_TEAM_DISK_MIN_MB:-100}"
@@ -623,19 +631,25 @@ EOF_W
     if [ "$fix" -eq 1 ]; then echo "COST-22 freed $((DISK_TOTAL_KB / 1024)) MB of ignored output in merged worktrees"
     else echo "COST-22 merged worktrees hold $((DISK_TOTAL_KB / 1024)) MB of ignored output (disk --fix deletes it)"; fi
   fi
-  # Separate build output directories of tasks (a CARGO_TARGET_DIR or build folder under qa-artifacts): those of an
-  # archived workspace are always deletable; those of the live one once their task is merged or done.
+  # Separate build output directories of tasks (a CARGO_TARGET_DIR or build folder under qa-artifacts): an archive's
+  # goes with it, another old workspace folder's now, the live one's once its task is merged or done.
   local out kb tdir
   while IFS= read -r out; do
     [ -d "$out" ] || continue
     kb=$(du -sk "$out" 2>/dev/null | awk '{ print $1 }')
     [ -n "$kb" ] && [ "$kb" -ge "$DISK_MIN_KB" ] || continue
+    if in_archive "$repo" "$out"; then
+      echo "COST-22 archived task build output: $out $((kb / 1024)) MB — prune-archives deletes it with its archive"; status=1
+      continue
+    fi
     case "${out#"$repo/.ai-dev-team/"}" in
       workspace_*/*)
         if [ "$fix" -eq 0 ]; then
           echo "COST-22 archived task build output: $out $((kb / 1024)) MB — delete it (disk --fix)"; status=1
         elif [ -L "$out" ]; then
           echo "COST-22 kept $out: a symlink"; status=1
+        elif holds_claude_config "$out"; then
+          echo "COST-22 kept $out: holds a Claude config"; status=1
         elif rm -rf -- "$out" 2>/dev/null; then
           echo "COST-22 removed archived task build output: $out $((kb / 1024)) MB"
         else
@@ -655,7 +669,8 @@ EOF_T
     local ws="$repo/.ai-dev-team/workspace" tid
     for tid in $(awk -F'|' '
         function cell(i) { c = $i; gsub(/^[[:space:]]+|[[:space:]]+$/, "", c); return c }
-        col && !/^\|/ { exit }
+        /^## Notes/ { exit }
+        !/^\|/ { col = 0 }
         !col && /^\|/ { for (i = 2; i <= NF; i++) if (cell(i) == "Status") col = i; next }
         col && cell(col) == "done" { print cell(2) }' "$ws/02_tasks.md" | sort -u); do
       printf '%s' "$tid" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]*$' || continue
@@ -689,19 +704,42 @@ EOF_T
   return "$status"
 }
 
+# What a close still has to do under <state>, with its command; fails when there is nothing.
+left_to_close() {
+  local f what status=1
+  for f in "$1"/closing "$1"/workspace/02_tasks*.md; do
+    case "$f" in */closing) what="unfinished close" ;; */02_tasks.md|*/02_tasks-log.md) continue ;; *) what="second board" ;; esac
+    [ -e "$f" ] || continue
+    echo "COST-22 $what $f: \"$0\" prune-archives \"$1\" --close ends it, with the board this session works from (or all) as the last argument when there are several (dev-team references/team-paths.md §6); a board that stays, in use by another session, is named in the final report"
+    status=0
+  done
+  return "$status"
+}
+
 end_clean() {
-  local fix=0 a repo="" status=0 d kb out
+  local fix=0 a repo="" status=0 d kb out tree=1
   for a in ${@+"$@"}; do
     if [ "$a" = "--fix" ]; then fix=1; else repo="$a"; fi
   done
-  [ -n "$repo" ] && git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 ||
-    { echo "usage: $0 end-clean <repo> [--fix]" >&2; return 64; }
-  repo=$(git -C "$repo" rev-parse --show-toplevel)
+  [ -n "$repo" ] && [ -d "$repo" ] || { echo "usage: $0 end-clean <repo> [--fix]" >&2; return 64; }
+  # no repository, a bare one with its worktrees beside the team folder, or a folder inside someone else's work tree
+  d=$(cd "$repo" && pwd -P)
+  out=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) &&
+    { [ "$(cd "$out" && pwd -P)" = "$d" ] || [ ! -d "$d/.ai-dev-team" ]; } || { tree=0; out="$d"; }
+  repo="$out"
   local min_mb="${AI_DEV_TEAM_DISK_MIN_MB:-100}"
   printf '%s' "$min_mb" | grep -Eq '^[0-9]+$' || min_mb=100
   local min_kb=$((min_mb * 1024))
+  left_to_close "$repo/.ai-dev-team" && status=1
+  for d in "$repo"/.ai-dev-team/workspace_*; do
+    [ -d "$d" ] && [ ! -L "$d" ] || continue
+    if [ "$fix" -eq 1 ]; then prune_archives "$repo/.ai-dev-team" || status=1
+    else prune_archives "$repo/.ai-dev-team" --dry-run || status=1; fi
+    break
+  done
   if "$(dirname "$0")/run-heavy.sh" --status 2>/dev/null | grep -E '^slot [0-9]+/[0-9]+: ' | grep -Evq ': free$'; then
     echo "COST-22 end-clean: a heavy command is running; run it again once run-heavy.sh --status shows every slot free"
+    [ "$fix" -eq 0 ] || echo "COST-22 end-clean --fix ran for $repo"
     return 1
   fi
   while IFS= read -r d; do
@@ -713,20 +751,23 @@ end_clean() {
 $(git -C "$repo" ls-files -o -i --exclude-standard --directory 2>/dev/null | grep -E '^[^/]+/$')
 EOF_M
   for out in "$repo"/.ai-dev-team/workspace*/qa-artifacts/*/*; do
-    [ -e "$out" ] || continue
+    [ -e "$out" ] && ! in_archive "$repo" "$out" || continue
     kb=$(du -sk "$out" 2>/dev/null | awk '{ print $1 }')
     [ -n "$kb" ] && [ "$kb" -ge "$min_kb" ] && { end_clean_rm "$fix" "$out" "$kb" || status=1; }
   done
-  if [ "$fix" -eq 1 ]; then disk_check "$repo" 0 --fix | grep -v ' free' || true
+  if [ "$tree" -eq 0 ]; then :
+  elif [ "$fix" -eq 1 ]; then disk_check "$repo" 0 --fix | grep -v ' free' || true
   else disk_check "$repo" 0 | grep -v ' free' && status=1; fi
   end_clean_procs "$repo" "$fix" || status=1
   [ "$status" -eq 0 ] && echo "COST-22 end-clean: ok"
+  [ "$fix" -eq 0 ] || echo "COST-22 end-clean --fix ran for $repo"
   return "$status"
 }
 
 end_clean_rm() {
   if [ "$1" -eq 0 ]; then echo "COST-22 end-clean: $2 $(($3 / 1024)) MB — delete it (end-clean --fix)"; return 1; fi
   if [ -L "$2" ]; then echo "COST-22 kept $2: a symlink"; return 1; fi
+  if [ -d "$2" ] && holds_claude_config "$2"; then echo "COST-22 kept $2: holds a Claude config — tell the user, never delete it"; return 1; fi
   if rm -rf -- "$2" 2>/dev/null; then echo "COST-22 removed $2 $(($3 / 1024)) MB"; return 0; fi
   echo "COST-22 failed to remove $2 $(($3 / 1024)) MB (permissions or a file in use)"; return 1
 }
@@ -852,36 +893,146 @@ holds_claude_config() {
   [ -n "$(find "$dir" \( -name .claude.json -o -name .credentials.json \) -print -quit 2>/dev/null)" ]
 }
 
-prune_archives() {
-  local state="${1:-}" keep="${2:-3}" dir out kb freed=0 n=0 total tracked=""
-  local target=()
-  if [ -z "$state" ] || [ ! -d "$state" ] || ! printf '%s' "$keep" | grep -Eq '^[0-9]+$'; then
-    echo "usage: $0 prune-archives <TEAM_STATE> [keep]" >&2; return 64
-  fi
-  local archives=()
-  for dir in "$state"/workspace_*; do
-    [ -d "$dir" ] && [ ! -L "$dir" ] && archives+=("$dir")
-  done
-  total=${#archives[@]}
-  # workspace_<YYYYMMDD-HHMM> sorts by time; the glob already lists them in that order
-  for dir in ${archives[@]+"${archives[@]}"}; do
-    n=$((n + 1))
-    if [ $((total - n)) -ge "$keep" ]; then target=("$dir"); else target=("$dir/qa-artifacts" "$dir/.task-base"); fi
-    for out in "${target[@]}"; do
-      [ -d "$out" ] && [ ! -L "$out" ] || continue
-      if holds_claude_config "$out"; then
-        echo "COST-22 skipped $out: holds a Claude config folder (a session may run on it) — tell the user, never delete it"
-        continue
+# Fills PRUNE_KEEP with the Claude config folders of <dir> (a real path) that a live process uses: its CLAUDE_CONFIG_DIR,
+# working directory or an open file. PRUNE_BLIND is set where no readable /proc tells: every config folder is kept.
+used_configs() {
+  local dir="$1" real value config seen="" pat proc="${AI_DEV_TEAM_PROC_DIR:-/proc}" head rest
+  PRUNE_KEEP=(); PRUNE_BLIND=1
+  if [ -r "$proc/self/environ" ] && [ -n "$(find "$proc/self/cwd" -maxdepth 0 -lname '*' 2>/dev/null)" ]; then seen=1; PRUNE_BLIND=""; fi
+  while IFS= read -r value; do
+    value="${value#CLAUDE_CONFIG_DIR=}"
+    case "$value" in '') continue ;; /*) ;; *) seen="" ;; esac
+    # a moved workspace: the process still names the folder by its path under workspace/
+    head="" rest="$value/"
+    while case "$rest" in */workspace/*) true ;; *) false ;; esac; do
+      head="$head${rest%%/workspace/*}" rest="${rest#*/workspace/}"
+      if [ "$(cd "$head/" 2>/dev/null && pwd -P)" = "${dir%/*}" ] && real=$(cd "$dir/$rest" 2>/dev/null && pwd -P); then
+        case "$real/" in "$dir/"*) PRUNE_KEEP+=("$real") ;; esac
       fi
-      kb=$(du -sk "$out" 2>/dev/null | awk '{ print $1 }')
-      if git -C "$state" ls-files --error-unmatch -- "$out" >/dev/null 2>&1; then tracked="$tracked${out}"$'\n'; fi
-      rm -rf -- "$out" && freed=$((freed + ${kb:-0})) && echo "COST-22 removed $out $(( ${kb:-0} / 1024 )) MB"
+      head="$head/workspace/"
     done
+    real=$(cd "$value" 2>/dev/null && pwd -P) || continue
+    case "$real/" in "$dir/"*) PRUNE_KEEP+=("$real") ;; esac
+  done < <(printf '%s\n' "${CLAUDE_CONFIG_DIR:-}"
+    grep -ahz '^CLAUDE_CONFIG_DIR=' "$proc"/[0-9]*/environ 2>/dev/null | tr '\0' '\n' | sort -u)
+  while IFS= read -r -d '' config; do
+    config="${config%/*}"
+    pat=$(printf '%s' "$config" | sed 's/[][\\*?]/\\&/g')
+    if [ -z "$seen" ] || [ -n "$(find "$proc"/[0-9]*/cwd "$proc"/[0-9]*/fd -maxdepth 1 \
+      \( -lname "$pat" -o -lname "$pat/*" \) -print -quit 2>/dev/null)" ]; then
+      PRUNE_KEEP+=("$config")
+    fi
+  done < <(find "$dir" \( -name .claude.json -o -name .credentials.json \) -print0 2>/dev/null)
+}
+
+# rm -rf of <dir>, but for the folders in PRUNE_KEEP, which are named.
+rm_around_keep() {
+  local dir="$1" e inside="" status=0
+  for e in ${PRUNE_KEEP[@]+"${PRUNE_KEEP[@]}"}; do
+    if [ "$e" = "$dir" ]; then
+      if [ -n "$PRUNE_BLIND" ]; then
+        echo "COST-22 kept $dir: a Claude config, and this system does not show whether a process uses it; name it in the report: the user deletes it once no session runs on it"
+      else echo "COST-22 kept $dir: a Claude config that a running process uses (or may use); it goes with a later run"; fi
+      return 0
+    fi
+    case "$e/" in "$dir/"*) inside=1 ;; esac
   done
-  echo "COST-22 prune-archives: $total archives, newest $keep kept, $((freed / 1024)) MB freed"
-  if [ -n "$tracked" ]; then
-    printf 'COST-22 commit the removal of tracked files: %s\n' "$(printf '%s' "$tracked" | tr '\n' ' ')"
+  if [ -z "$inside" ]; then rm -rf -- "$dir" 2>/dev/null; return; fi
+  for e in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    if [ -d "$e" ] && [ ! -L "$e" ]; then rm_around_keep "$e" || status=1
+    else rm -f -- "$e" 2>/dev/null || status=1; fi
+  done
+  return "$status"
+}
+
+digest_names() {
+  [ -f "$1" ] && LC_ALL=C tr -c 'A-Za-z0-9._-' '\n' < "$1" 2>/dev/null | sed 's/\.*$//' | grep -qxF -- "$2"
+}
+
+append_line() {
+  { [ ! -s "$1" ] || [ -z "$(tail -c 1 "$1")" ] || echo >> "$1"; } && printf '%s\n' "$2" >> "$1"
+}
+
+# Adds the digest line of <archive> to <history> unless one names it, and the digest's own line to MEMORY.md beside it;
+# fails when the digest cannot be written. The lock is no `mkdir`: not every coreutils makes that exclusive.
+digest_entry() {
+  local dir="$1" history="$2" name="${1##*/}" line lock="$2.lock" index="${2%/*}/MEMORY.md" n=0
+  digest_names "$history" "$name" && return 0
+  line=$("$(dirname "$0")/tool" snippet archive-entry "$dir" 2>/dev/null | head -n 1)
+  mkdir -p "${history%/*}" 2>/dev/null || return 1
+  until (set -C; : > "$lock") 2>/dev/null; do
+    n=$((n + 1))
+    [ -f "$lock" ] && [ "$n" -le 50 ] || break
+    sleep 0.1
+  done
+  if ! digest_names "$history" "$name" && append_line "$history" "- $name${line:+: $line}" 2>/dev/null; then
+    echo "COST-22 added the digest line of $name to $history"
+    grep -qF '(history.md)' "$index" 2>/dev/null ||
+      append_line "$index" '- [Finished batches](history.md) — one entry per closed batch: decisions in force, open work, links, durations' 2>/dev/null
   fi
+  rm -f -- "$lock" 2>/dev/null
+  digest_names "$history" "$name"
+}
+
+# An archived workspace by its name, whose clean-up belongs to prune-archives alone.
+is_archive() {
+  local d='[0-9]'
+  # shellcheck disable=SC2254
+  case "${1##*/}" in workspace_$d$d$d$d$d$d$d$d-$d$d$d$d) [ -d "$1" ] && [ ! -L "$1" ] ;; *) return 1 ;; esac
+}
+
+# <path> under <repo>'s team folder lies in an archive.
+in_archive() {
+  local rest="${2#"$1/.ai-dev-team/"}"
+  is_archive "$1/.ai-dev-team/${rest%%/*}"
+}
+
+prune_archives() {
+  local state="${1:-}" dry="${2:-}" dir real recent before after tracked="" lines total=0 left=0 freed=0 status=0
+  if [ "$dry" = --close ] && [ -d "$state" ] && [ $# -le 3 ]; then
+    "$(dirname "$0")/tool" snippet close-batch "$state" ${3+"$3"} || return
+    dry=""; set -- "$state"
+  fi
+  if [ -z "$state" ] || [ ! -d "$state" ] || [ $# -gt 2 ] || { [ -n "$dry" ] && [ "$dry" != --dry-run ]; }; then
+    echo "usage: $0 prune-archives <TEAM_STATE> [--dry-run | --close [<running board> | all]]" >&2; return 64
+  fi
+  local history="$state/memory/history.md" settle="${AI_DEV_TEAM_ARCHIVE_SETTLE_MIN:-5}"
+  printf '%s' "$settle" | grep -Eq '^[0-9]+$' || settle=5
+  for dir in "$state"/workspace_*; do
+    is_archive "$dir" && real=$(cd "$dir" 2>/dev/null && pwd -P) || continue
+    total=$((total + 1))
+    # the change time: a move keeps the old write times, and the session that made the archive may still take files out
+    if ! recent=$(find "$dir" \( -type f -o -type d \) -cmin "-$settle" -print -quit 2>/dev/null) || [ -n "$recent" ]; then
+      echo "COST-22 left $dir for the next run: ${recent:-a folder that cannot be read}${recent:+ changed in the last $settle minutes}"
+      left=$((left + 1)); [ -n "$recent" ] || status=1; continue
+    fi
+    before=$(du -sk "$dir" 2>/dev/null | awk '{ print $1 }')
+    if [ -n "$dry" ]; then
+      echo "COST-22 archived workspace: $dir $(( ${before:-0} / 1024 )) MB — delete it (end-clean --fix or prune-archives)"
+      left=$((left + 1)); status=1; continue
+    fi
+    if ! digest_entry "$dir" "$history"; then
+      echo "COST-22 kept $dir: $history cannot be written, so nothing would name the batch"
+      left=$((left + 1)); status=1; continue
+    fi
+    [ -z "$(git -C "$dir" ls-files -- . 2>/dev/null | head -n 1)" ] || tracked="$tracked$dir "
+    used_configs "$real"
+    rm_around_keep "$real" || { echo "COST-22 failed to remove all of $dir (permissions or a file in use)"; status=1; }
+    after=0
+    if [ -d "$dir" ]; then left=$((left + 1)); after=$(du -sk "$dir" 2>/dev/null | awk '{ print $1 }'); fi
+    freed=$((freed + ${before:-0} - ${after:-0}))
+  done
+  [ -z "$tracked" ] || echo "COST-22 commit the removal of tracked files: $tracked"
+  if [ -f "$history" ]; then
+    lines=$(wc -l < "$history" | tr -d ' ')
+    [ "${lines:-0}" -le 200 ] || echo "COST-22 $history has $lines lines (cap ~200): merge older entries to one line each"
+    awk -v f="$history" 'function over() { if (n > 5) printf "COST-22 %s: an entry of %d lines (at most 5): %s\n", f, n, substr(head, 1, 80) }
+      /^(- |#)/ { over(); n = 0; head = $0 } NF { n++ } END { over() }' "$history"
+  fi
+  # the guard reads this line and end-clean's last one as the proof that the clean-up ran on this project
+  if [ -n "$dry" ]; then echo "COST-22 $total archives, $left to delete or settling"
+  else echo "COST-22 prune-archives: $(cd "$state" && pwd -P): $total archives, $left left, $((freed / 1024)) MB freed"; fi
+  return "$status"
 }
 
 disk_worktree() {
