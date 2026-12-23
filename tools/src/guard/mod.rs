@@ -24,8 +24,8 @@
 //! checks sends a report back at most three times, whatever its wording. A leader spawns no team agent while an
 //! archive stands that no `prune-archives` or `end-clean --fix` run of the session on this project followed, or while
 //! an unfinished close or a second board nothing else uses is left, and nobody creates a second board file beside
-//! `02_tasks.md` or sets a test switch of the clean-up (COST-22). An `rm` path built from an unguarded variable or
-//! `$(…)`, which Claude Code stops with a prompt, is denied (BASE-13). Any error lets the call through.
+//! `02_tasks.md` or sets a test switch of the clean-up (COST-22). An `rm` whose path is not known before the
+//! command runs, which Claude Code can stop with a prompt, is denied (BASE-13). Any error lets the call through.
 //!
 //! Team sessions only, but for the accounts, memory and hang-up rules below: repositories without a team workspace,
 //! and every session that is not a team session, are left alone - nothing is denied and no note is added. A team
@@ -235,6 +235,8 @@ pub fn patterns() -> Vec<(&'static str, &'static pyre::Re)> {
         ("ARCHIVE_STAMP", &session::ARCHIVE_STAMP),
         ("CLEAN_SWITCH", &rules::CLEAN_SWITCH),
         ("ROLE_NOTE", &notes::ROLE_NOTE),
+        ("SAID_BY_USER", &notes::SAID_BY_USER),
+        ("USER_HEADING", &notes::USER_HEADING),
         ("GUARDED_VAR", &shell::GUARDED_VAR),
         ("ANY_VAR", &shell::ANY_VAR),
         ("NAMED_VAR", &shell::NAMED_VAR),

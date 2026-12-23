@@ -18,7 +18,7 @@ py_re!(
 );
 py_re!(
     ANY_HEREDOC,
-    r#"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1[^\n]*\n.*?^[ \t]*\2[ \t]*$"#,
+    r#"(?<!<)<<-?[ \t]*(['\"]?)([\w-]+)\1[^\n]*\n.*?^[ \t]*\2[ \t]*$"#,
     "SM"
 );
 py_re!(
@@ -519,7 +519,13 @@ pub fn line_tokens(line: &str) -> Option<Vec<String>> {
 
 /// The simple commands of a token list, split at every operator; a redirect's file descriptor is dropped.
 pub fn segments(tokens: &[String]) -> Vec<Vec<String>> {
+    joined_segments(tokens).into_iter().map(|(_, seg)| seg).collect()
+}
+
+/// `segments`, each with the operators right before it.
+fn joined_segments(tokens: &[String]) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
+    let mut joint = String::new();
     let mut seg: Vec<String> = Vec::new();
     let end = [";".to_string()];
     for tok in tokens.iter().chain(end.iter()) {
@@ -528,9 +534,9 @@ pub fn segments(tokens: &[String]) -> Vec<Vec<String>> {
                 seg.pop();
             }
             if !seg.is_empty() {
-                out.push(std::mem::take(&mut seg));
+                out.push((std::mem::take(&mut joint), std::mem::take(&mut seg)));
             }
-            seg.clear();
+            joint.push_str(tok);
         } else {
             seg.push(tok.clone());
         }
@@ -569,7 +575,8 @@ pub fn command_at(tokens: &[String]) -> R<i64> {
             return Ok(i as i64);
         }
     }
-    Ok(i as i64)
+    // an option cut off from its value counts past the end
+    Ok(i.min(tokens.len()) as i64)
 }
 
 /// The values of the options of `args` named by short letters (a cluster ending in one) or long names.
@@ -841,15 +848,26 @@ pub fn bash_write_targets(command: &str, depth: u32, removes: bool) -> R<(Vec<St
 }
 
 py_re!(GUARDED_VAR, r"\$\{\w+:\?[^}]*\}");
-py_re!(ANY_VAR, r"\$(?:\w+|[@*?!$-]|\{[^}]*\})");
-py_re!(NAMED_VAR, r"\$(?:(\w+)|\{(\w+)\})");
-// a `$` and a `#` the shell takes as plain text, and an unguarded variable
-const PLAIN_DOLLAR: char = '\u{E000}';
-const PLAIN_HASH: char = '\u{E001}';
-const LOOSE: char = '\u{E002}';
+py_re!(ANY_VAR, r"\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*?!$-]|\{[^}]*\})");
+py_re!(NAMED_VAR, r"\$(?:([A-Za-z_][A-Za-z0-9_]*|[0-9])|\{(\w+)\})");
+// private characters: one of these plus a character's code is that character as plain text, or as quoting
+const LITERAL: u32 = 0xE000;
+const QUOTING: u32 = 0xE100;
+// a part of a path whose value is not known
+const LOOSE: &str = "\u{E200}";
+const SUBST: &str = "__SUBST__";
 
-/// `text` on one line with its comments dropped and each `$` and `#` that is plain text masked; None when a quote
-/// does not close.
+fn mask(c: char, base: u32) -> char {
+    char::from_u32(base + c as u32).unwrap_or(c)
+}
+
+/// `c` as plain text that neither splits a line nor starts a variable.
+fn literal(c: char) -> char {
+    if c == '$' || "'\"\\# \t\r\n".contains(c) || PUNCT.contains(c) { mask(c, LITERAL) } else { c }
+}
+
+/// `text` on one line for `line_tokens`, its comments dropped and its quoting masked, so a token keeps how it was
+/// quoted and a `$` left in it is a live one; None when a quote does not close.
 fn masked_line(text: &str) -> Option<String> {
     let mut out = String::new();
     let mut quote: Option<char> = None;
@@ -858,27 +876,25 @@ fn masked_line(text: &str) -> Option<String> {
     while let Some(ch) = chars.next() {
         let next = chars.peek().copied();
         match (ch, quote) {
-            ('\\', None | Some('"')) => {
-                out.push(ch);
-                if let Some(c) = chars.next() {
-                    out.push(if c == '$' { PLAIN_DOLLAR } else { c });
-                }
+            ('\\', q) if q.is_none() || (q == Some('"') && next.is_some_and(|c| "$`\"\\".contains(c))) => {
+                out.push(mask(ch, QUOTING));
+                out.extend(chars.next().map(literal));
             }
             ('"' | '\'', None) => {
                 quote = Some(ch);
-                out.push(ch);
+                out.push(mask(ch, QUOTING));
             }
             (_, Some(q)) if ch == q => {
                 quote = None;
-                out.push(ch);
+                out.push(mask(ch, QUOTING));
             }
-            ('$', q) if q == Some('\'') || matches!(next, Some('"' | '\'')) => out.push(PLAIN_DOLLAR),
+            ('$', q) if q != Some('\'') && !matches!(next, Some('"' | '\'')) => out.push(ch),
             ('#', None) if prev.is_whitespace() || PUNCT.contains(prev) => {
                 while chars.peek().is_some_and(|c| *c != '\n') {
                     chars.next();
                 }
             }
-            ('#', None) => out.push(PLAIN_HASH),
+            ('$' | '#', _) | (_, Some(_)) => out.push(literal(ch)),
             ('\n', None) => out.push_str(" ; "),
             _ => out.push(ch),
         }
@@ -887,15 +903,19 @@ fn masked_line(text: &str) -> Option<String> {
     quote.is_none().then_some(out)
 }
 
-fn unmasked(text: &str) -> String {
-    text.replace(PLAIN_DOLLAR, "$").replace(PLAIN_HASH, "#")
+/// A token of `masked_line` as the shell reads it, or as it was written (`quoting`).
+fn unmasked(token: &str, quoting: bool) -> String {
+    let plain = |c: char| match c as u32 {
+        n @ 0xE000..=0xE07F => char::from_u32(n - LITERAL),
+        n @ 0xE100..=0xE17F => char::from_u32(n - QUOTING).filter(|_| quoting),
+        _ => Some(c),
+    };
+    token.chars().filter_map(plain).collect()
 }
 
-/// The arguments of the `rm` that a simple command runs, itself or through `xargs` or `find -exec`; None without one.
-fn rm_args(words: &[String]) -> Option<&[String]> {
-    let base = py::basename(words.first()?);
-    let is_rm = |w: &String| py::basename(w) == "rm";
-    let at = match base {
+/// Where the arguments of the `rm` that a simple command runs start, itself or through `xargs` or `find -exec`.
+fn rm_args(words: &[String]) -> Option<usize> {
+    let at = match py::basename(words.first()?) {
         "rm" => 0,
         "xargs" => {
             let mut i = 1;
@@ -907,73 +927,131 @@ fn rm_args(words: &[String]) -> Option<&[String]> {
         "find" => words.iter().position(|w| ["-exec", "-execdir", "-ok", "-okdir"].contains(&w.as_str()))? + 1,
         _ => return None,
     };
-    words.get(at).is_some_and(is_rm).then(|| &words[at + 1..])
+    words.get(at).is_some_and(|w| py::basename(w) == "rm").then_some(at + 1)
 }
 
-// a quote that ends a variable's name, as in `"$D"y`: without the quotes the name reads longer
-py_re!(NAME_ENDED_BY_QUOTE, r#"\$\w+["']+\w"#);
+const COMPOUND: &[&str] = &["if", "for", "while", "until", "case", "select", "function", "{"];
+const LITERAL_PATH: &str = "the literal absolute path";
 
-/// What to write in place of an `rm` target of `command`: the guarded form where every variable can take one and the
-/// quotes break neither `~`, a brace list nor a variable's name, else the literal path only.
-fn rm_rewrite(target: &str, command: &str) -> R<String> {
-    let rest = GUARDED_VAR.sub_str(&NAMED_VAR.sub_str(target, "")?, "")?;
-    let fixed_name = NAMED_VAR.finditer(target)?.iter().any(|m| ["HOME", "PWD"].contains(&[group(m, 1), group(m, 2)].concat().as_str()));
-    if fixed_name || rest.contains(['$', '{', '~']) || rest.contains(SUBST) || NAME_ENDED_BY_QUOTE.is_match(command)? {
-        return Ok("the literal absolute path".into());
+/// What to write in place of an `rm` target (a masked token): the same word with each variable guarded, or only the
+/// literal path where a guard would change the meaning or not help.
+fn rm_rewrite(target: &str) -> R<String> {
+    if target.contains(SUBST) {
+        return Ok(format!("{LITERAL_PATH} (run the `$(…)` on its own first)"));
     }
-    let quote = if target.contains(['*', '?', '[']) { "\"" } else { "" };
-    let fix = NAMED_VAR.sub(target, |m| Ok(format!("{quote}${{{}{}:?}}{quote}", group(m, 1), group(m, 2))))?;
-    let fix = if quote.is_empty() { format!("\"{fix}\"") } else { fix };
-    Ok(format!("`{}`, or a literal absolute path", unmasked(&fix)))
+    let mut always_set = false;
+    let fix = NAMED_VAR.sub(target, |m| {
+        let name = [group(m, 1), group(m, 2)].concat();
+        always_set |= ["HOME", "PWD"].contains(&name.as_str());
+        Ok(format!("${{{name}:?}}"))
+    })?;
+    if always_set || GUARDED_VAR.sub_str(&fix, "")?.contains('$') {
+        return Ok(LITERAL_PATH.into());
+    }
+    Ok(format!("`{}`, or {LITERAL_PATH}", unmasked(&fix, true)))
 }
 
-const SUBST: &str = "__SUBST__";
+/// Whether `value` (a masked token) is a literal absolute path other than `/`.
+fn is_literal_path(value: &str) -> bool {
+    let path = unmasked(value, false);
+    path.starts_with('/')
+        && !path.trim_matches('/').is_empty()
+        && !path.split('/').any(|part| part == "." || part == "..")
+        && !value.contains(['$', '*', '?', '[', '{'])
+        && !value.contains(SUBST)
+}
 
-/// The first `rm` target Claude Code's own check stops for a variable or `$(…)` that may be empty, and what to write
-/// instead: a path that starts with one, or whose top folder (under `/` or `~`) is made of them. A bare `"$file"`
-/// passes: empty, it removes nothing.
+/// The first `rm` target that a value nobody can read before the command runs could turn into `/` or a top folder,
+/// and what to write instead. A bare `"$file"` (empty, it removes nothing) passes, a `$(…)` alone if not recursive, and
+/// a variable set once to a literal absolute path before it, outside and ahead of any loop, branch, group or function.
 pub fn unguarded_rm(command: &str, depth: u32) -> R<Option<(String, String)>> {
     if depth > 6 || !command.contains("rm") {
         return Ok(None);
     }
-    let command = ANY_HEREDOC.sub(command, |m| Ok(group(m, 0).split('\n').next().unwrap_or("").to_string()))?;
+    let mut scripts = Vec::new();
+    let whole = command;
+    let command = ANY_HEREDOC.sub(whole, |m| {
+        let (first, body) = group(m, 0).split_once('\n').unwrap_or_default();
+        let start = m.get(0).map_or(0, |x| x.start());
+        if CODE_SHELLS.contains(&command_word(line_head(whole, start))?.as_str()) {
+            scripts.push(body.to_string());
+        }
+        Ok(first.to_string())
+    })?;
     let (flat, bodies) = split_substitutions(&LINE_CONT.sub_str(&command, "")?)?;
-    for body in bodies {
-        if let Some(found) = unguarded_rm(&body, depth + 1)? {
+    for script in scripts.iter().chain(&bodies) {
+        if let Some(found) = unguarded_rm(script, depth + 1)? {
             return Ok(Some(found));
         }
     }
-    let tokens = masked_line(&flat.replace(" __SUBST__ ", "__SUBST__")).and_then(|line| line_tokens(&line));
-    for seg in segments(&tokens.unwrap_or_default()) {
-        let at = command_at(&seg)?;
-        let Some((program, args)) = seg.get(at.max(0) as usize..).and_then(<[String]>::split_first) else {
+    let tokens = masked_line(&flat.replace(" __SUBST__ ", SUBST)).and_then(|line| line_tokens(&line));
+    let tokens = tokens.unwrap_or_default();
+    let plain: Vec<String> = tokens.iter().map(|t| unmasked(t, false)).collect();
+    // each value with whether it holds only up to the end of its `&&` chain
+    let mut known = std::collections::HashMap::<String, (String, bool)>::new();
+    let mut compound = false;
+    let segs = joined_segments(&tokens);
+    for (i, (joint, seg)) in segs.iter().enumerate() {
+        let ends = |joint: &str| joint.chars().all(|c| c == ';');
+        let chains = |joint: &str| joint.trim_end_matches(';') == "&&";
+        if !chains(joint) && !joint.contains(['<', '>']) {
+            known.retain(|_, (_, chained)| !*chained);
+        }
+        compound |= joint.contains('(') || COMPOUND.contains(&seg[0].as_str());
+        let at = command_at(seg)?.max(0) as usize;
+        let words: Vec<String> = seg[at..].iter().map(|w| unmasked(w, false)).collect();
+        let base = words.first().map_or("", |w| py::basename(w));
+        if seg[0] == "export" || (base.is_empty() && seg[0].contains('=')) {
+            let after = segs.get(i + 1).map_or(";", |(joint, _)| joint.as_str());
+            let sure = ends(joint) && after.starts_with(';');
+            let made = sure || ((ends(joint) || chains(joint)) && chains(after));
+            for (name, value) in seg.iter().filter_map(|w| w.split_once('=')) {
+                let sets = |t: &&String| {
+                    let rest = t.strip_prefix("-v").unwrap_or(t).strip_prefix(name);
+                    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(['=', '+', '[']))
+                };
+                if made && !compound && is_literal_path(value) && plain.iter().filter(sets).count() == 1 {
+                    known.insert(name.to_string(), (value.to_string(), !sure));
+                }
+            }
             continue;
-        };
-        let base = py::basename(program);
+        }
+        if ["eval", "source", "."].contains(&base) {
+            known.clear();
+        }
         if base == "trap" || CODE_SHELLS.contains(&base) {
+            let args = &seg[at + 1..];
             let code = match base {
                 "eval" => vec![args.join(" ")],
                 "trap" => args.iter().find(|a| !a.starts_with('-')).cloned().into_iter().collect(),
                 _ => option_values(args, "c", &["--command"]),
             };
             for text in code {
-                let live = unmasked(&text.replace(&format!("\\{PLAIN_DOLLAR}"), "$"));
-                if let Some(found) = unguarded_rm(&live, depth + 1)? {
-                    return Ok(Some(found));
+                if let Some((target, fix)) = unguarded_rm(&unmasked(&text, false), depth + 1)? {
+                    // escaped code reads differently where it stands, so a fixed word would not fit there
+                    let escaped = text.contains(mask('\\', QUOTING));
+                    return Ok(Some((target, if escaped { LITERAL_PATH.into() } else { fix })));
                 }
             }
         }
-        for target in rm_args(&seg[at.max(0) as usize..]).unwrap_or_default() {
-            let loose = LOOSE.to_string();
-            let shape = ANY_VAR.sub_str(&GUARDED_VAR.sub_str(target, "x")?, &loose)?.replace(SUBST, &loose);
+        let Some(first) = rm_args(&words) else { continue };
+        let recursive = words[first..]
+            .iter()
+            .any(|w| w == "--recursive" || (w.starts_with('-') && !w.starts_with("--") && w.contains(['r', 'R'])));
+        for target in &seg[at + first..] {
+            let shape = NAMED_VAR.sub(&GUARDED_VAR.sub_str(target, "x")?, |m| {
+                Ok(known.get(&[group(m, 1), group(m, 2)].concat()).map_or(LOOSE.into(), |(value, _)| value.clone()))
+            })?;
+            let shape = unmasked(&ANY_VAR.sub_str(&shape, LOOSE)?.replace(SUBST, LOOSE), false);
             let shape = shape.strip_prefix('~').filter(|rest| rest.starts_with('/')).unwrap_or(&shape);
             let top = shape.split('/').find(|part| !part.is_empty()).unwrap_or("");
             let emptied = shape.replace(LOOSE, "");
             let parts = emptied.split('/').filter(|part| !part.is_empty()).count();
             if (shape.starts_with(LOOSE) && shape.contains('/'))
                 || (shape.starts_with('/') && top.contains(LOOSE) && parts <= 1)
+                || (recursive && unmasked(target, false).starts_with(SUBST))
             {
-                return Ok(Some((unmasked(target).replace(SUBST, "$(…)"), rm_rewrite(target, &command)?)));
+                return Ok(Some((unmasked(target, true).replace(SUBST, "$(…)"), rm_rewrite(target)?)));
             }
         }
     }

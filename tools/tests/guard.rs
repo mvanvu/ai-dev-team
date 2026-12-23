@@ -1223,7 +1223,8 @@ fn team_chrome_at_final_report() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// 9c6: finished batches (COST-22): the digest at the final report, archives before a spawn, one board per workspace
+// 9c6: finished batches (COST-22): the digest at the final report, archives before a spawn, one board per workspace;
+// product text and captured output in notes (BASE-52), rm paths (BASE-13)
 
 const BOARD: &str = "# Board\n\n| ID | Task | Status | Rounds |\n|---|---|---|---|\n";
 
@@ -2254,10 +2255,22 @@ fn an_archive_waits_for_a_prune_after_it_settled() {
     }
 }
 
+/// A leader session on a run with one open task; returns the root, its transcript path and the event base.
+fn open_run(sid: &str) -> (PathBuf, PathBuf, Value) {
+    let tmp = scratch();
+    let root = tmp.join("my repo");
+    write(root.join(".ai-dev-team/workspace/02_tasks.md"), &format!("{BOARD}| T1 | a | todo | 0 |\n"));
+    let tr = tmp.join("lead.jsonl");
+    write(&tr, &skill_load());
+    team_on(sid);
+    let lead = json!({"session_id": sid, "cwd": s(&root), "transcript_path": s(&tr)});
+    (root, tr, lead)
+}
+
 #[test]
 fn product_text_and_captured_output_in_notes() {
     let _l = lock();
-    let (root, tr, lead) = batch_run("test-literal", "| T1 | a | todo | 0 |\n");
+    let (root, tr, lead) = open_run("test-literal");
     let typed = "Cho tôi xem báo cáo doanh thu theo từng chi nhánh trước đã";
     let queued = json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "Nhớ làm thêm phần xuất hoá đơn điện tử"}});
     let report = "<task-notification>Trạng thái: đang đồng bộ dữ liệu với máy chủ</task-notification>";
@@ -2276,7 +2289,7 @@ fn product_text_and_captured_output_in_notes() {
         write(root.join(hidden), &format!("{{\"a\": \"{hint}\"}}"));
     }
     assert!(put(review, &line).contains("BASE-52"), "only a language file of the project counts");
-    for file in ["web/src/locales/vi.json", "lib/l10n/app_vi.arb", "res/values-vi/strings.xml", "messages.vi.yaml"] {
+    for file in ["web/src/locales/vi.json", "lib/l10n/app_vi.arb", "res/values-vi/strings.xml", "app/src/main/res/values/strings.xml", "messages.vi.yaml"] {
         write(root.join(file), &format!("x: \"{hint}.\"\n"));
         assert_eq!(put(review, &line), "", "{file}");
         assert_eq!(put(review, &line.replace('"', "`")), "", "{file}, in backticks");
@@ -2290,6 +2303,22 @@ fn product_text_and_captured_output_in_notes() {
         }
         std::fs::remove_file(root.join(file)).unwrap();
     }
+
+    let tree = root.with_file_name("tree");
+    write(root.join(".git/worktrees/tree/commondir"), "../..\n");
+    write(tree.join(".git"), &format!("gitdir: {}/.git/worktrees/tree\n", s(&root)));
+    write(tree.join("src/locales/vi.json"), &format!("{{\"a\": \"{hint}\"}}"));
+    let from = |cwd: &Path| {
+        let file = s(&root.join(".ai-dev-team").join(review));
+        let input = json!({"file_path": file, "content": line});
+        hook_reason(&with(&dev, json!({"cwd": s(cwd), "tool_name": "Write", "tool_input": input})))
+    };
+    assert!(from(&root).contains("BASE-52"), "a text only another worktree holds");
+    assert_eq!(from(&tree.join("src")), "", "the caller's worktree holds the text");
+    let other = root.with_file_name("other");
+    write(other.join(".git/HEAD"), "");
+    write(other.join("locales/vi.json"), &format!("{{\"a\": \"{hint}\"}}"));
+    assert!(from(&other).contains("BASE-52"), "another repository's text");
 
     let escaped: String = hint
         .encode_utf16()
@@ -2306,6 +2335,45 @@ fn product_text_and_captured_output_in_notes() {
     for path in [qc, review, "workspace/04_dev_T1.md"] {
         assert_eq!(put(path, &fenced(screen)), "", "{path}");
     }
+    for shown in [
+        "Mật khẩu chưa đáp ứng đủ yêu cầu",
+        "Yêu cầu: tối thiểu tám ký tự và một chữ số",
+        "Người dùng: Nguyễn Văn Bình đã đăng nhập",
+        "Trạng thái đơn: đã gửi cho người dùng",
+        "[12:00] user: Nguyễn Văn Bình đã đăng nhập thành công",
+        "user: đang đồng bộ dữ liệu với máy chủ",
+        "[INFO] (user): Nguyễn Văn Bình đã đăng nhập thành công",
+        "User request: đang đồng bộ dữ liệu với máy chủ",
+        "Thao tác đã huỷ vì người dùng yêu cầu",
+    ] {
+        assert_eq!(put(qc, &fenced(shown)), "", "{shown}");
+    }
+    for above in ["Screen shown to the user:", "Error the API returned to the user:", "- REQ-3 check:", "As the user:", "Answer to the user request:"] {
+        assert_eq!(put(qc, &fenced(screen).replace("The terminal after the run:", above)), "", "{above}");
+    }
+    for above in [
+        "The user wrote:",
+        "**The user said**:",
+        "The user's own words:",
+        "Typed by the user (15:40):",
+        "- REQ-3 (user):",
+        "Request (user, 15:40):",
+        "User request:",
+        "- **User message:**",
+        "User prompt:",
+        "User (verbatim):",
+        "Request from the user:",
+        "Relayed from the user:",
+        "The user said this:",
+        "The user told us:",
+        "USER-2:",
+    ] {
+        let refused = put(qc, &fenced(screen).replace("The terminal after the run:", above));
+        assert!(refused.contains("the note gives these words to the user"), "{above}: {refused}");
+    }
+    let refused = put(qc, &fenced(typed));
+    assert!(refused.contains("the user typed these words in this session"), "{refused}");
+    assert!(refused.contains("unless the user typed it"), "the deny text says what passes: {refused}");
     let refused = put(qc, &format!("Screen:\n{screen}\n"));
     assert!(refused.contains("BASE-52") && refused.contains("```output"), "{refused}");
     for path in ["workspace/02_tasks.md", "workspace/decisions.md", "workspace/01_spec.md", "memory/qc-notes.md"] {
@@ -2318,9 +2386,9 @@ fn product_text_and_captured_output_in_notes() {
         ("the user's message", fenced(typed)),
         ("part of it", fenced("> xem báo cáo doanh thu theo từng")),
         ("typed while agents ran", fenced("nhớ làm thêm phần xuất hoá đơn")),
-        ("named as the user's", fenced("user: đang đồng bộ dữ liệu với máy chủ")),
+        ("typed, behind a name", fenced("user: xem báo cáo doanh thu theo từng chi nhánh")),
         ("quoted as the user's", fenced("the user said \"đang đồng bộ dữ liệu\" here")),
-        ("headed as the user's", fenced(screen).replace("The terminal after the run:", "The user wrote:")),
+        ("quoted in Vietnamese", fenced("Người dùng nói: đang đồng bộ dữ liệu với máy chủ")),
         ("a request entry", fenced("REQ-4: đang đồng bộ dữ liệu với máy chủ")),
     ] {
         assert!(put(qc, &body).contains("BASE-52"), "{label}");
@@ -2339,17 +2407,18 @@ fn product_text_and_captured_output_in_notes() {
     assert!(append("05_qc_report.md", typed).contains("BASE-52"));
     assert!(append("02_tasks.md", screen).contains("BASE-52"));
     std::fs::remove_file(&tr).unwrap();
-    assert!(put(qc, &fenced(screen)).contains("BASE-52"), "no transcript to compare with");
+    assert!(put(qc, &fenced(screen)).contains("transcript cannot be read"), "no transcript to compare with");
 }
 
 #[test]
 fn an_rm_path_is_guarded() {
     let _l = lock();
-    let (_root, _tr, lead) = batch_run("test-rm", "| T1 | a | todo | 0 |\n");
+    let (_root, _tr, lead) = open_run("test-rm");
     let dev = with(&lead, json!({"agent_id": "a1", "agent_type": "ai-dev-team:developer"}));
     let plain = with(&lead, json!({"session_id": "test-rm-plain"}));
     for command in [
         "rm $S/$N/file",
+        "L=$TEAM_WS/qa-artifacts/x; rm $L/*.php",
         "rm -rf \"$DIR\"/x",
         "rm -rf \"$DIR/\"",
         "rm -rf ${DIR}/*",
@@ -2358,7 +2427,48 @@ fn an_rm_path_is_guarded() {
         "rm -rf \"$1/build\"",
         "rm -rf /$A/$B",
         "rm -rf \"/$A\"",
-        "D=/tmp/x; rm -rf \"$D/y\"",
+        "D=$(mktemp -d); rm -f $D/*.x",
+        "D=/tmp/$N; rm -rf \"$D/y\"",
+        "D=/; rm -rf \"$D/y\"",
+        "D=/.; rm -rf \"$D/y\"",
+        "D=/tmp/..; rm -rf \"$D/y\"",
+        "sudo -u; rm -rf $D/y",
+        "nice -n; rm -rf $D/y",
+        "env -u | rm -rf $D/y",
+        "exec -a; rm -rf $D/y",
+        "timeout -s; rm -rf $D/y",
+        "false && D=/tmp/x; rm -rf \"$D/y\"",
+        "[ -d a ] || D=/tmp/x; rm -rf \"$D/y\"",
+        "a || D=/tmp/x && rm -rf \"$D/y\"",
+        "a && D=/tmp/x || rm -rf \"$D/y\"",
+        "if [ -d a ]; then D=/tmp/x; fi; rm -rf \"$D/y\"",
+        "if [ -d a ]; then ls; D=/tmp/x; fi; rm -rf \"$D/y\"",
+        "(D=/tmp/x); rm -rf \"$D/y\"",
+        "(ls; D=/tmp/x; ls); rm -rf \"$D/y\"",
+        "f() { D=/tmp/x; }; rm -rf \"$D/y\"",
+        "f() { ls; D=/tmp/x; }; rm -rf \"$D/y\"",
+        "D=/tmp/x | cat; rm -rf \"$D/y\"",
+        "ls | D=/tmp/x; rm -rf \"$D/y\"",
+        "D=/tmp/x & rm -rf \"$D/y\"",
+        "D=/tmp/x && sleep 1 & rm -rf \"$D/y\"",
+        "env D=/tmp/x; rm -rf \"$D/y\"",
+        "D=/tmp/x; read \"D\" < f; rm -rf \"$D/y\"",
+        "D=/tmp/x; printf -vD ''; rm -rf \"$D/y\"",
+        "D=/tmp/x; declare \"D=\"; rm -rf \"$D/y\"",
+        "D=/tmp/x; eval 'D='; rm -rf \"$D/y\"",
+        "D=/tmp/x; source env; rm -rf \"$D/y\"",
+        "D=/tmp/x; . ./env; rm -rf \"$D/y\"",
+        "D='/tmp/x'; D=$1; rm -rf \"$D/y\"",
+        "D=/tmp/x; for f in a b; do rm -rf \"$D/$f\"; D=$f; done",
+        "D=/tmp/x; read -r D < f; rm -rf \"$D/y\"",
+        "D=/tmp/x rm -rf \"$D/y\"",
+        "rm -rf \"$D/y\"; D=/tmp/x",
+        "D=/tmp/x; bash -c 'rm -rf $D/y'",
+        "rm -rf $(echo /tmp/a)",
+        "rm --recursive \"$(echo /tmp/a)\"",
+        "rm -f -r `echo /tmp/a`",
+        "bash <<'EOF'\nrm -rf $D/y\nEOF",
+        "ls && sh -s <<EOF\nrm -rf $D/y\nEOF",
         "rm -f /tmp/a \"$D/y\"",
         "# don't keep it\nrm -rf $D/y",
         "ls && sudo rm -f -- $D/y 2>/dev/null",
@@ -2386,8 +2496,20 @@ fn an_rm_path_is_guarded() {
         assert_eq!(hook_reason(&bash(&plain, command)), "", "{command}");
     }
     for (command, fix) in [
-        ("rm $S/$N/file", "\"${S:?}/${N:?}/file\""),
+        ("rm $S/$N/file", "${S:?}/${N:?}/file"),
         ("rm -rf \"${D}\"/*", "\"${D:?}\"/*"),
+        ("L=$TEAM_WS/qa-artifacts/x; rm $L/*.php", "${L:?}/*.php"),
+        ("rm -rf \"$D/my dir\"/*", "\"${D:?}/my dir\"/*"),
+        ("rm -rf $D/my\\ dir", "${D:?}/my\\ dir"),
+        ("rm -f \"$W/app/[id]/page.tsx\"", "\"${W:?}/app/[id]/page.tsx\""),
+        ("rm -f \"$D/a*\"", "\"${D:?}/a*\""),
+        ("rm \"$D\"/'$x'", "\"${D:?}\"/'$x'"),
+        ("rm -rf $10/x", "${1:?}0/x"),
+        ("rm -rf $D/{a,b}", "${D:?}/{a,b}"),
+        ("rm -rf ~/$X", "~/${X:?}"),
+        ("rm -rf \"$D\"y/z", "\"${D:?}\"y/z"),
+        ("rm -rf $D\"\"y/z", "${D:?}\"\"y/z"),
+        ("trap 'rm -rf \"$T/x\"' EXIT", "\"${T:?}/x\""),
     ] {
         let reason = hook_reason(&bash(&dev, command));
         assert!(reason.contains(&format!("`{fix}`")), "{command}: {reason}");
@@ -2395,14 +2517,11 @@ fn an_rm_path_is_guarded() {
     for command in [
         "rm -rf \"${DIR:-/tmp/x}/y\"",
         "rm -rf ${D%/}/x",
-        "rm -rf $D/{a,b}",
         "rm -rf $HOME/x",
         "rm -rf \"$PWD/x\"",
-        "rm -rf ~/$X",
         "rm -rf $(cat f)/x",
         "rm -rf \"$@/x\"",
-        "rm -rf \"$D\"y/z",
-        "rm -rf $D\"\"y/z",
+        "bash -lc \"rm -rf \\$D/y\"",
     ] {
         let reason = hook_reason(&bash(&dev, command));
         assert!(reason.contains("Write the literal absolute path") && !reason.contains(":?}"), "{command}: {reason}");
@@ -2416,6 +2535,17 @@ fn an_rm_path_is_guarded() {
         "rm -rf \"/tmp/work/$N/x\" /tmp/$N",
         "rm -f build/$N/x",
         "rm -f \"$file\"",
+        "D=/tmp/x; rm -rf \"$D/y\"",
+        "D=/tmp/x; rm -f \"$D/y\" \"$D\"/*.log",
+        "mkdir -p /tmp/x && D=/tmp/x && rm -rf \"$D/y\"",
+        "mkdir -p /tmp/x 2>/dev/null && D=/tmp/x &&\n ls >/dev/null 2>&1 && rm -rf \"$D/y\"",
+        "ls;\n\nD=/tmp/x.d\n\n(cat a & wait)\nrm -rf \"$D/y\"",
+        "source env; D=/tmp/x; rm -rf \"$D/y\"",
+        "export D=\"/tmp/my dir\"; cd /tmp && rm -rf \"$D/y\"",
+        "D=/tmp/x\nfor f in a b; do rm -f \"$D/$f\"; done",
+        "D=$(mktemp -d); rm -rf \"${D:?}/x\"",
+        "rm -f $(echo /tmp/a)",
+        "cat > /tmp/t.sh <<'END-X'\nrm -rf $S/x\nEND-X",
         "for f in /tmp/a /tmp/b; do rm -f $f; done",
         "rm -rf '$S/x'",
         "trap 'rm -rf \"${T:?}/x\"' EXIT",
@@ -2443,6 +2573,7 @@ fn an_rm_path_is_guarded() {
         assert_eq!(hook_reason(&bash(&dev, command)), "", "{command}");
     }
 }
+
 
 #[test]
 fn a_spawn_waits_until_an_old_second_board_is_closed() {

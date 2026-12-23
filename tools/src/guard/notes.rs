@@ -1,7 +1,7 @@
 //! Text in a team note that is not the writer's own: a string of the product's language files and captured output.
 
 use super::py::{self, R};
-use super::rules::{USER_ENTRY, USER_QUOTE};
+use super::rules::USER_ENTRY;
 use super::session::plain_words;
 use crate::py_re;
 use std::time::{Duration, Instant};
@@ -46,12 +46,12 @@ fn unescaped(text: &str) -> String {
     out
 }
 
-/// The text of the project's language files, as many as the budget allows, shallow folders first.
-pub fn language_texts(root: &str) -> Vec<String> {
+/// The text of the language files under `roots`, as many as the budget allows, shallow folders first.
+pub fn language_texts(roots: impl Iterator<Item = String>) -> Vec<String> {
     let start = Instant::now();
     let (mut seen, mut bytes) = (0, 0);
     let mut out = Vec::new();
-    let mut dirs = std::collections::VecDeque::from([(std::path::PathBuf::from(root), false)]);
+    let mut dirs: std::collections::VecDeque<_> = roots.map(|root| (std::path::PathBuf::from(root), false)).collect();
     while let Some((dir, language)) = dirs.pop_front() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
@@ -68,7 +68,8 @@ pub fn language_texts(root: &str) -> Vec<String> {
                 continue;
             }
             let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
-            let named = language || is_language_name(stem.split('.').next().unwrap_or(""));
+            // Android keeps the default language in a plain `values/strings.xml`
+            let named = language || name == "strings.xml" || is_language_name(stem.split('.').next().unwrap_or(""));
             if !kind.is_file() || !(LANGUAGE_FILES.contains(&ext) || (named && TEXT_FILES.contains(&ext))) {
                 continue;
             }
@@ -92,50 +93,69 @@ pub fn is_role_note(path: &str) -> R<bool> {
     Ok(!path.contains("/memory/") && ROLE_NOTE.match_start(py::basename(path))?.is_some())
 }
 
-/// For each line, whether it lies in a closed ```output block that no line right above gives to the user.
-pub fn output_lines(lines: &[&str]) -> R<Vec<bool>> {
-    let mut out = vec![false; lines.len()];
-    let mut open: Option<(usize, bool)> = None;
+/// For each line in a closed ```output block, the line above the block; None for the others.
+pub fn output_lines(lines: &[&str]) -> Vec<Option<String>> {
+    let mut out = vec![None; lines.len()];
+    let mut open: Option<(usize, &str)> = None;
     let mut above = "";
     for (i, line) in lines.iter().enumerate() {
         let text = py::py_strip(line);
         match open {
-            Some((start, captured)) if text == "```" => {
-                out[start + 1..i].fill(captured);
+            Some((start, header)) if text == "```" => {
+                out[start + 1..i].fill(Some(header.to_string()));
                 open = None;
             }
-            None if text == "```output" => open = Some((i, !names_user(above)?)),
+            None if text == "```output" => open = Some((i, above)),
             _ => {}
         }
         if !text.is_empty() {
             above = text;
         }
     }
-    Ok(out)
+    out
 }
 
-/// Whether `line` gives its words to the user: a `REQ-n` / `USER-n` entry, or `user:`, `the user said "…"`.
-fn names_user(line: &str) -> R<bool> {
-    if USER_ENTRY.match_start(line)?.is_some() || USER_QUOTE.is_match(line)? {
-        return Ok(true);
-    }
-    for (at, c) in line.char_indices() {
-        if matches!(c, ':' | '"' | '“' | '«' | '`') && USER_QUOTE.is_match(&line[..at])? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
+// words given to the user as said or written, up to the `:` or quote before them; a bare `user:` is also a log line
+py_re!(
+    SAID_BY_USER,
+    concat!(
+        r"(?:\b(?:user|người dùng)\s+(?:(?:has|had|just|đã|vừa)\s+)?",
+        r"(?:said|says|asked|asks|wrote|writes|typed|replied|answered|nói|viết|gõ|hỏi|nhắn|trả lời|yêu cầu)",
+        r"|\buser['’]s\s+(?:(?:own|exact|first|last)\s+)?(?:words|message|request|prompt|reply|answer)",
+        r"|\b(?:said|asked|written|typed)\s+by\s+the\s+user|(?:REQ|USER)-\d+\s*\(user\)|\(user,[^)]*\))",
+        r#"[\s*_,]*(?:\([^)]*\)[\s*_]*)?[:"“«`]"#
+    ),
+    "I"
+);
 
-/// Whether a captured line is, for all the guard can see, not the user's words: nothing names the user, and no four
-/// words in a row (all of a shorter line) with a non-English one among them stand in what the user typed (`typed`).
-pub fn not_the_users(line: &str, typed: &str) -> R<bool> {
-    if names_user(line)? {
-        return Ok(false);
+// a heading that gives the words under it to the user; as captured output the same line can be a log
+py_re!(
+    USER_HEADING,
+    concat!(
+        r"^[\s\-*>#_]*(?:(?:the\s+)?user\s+(?:request|message|prompt|\(verbatim\)|(?:said|wrote|asked|told)\s+(?:this|that|us|me))",
+        r"|(?:request|message|prompt|relayed)\s+from\s+the\s+user|USER-\d+)[\s*_]*:"
+    ),
+    "I"
+);
+
+/// Why a captured line is still refused as the user's words, else None: the line, or the one above its block, says so,
+/// or four words in a row (all of a shorter line), a non-English one among them, stand in what the user typed.
+pub fn users_words(line: &str, above: &str, typed: Option<&str>) -> R<Option<&'static str>> {
+    let heading = format!("{above}:");
+    if USER_ENTRY.match_start(line)?.is_some()
+        || SAID_BY_USER.is_match(line)?
+        || SAID_BY_USER.is_match(&heading)?
+        || USER_HEADING.is_match(&heading)?
+    {
+        return Ok(Some("the note gives these words to the user"));
     }
+    let Some(typed) = typed else {
+        return Ok(Some("captured output, but the session's transcript cannot be read to check the user did not type it"));
+    };
     let words = plain_words(line);
     let typed = format!(" {typed} ");
-    Ok(!words
+    let is_typed = words
         .windows(words.len().clamp(1, 4))
-        .any(|w| w.iter().any(|x| !x.is_ascii()) && typed.contains(&format!(" {} ", w.join(" ")))))
+        .any(|w| w.iter().any(|x| !x.is_ascii()) && typed.contains(&format!(" {} ", w.join(" "))));
+    Ok(is_typed.then_some("the user typed these words in this session"))
 }
