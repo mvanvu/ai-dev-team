@@ -731,10 +731,18 @@ pub const CONTEXT_REASON: &str = concat!(
     "with `HANDOVER T<id>` and the notes path as your final message; the leader briefs a fresh agent from the notes. ",
     "Only this call was refused; the next ones go through."
 );
+pub const CONTEXT_WORKFLOW_REASON: &str = concat!(
+    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~250k, and every further turn re-reads all of it. ",
+    "Read nothing more: return your structured answer now, with what you verified so far. Name what you were asked ",
+    "to review and did not get to (files, or a part of the dimension) in its `notReviewed` field, or in the answer's text when it has none; a ",
+    "verdict you could not reach is `uncertain`. Another agent takes the rest from that answer, so write no notes file ",
+    "and no hand-over message. Only this call was refused; the next ones go through."
+);
 
 /// COST-16: the first call of a team agent past CONTEXT_LIMIT is refused once, so it writes its notes and hands
-/// over; a write into the team files (the notes themselves) passes. Returns the size in k, or None.
-pub fn context_nudge(data: &Data) -> R<Option<i128>> {
+/// over (an agent of a Workflow run returns what it has); a write into the team files (the notes themselves)
+/// passes. Returns the deny text, or None.
+pub fn context_nudge(data: &Data) -> R<Option<String>> {
     let ti = py::dict_or_empty(data.get("tool_input"));
     if tool_in(data, &["Edit", "Write", "MultiEdit"])
         && py::str_of_or_empty(py::get(ti, "file_path")?).contains("/.ai-dev-team/")
@@ -752,14 +760,19 @@ pub fn context_nudge(data: &Data) -> R<Option<i128>> {
     if py::exists(&marker) {
         return Ok(None);
     }
-    let size = agent_context(data)?;
+    let (size, in_workflow) = agent_context(data)?;
     if size < CONTEXT_LIMIT {
         return Ok(None);
     }
     if py::write_text(&marker, "").is_err() {
         return Ok(None);
     }
-    Ok(Some(size.div_euclid(1000)))
+    let reason = if in_workflow {
+        CONTEXT_WORKFLOW_REASON
+    } else {
+        CONTEXT_REASON
+    };
+    Ok(Some(reason.replace("{k}", &size.div_euclid(1000).to_string())))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1653,6 +1666,86 @@ pub fn resume_denied(data: &Data, root: Option<&str>) -> R<Option<(String, Strin
     Ok(None)
 }
 
+pub const NEW_WORK_REASON: &str = concat!(
+    "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~250k, so this session starts ",
+    "nothing new, and {what} is new. Start only what a task already in work needs for its verdict (its review, qc or ",
+    "fix round); the rest stays on the board, and the next session starts it. Once no agent runs, write the board's ",
+    "`resume:` note and end the turn with a message that opens with `🔄`."
+);
+
+/// The first cells of the rows of every board table whose first column is `ID`.
+fn board_ids(root: &str) -> Vec<String> {
+    let board = py::join_all(&[root, ".ai-dev-team", "workspace", "02_tasks.md"]);
+    let mut ids = Vec::new();
+    let mut in_board: Option<bool> = None;
+    for line in py::read_text_ignore(&board).unwrap_or_default().lines() {
+        let Some(row) = line.trim_start().strip_prefix('|') else {
+            in_board = None;
+            continue;
+        };
+        let cell = row.split('|').next().unwrap_or_default();
+        let cell = cell.trim_matches([' ', '*', '`', '~']);
+        match in_board {
+            None => in_board = Some(cell == "ID"),
+            Some(true) => ids.push(cell.to_string()),
+            Some(false) => {}
+        }
+    }
+    ids
+}
+
+/// The first board task a developer spawn's description names, when that task has no developer notes yet.
+fn new_task(data: &Data, root: &str) -> R<Option<String>> {
+    let ti = tool_input(data);
+    if py::str_of_or_empty(py::get(ti, "subagent_type")?) != "ai-dev-team:developer" {
+        return Ok(None);
+    }
+    let ids = board_ids(root);
+    let description = py::str_of_or_empty(py::get(ti, "description")?);
+    for m in TASK_WORD.finditer(&description)? {
+        let parts: Vec<&str> = group(&m, 0).split('-').collect();
+        for n in (1..=parts.len()).rev() {
+            let task = parts[..n].join("-");
+            if !ids.contains(&task) {
+                continue;
+            }
+            let file = format!("04_dev_{task}.md");
+            let notes = py::join_all(&[root, ".ai-dev-team", "workspace", &file]);
+            let started = py::getsize(&notes).is_ok_and(|size| size > 0);
+            return Ok((!started).then_some(task));
+        }
+    }
+    Ok(None)
+}
+
+/// A Workflow call that goes on with an earlier run: only the session that started the run can resume it.
+fn resumes_workflow(data: &Data) -> R<bool> {
+    Ok(tool_is(data, "Workflow") && py::truthy(py::get(tool_input(data), "resumeFromRunId")?))
+}
+
+/// A leader past CONTEXT_LIMIT starts no Workflow run and no developer for a task without notes, so the running
+/// agents drain. Only where the launcher can restart the session and the Stop reminder, which lifts this, is still
+/// to come (stop_check sends none while hotfix_active). Returns the deny text, or None.
+pub fn new_work_denied(data: &Data, root: &str) -> R<Option<String>> {
+    if launcher_switch().is_none() || hotfix_active(data, None) || handoff_reminded(data)? {
+        return Ok(None);
+    }
+    let what = if tool_is(data, "Workflow") {
+        "a Workflow run".to_string()
+    } else {
+        match new_task(data, root)? {
+            Some(task) => format!("{task} (a task with no developer notes yet)"),
+            None => return Ok(None),
+        }
+    };
+    let size = transcript_context(&py::str_of_or_empty(data.get("transcript_path")))?;
+    if size < CONTEXT_LIMIT {
+        return Ok(None);
+    }
+    let k = size.div_euclid(1000).to_string();
+    Ok(Some(fill(NEW_WORK_REASON, &[("k", &k), ("what", &what)])))
+}
+
 /// A leader Agent call for an ai-dev-team agent without an explicit model.
 pub fn spawn_denied(data: &Data) -> R<bool> {
     let ti = tool_input(data);
@@ -2019,7 +2112,7 @@ pub fn stop_check(data: &Data, out: &mut Out) -> R<()> {
         if let Some(root) = find_run_root(data)? {
             if !guard_off(&root)?
                 && !hotfix_active(data, None)
-                && running_agents(transcript)?.is_empty()
+                && running_work(data, transcript)?.is_empty()
             {
                 final_checks(data, &root, transcript, out)?;
             }
@@ -2033,7 +2126,7 @@ pub fn stop_check(data: &Data, out: &mut Out) -> R<()> {
     if guard_off(&root)? || hotfix_active(data, None) {
         return Ok(());
     }
-    let agents = running_agents(transcript)?;
+    let agents = running_work(data, transcript)?;
     if agents.is_empty() {
         if final_checks(data, &root, transcript, out)? {
             return Ok(());
@@ -2225,7 +2318,7 @@ pub fn hangup_stop(data: &Data, out: &mut Out) -> R<bool> {
     if opened.starts_with('🏁') || opened.starts_with('🔄') {
         return Ok(false);
     }
-    if running_agents(transcript)?.is_empty() && !checkpoint_armed(transcript)? {
+    if running_work(data, transcript)?.is_empty() && !checkpoint_armed(transcript)? {
         if leading_run(data, true)? && handoff_nudge(data, transcript, out)? {
             return Ok(true);
         }
@@ -2606,8 +2699,8 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
         return Ok(());
     }
     if agent {
-        if let Some(size) = context_nudge(data)? {
-            out.deny(&CONTEXT_REASON.replace("{k}", &size.to_string()));
+        if let Some(reason) = context_nudge(data)? {
+            out.deny(&reason);
             return Ok(());
         }
     }
@@ -2709,8 +2802,15 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
             out.deny(&fill(PRUNE_REASON, &[("left", &left), ("state", &state), ("bin", &team_bin())]));
             return Ok(());
         }
+    }
+    if tool_in(data, &["Agent", "Workflow"]) {
+        if resumes_workflow(data)? {
+            return Ok(());
+        }
         if let Some(size) = drain_denied(data)? {
             out.deny(&DRAIN_REASON.replace("{k}", &size.to_string()));
+        } else if let Some(reason) = new_work_denied(data, &root)? {
+            out.deny(&reason);
         }
         return Ok(());
     }

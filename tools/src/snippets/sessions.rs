@@ -43,6 +43,26 @@ fn has_agents(session: &str) -> bool {
     std::fs::metadata(format!("{}/subagents", stem(session))).is_ok_and(|m| m.is_dir())
 }
 
+/// The transcripts of a session's agents, those of its Workflow runs (`subagents/workflows/<run>/`) last.
+fn agent_logs(session: &str) -> Vec<String> {
+    let sub = format!("{}/subagents", stem(session));
+    let mut found = transcripts(&sub, "agent-");
+    let mut runs: Vec<String> = std::fs::read_dir(format!("{sub}/workflows"))
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.path().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    runs.sort();
+    found.extend(runs.iter().flat_map(|run| transcripts(run, "agent-")));
+    found
+}
+
+fn in_workflow(log: &str) -> bool {
+    log.contains("/subagents/workflows/")
+}
+
 /// The newest leader session: the newest one that spawned agents (a later session without agents is not the run).
 fn leaders(sessions: &[String]) -> Vec<String> {
     let with: Vec<String> = sessions.iter().filter(|s| has_agents(s)).cloned().collect();
@@ -88,19 +108,21 @@ pub fn agent_context(args: &[String]) -> i32 {
         return 64;
     }
     let leader = leaders(&sessions).pop().unwrap_or_default();
-    let sub = format!("{}/subagents", stem(&leader));
     let now = py::now_secs();
     let stdout = std::io::stdout();
     let mut so = stdout.lock();
     let mut rows = 0;
-    for f in transcripts(&sub, "agent-") {
+    for f in agent_logs(&leader) {
         let age_s = now - py::mtime(&f);
         if age_s > minutes * 60.0 {
             continue;
         }
-        let desc = read_meta(&f)
+        let mut desc = read_meta(&f)
             .and_then(|m| m.get("description").map(py::py_str))
             .unwrap_or_default();
+        if in_workflow(&f) {
+            desc = format!("workflow {desc}");
+        }
         let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap_or_default()).into_owned();
         let (mut ctx, mut turns) = (0i64, 0);
         for line in text.lines() {
@@ -294,7 +316,7 @@ pub fn run_cost(args: &[String]) -> i32 {
             total.add(&r);
             per_model.entry(models_key(&r)).or_default().add(&r);
         }
-        for f in transcripts(&format!("{}/subagents", stem(s)), "agent-") {
+        for f in agent_logs(s) {
             let r = tally(&f, t0);
             if r.turns == 0 {
                 continue;

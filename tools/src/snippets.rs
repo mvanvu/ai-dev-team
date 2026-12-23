@@ -6,6 +6,7 @@ mod lint;
 mod plugin;
 mod procs;
 pub(crate) mod py;
+mod review;
 mod sessions;
 mod swap;
 
@@ -13,7 +14,7 @@ pub use board::{in_use, is_second_board, row_counts, row_states, DOUBT_FIX};
 pub use close::{close, close_with};
 pub use lint::{lines_of, restating, HISTORY_COMMENT};
 
-const USAGE: &str = "usage: ai-dev-team-tool snippet <e2e-lint | comments | agent-context | run-cost | end-clean-procs | \
+const USAGE: &str = "usage: ai-dev-team-tool snippet <e2e-lint | comments | agent-context | run-cost | review-groups | end-clean-procs | \
 compact-board | archive-entry | close-batch | lost-rows | marketplace | repo-url | installed-version | url-quote> [args...]";
 
 pub fn run(args: &[String]) -> i32 {
@@ -26,6 +27,7 @@ pub fn run(args: &[String]) -> i32 {
         "comments" => lint::comments(),
         "agent-context" => sessions::agent_context(rest),
         "run-cost" => sessions::run_cost(rest),
+        "review-groups" => review::review_groups(),
         "end-clean-procs" => procs::end_clean_procs(rest),
         "compact-board" => board::compact_board(rest),
         "archive-entry" => board::archive_entry(rest),
