@@ -1775,11 +1775,13 @@ py_re!(
 );
 py_re!(SINGLE_VERIFIER, r"(?<!not )(?<!no )(?<!not a )\bsingle[- ]verifier\b", "I");
 py_re!(NO_QC_SLOT, r"\bno qc slot\b", "I");
-py_re!(LIGHT_ROUTE, r"\broute\b(?!.*\b(not|no|non)[- ]+(a )?light\b).*\blight\b", "I");
+py_re!(LIGHT_ROUTE, r"\broute\W*:\W*((small change|layout complaint)\W+)?light\b", "I");
+py_re!(TASK_SHAPED, r"\b[A-Z]{1,8}-?\d");
 py_re!(NOT_YET, r"\b(not|never|to be|will be)\s+(yet\s+|be\s+)?(prepar|spawn|start|resum|runn)\w*", "I");
-py_re!(QC_PREPARED, r"\b(prepared|plan_ready)\b", "I");
+py_re!(QC_PREPARED, r"\b(PREPARED|PLAN_READY)\b");
 py_re!(QC_WORD, r"\bqc\b", "I");
-py_re!(QC_AT_WORK, r"\b(prepar\w*|spawn\w*|resum\w*|start\w*|verify\w*|running|runs)\b", "I");
+py_re!(QC_SURE, r"\b(prepar\w*|verify\w*|(spawned|started|resumed) at \d\d?:\d\d)\b", "I");
+py_re!(QC_AT_WORK, r"\b(spawn\w*|resum\w*|start\w*|running|runs)\b", "I");
 py_re!(QC_LATER, r"\b(not|no|never|later|after|waits?|until|once|queued|pending|at|when|gets)\b", "I");
 py_re!(SPAWNED, r"\bspawned\b", "I");
 py_re!(SIGN_OFF, r"\bsign[- ]?off\b", "I");
@@ -1799,7 +1801,7 @@ fn qc_accounted(root: &str, task: &str, rows: &[BoardRow], notes: &[String]) -> 
     }
     for note in notes {
         let named = named_tasks(note, rows)?;
-        if named.is_empty() && LIGHT_ROUTE.is_match(note)? {
+        if named.is_empty() && LIGHT_ROUTE.is_match(note)? && !TASK_SHAPED.is_match(note)? {
             return Ok(true);
         }
         if !named.iter().any(|t| t == task) {
@@ -1814,7 +1816,8 @@ fn qc_accounted(root: &str, task: &str, rows: &[BoardRow], notes: &[String]) -> 
         }
         let spawned = SPAWNED.is_match(&note)?;
         for clause in note.split(['.', ';', ',', '|', '\u{2014}']) {
-            if QC_WORD.is_match(clause)? && (QC_AT_WORK.is_match(clause)? || (spawned && !QC_LATER.is_match(clause)?)) {
+            let works = spawned || QC_AT_WORK.is_match(clause)?;
+            if QC_WORD.is_match(clause)? && (QC_SURE.is_match(clause)? || (works && !QC_LATER.is_match(clause)?)) {
                 return Ok(true);
             }
         }
