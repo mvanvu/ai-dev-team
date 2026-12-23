@@ -1,4 +1,5 @@
-//! plugin-update.sh's readers of Claude Code's plugin files, and team-browser.sh's URL quoting.
+//! plugin-update.sh's readers of Claude Code's plugin files, and team-browser.sh's URL quoting and
+//! profile setting.
 
 use super::{arg, py};
 use serde_json::Value;
@@ -139,5 +140,38 @@ pub fn url_quote(args: &[String]) -> i32 {
         }
     }
     println!("{out}");
+    0
+}
+
+/// `keep-session <Preferences>`: sets "Continue where you left off" in a stopped Chrome profile, the setting under
+/// which Chrome keeps session cookies. A file it cannot read as that JSON is left as it is.
+pub fn keep_session(args: &[String]) -> i32 {
+    let path = match arg(args, 0, "keep-session <Preferences>") {
+        Ok(p) => p,
+        Err(c) => return c,
+    };
+    let mut prefs = if std::path::Path::new(path).exists() {
+        match load(path) {
+            Ok(v) => v,
+            Err(e) => return fail(&e),
+        }
+    } else {
+        Value::Object(Default::default())
+    };
+    let session = prefs
+        .as_object_mut()
+        .map(|p| p.entry("session").or_insert_with(|| Value::Object(Default::default())));
+    let Some(Value::Object(session)) = session else {
+        return fail("not a Chrome Preferences file");
+    };
+    if session.insert("restore_on_startup".into(), 1.into()) == Some(1.into()) {
+        return 0;
+    }
+    let tmp = format!("{path}.{}.tmp", std::process::id());
+    let written = std::fs::write(&tmp, prefs.to_string()).and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return fail(&py::oserror(&e, path));
+    }
     0
 }

@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 const TOOL: &str = env!("CARGO_BIN_EXE_ai-dev-team-tool");
 
@@ -1405,23 +1406,46 @@ fn prune_archives_names_its_state_folder_and_what_the_user_must_delete() {
     assert!(boards[0].contains("02_tasks_b.md") && boards[0].contains("team-paths.md"), "{out}");
 }
 
+/// A local server; returns its port and the requests it got, headers included.
+fn serve(answer: impl Fn(&str) -> String + Send + Sync + 'static) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let answer = Arc::new(answer);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for mut conn in listener.incoming().flatten() {
+            let (log, answer) = (log.clone(), answer.clone());
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                let n = conn.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                log.lock().unwrap().push(request.clone());
+                let _ = conn.write_all(answer(&request).as_bytes());
+            });
+        }
+    });
+    (port, seen)
+}
+
+/// `head`: the status, then header lines.
+fn answer(head: &str, body: &str) -> String {
+    format!("HTTP/1.0 {head}\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+}
+
+/// A server that gives every request the same answer.
+fn web_server(header: &'static str, body: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
+    serve(move |_| answer(&format!("200 OK\r\n{header}"), body))
+}
+
 /// A stand-in browser: a shell loop whose arguments carry the profile flag as Chrome's do, and, when it answers, a
 /// DevTools endpoint served by this test (port written to the profile's DevToolsActivePort as Chrome writes it).
 fn fake_browser(tools: &Path, key: &str, answering: bool) -> std::process::Child {
     let prof = tools.join("chrome-profiles").join(key);
     fs::create_dir_all(&prof).unwrap();
     if answering {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            use std::io::{Read, Write};
-            for mut conn in listener.incoming().flatten() {
-                let mut buf = [0u8; 4096];
-                let _ = conn.read(&mut buf);
-                let _ = conn
-                    .write_all(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]");
-            }
-        });
+        let (port, _) = web_server("Content-Type: application/json", "[]");
         fs::write(
             prof.join("DevToolsActivePort"),
             format!("{port}\n/devtools/browser/x\n"),
@@ -1503,6 +1527,340 @@ fn team_browser_watch_stops_only_this_profiles_idle_or_hung_browser() {
         !t.path().join("chrome-profiles/other.used").exists(),
         "running records no use"
     );
+}
+
+/// Stops the browser of a test that fails halfway.
+struct StopBrowser<'a>(&'a dyn Fn(&Path, &[&str], Option<&Path>) -> Output, PathBuf);
+
+impl Drop for StopBrowser<'_> {
+    fn drop(&mut self) {
+        (self.0)(&self.1, &["stop"], None);
+    }
+}
+
+#[test]
+fn team_browser_is_one_per_repository_and_later_calls_add_tabs_to_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new();
+    let (main, wt, link) = (t.path().join("main"), t.path().join("wt"), t.path().join("link"));
+    fs::create_dir_all(main.join("sub")).unwrap();
+    git(&main, &["init", "-q"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "a"]);
+    git(&main, &["worktree", "add", "-q", wt.to_str().unwrap()]);
+    std::os::unix::fs::symlink(&main, &link).unwrap();
+    for dir in [&main, &wt] {
+        fs::create_dir_all(dir.join(".ai-dev-team")).unwrap();
+    }
+    let (port, seen) = web_server("Content-Type: application/json", "[]");
+    let launches = t.path().join("launches");
+    let chrome = t.path().join("fake-chrome");
+    fs::write(
+        &chrome,
+        format!(
+            "#!/bin/sh\necho x >>'{}'\nfor a; do case $a in --user-data-dir=*) p=${{a#*=}};; esac; done\n\
+             printf '{port}\\n/devtools/browser/x\\n' >\"$p/DevToolsActivePort\"\nwhile :; do sleep 1; done\n",
+            launches.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&chrome, fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |dir: &Path, args: &[&str], state: Option<&Path>| {
+        let mut c = script("team-browser.sh");
+        c.args(args)
+            .current_dir(dir)
+            .env("TEAM_TOOLS", t.path().join("tools"))
+            .env("AI_DEV_TEAM_CHROME", &chrome)
+            .env("DISPLAY", ":none")
+            .env_remove("AI_DEV_TEAM_HEADLESS")
+            .env_remove("AI_DEV_TEAM_BROWSER_KEY")
+            .env_remove("AI_DEV_TEAM_CDP_PORT")
+            .env_remove("TEAM_STATE");
+        if let Some(s) = state {
+            c.env("TEAM_STATE", s);
+        }
+        c.output().unwrap()
+    };
+    // a submodule's git folder and a bare repository lie beside those of others
+    let (sub, bare) = (t.path().join("super"), t.path().join("bare"));
+    for name in ["a", "b"] {
+        fs::create_dir_all(sub.join(name).join(".ai-dev-team")).unwrap();
+        fs::create_dir_all(sub.join(".git/modules")).unwrap();
+        git(&sub.join(name), &["init", "-q", "--separate-git-dir", sub.join(".git/modules").join(name).to_str().unwrap()]);
+        fs::create_dir_all(bare.join(name)).unwrap();
+        git(&bare.join(name), &["init", "-q", "--bare"]);
+    }
+    for (one, other, state) in [
+        (sub.join("a"), sub.join("b"), Some(sub.join("b/.ai-dev-team"))),
+        (bare.join("a"), bare.join("b"), None),
+    ] {
+        assert_eq!(run(&one, &["start"], None).status.code(), Some(0));
+        let _stop = StopBrowser(&run, one);
+        assert_eq!(text(&run(&other, &["status"], state.as_deref())), "not running\n", "{}", other.display());
+    }
+    fs::remove_file(&launches).unwrap();
+    let first = run(&main, &["start"], None);
+    let _stop = StopBrowser(&run, main.clone());
+    assert_eq!(first.status.code(), Some(0), "{}", String::from_utf8_lossy(&first.stderr));
+    let states = [&main, &wt, &link].map(|d| d.join(".ai-dev-team"));
+    let relative = PathBuf::from(".ai-dev-team");
+    for (dir, state) in [
+        (&wt, None),
+        (&main.join("sub"), None),
+        (&wt, Some(&states[0])),
+        (&main, Some(&states[1])),
+        (&main, Some(&states[2])),
+        (&wt, Some(&relative)),
+    ] {
+        let got = run(dir, &["status"], state.map(PathBuf::as_path));
+        let want = format!("endpoint: http://127.0.0.1:{port}\nmode: window\n");
+        assert_eq!(text(&got), want, "{} {state:?}", dir.display());
+    }
+    let again = run(&wt, &["start", "http://app/one"], Some(&states[0]));
+    assert!(text(&again).contains("already running"), "{}", text(&again));
+    assert_eq!(run(&main, &["open", "http://app/two"], None).status.code(), Some(0));
+    let tabs: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.starts_with("PUT "))
+        .map(|r| r.split(' ').nth(1).unwrap().to_string())
+        .collect();
+    assert_eq!(tabs, ["/json/new?http://app/one", "/json/new?http://app/two"]);
+    assert_eq!(fs::read_to_string(&launches).unwrap(), "x\n", "one browser");
+    // a new start keeps the profile's session cookies and forgets its old tabs
+    let profile = PathBuf::from(fs::read_to_string(states[0].join("team-chrome")).unwrap().trim());
+    put(profile.join("Default/Sessions/Tabs_1"), "old tabs");
+    put(profile.join("Default/Preferences"), r#"{"session":{"restore_on_startup":5}}"#);
+    assert_eq!(run(&main, &["stop"], None).status.code(), Some(0));
+    assert_eq!(run(&main, &["start"], None).status.code(), Some(0));
+    assert!(!profile.join("Default/Sessions").exists());
+    let prefs = fs::read_to_string(profile.join("Default/Preferences")).unwrap();
+    assert_eq!(prefs, r#"{"session":{"restore_on_startup":1}}"#);
+}
+
+#[test]
+fn keep_session_changes_one_setting_and_leaves_what_it_cannot_read() {
+    let t = Tmp::new();
+    let file = t.path().join("Preferences");
+    let keep = || {
+        cmd(TOOL).args(["snippet", "keep-session"]).arg(&file).output().unwrap().status.code()
+    };
+    assert_eq!(keep(), Some(0));
+    assert_eq!(fs::read_to_string(&file).unwrap(), r#"{"session":{"restore_on_startup":1}}"#);
+    let before = r#"{"z":{"big":"13442491873910388"},"session":{"startup_urls":["a"],"restore_on_startup":5},"a":1.5}"#;
+    fs::write(&file, before).unwrap();
+    assert_eq!(keep(), Some(0));
+    let after = before.replace(":5}", ":1}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), after);
+    for bad in ["{\"session\":", "[1]", r#"{"session":3}"#] {
+        fs::write(&file, bad).unwrap();
+        assert_eq!(keep(), Some(1), "{bad}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), bad);
+    }
+    assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1, "no temp file left");
+}
+
+/// The team browser with a real, headless Chrome and `tools` as its folder.
+fn real_chrome(tools: &Path, args: &[&str]) -> Output {
+    script("team-browser.sh")
+        .args(args)
+        .current_dir(tools)
+        .env("TEAM_TOOLS", tools)
+        .env("AI_DEV_TEAM_BROWSER_KEY", "real")
+        .env("AI_DEV_TEAM_HEADLESS", "1")
+        // no keyring of the desktop is asked for a key
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        .env_remove("AI_DEV_TEAM_CHROME")
+        .env_remove("AI_DEV_TEAM_CDP_PORT")
+        .env_remove("TEAM_STATE")
+        .output()
+        .unwrap()
+}
+
+/// A sign-in held by a session cookie outlives the last tab, a stop and a new start. Needs a real Chrome.
+#[test]
+fn team_browser_keeps_a_session_sign_in_after_the_last_tab_and_a_restart() {
+    let t = Tmp::new();
+    let (port, seen) = web_server("Content-Type: text/html\r\nSet-Cookie: sess=1; Path=/login", "<title>x</title>");
+    let run = |dir: &Path, args: &[&str], _: Option<&Path>| real_chrome(dir, args);
+    let started = run(t.path(), &["start"], None);
+    if started.status.code() == Some(2) {
+        eprintln!("skipped, no Chrome here: {}", String::from_utf8_lossy(&started.stderr));
+        return;
+    }
+    assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
+    let _stop = StopBrowser(&run, t.path().to_path_buf());
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let from = std::time::Instant::now();
+        while !done() {
+            assert!(from.elapsed() < std::time::Duration::from_secs(20), "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    let endpoint = || {
+        let out = text(&run(t.path(), &["status"], None));
+        out.lines().next().unwrap().trim_start_matches("endpoint: ").to_string()
+    };
+    let curl = |path: &str| text(&cmd("curl").args(["-fsS", &format!("{}{path}", endpoint())]).output().unwrap());
+    let pages = || {
+        let list: serde_json::Value = serde_json::from_str(&curl("/json/list")).unwrap_or_default();
+        let ours = |p: &&serde_json::Value| p["url"].as_str().is_some_and(|u| u.contains("/login/"));
+        let ids = list.as_array().unwrap().iter().filter(ours).map(|p| p["id"].as_str().unwrap().to_string());
+        ids.collect::<Vec<_>>()
+    };
+    // opens the page in a tab, closes the tab, and tells whether the request carried the sign-in
+    let visit = |name: &str| {
+        let path = format!("/login/{name}");
+        run(t.path(), &["start", &format!("http://127.0.0.1:{port}{path}")], None);
+        let request = || seen.lock().unwrap().iter().find(|r| r.starts_with(&format!("GET {path} "))).cloned();
+        wait("the page is asked for", &|| request().is_some());
+        wait("its tab is listed", &|| !pages().is_empty());
+        for id in pages() {
+            curl(&format!("/json/close/{id}"));
+        }
+        wait("its tab closes", &|| pages().is_empty());
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        request().unwrap().contains("sess=1")
+    };
+    let first = visit("first");
+    let after_last_tab = visit("second");
+    assert_eq!(run(t.path(), &["stop"], None).status.code(), Some(0));
+    assert_eq!(run(t.path(), &["start"], None).status.code(), Some(0));
+    let after_restart = visit("third");
+    assert_eq!([first, after_last_tab, after_restart], [false, true, true]);
+}
+
+/// Sweeps of an app that replaces its cookie and its stored token on each load and ends the session when an old one
+/// comes back. Needs a real Chrome and Playwright (`PLAYWRIGHT_DIR` or the shared QA tools folder).
+#[test]
+fn overflow_check_over_cdp_keeps_a_rotating_sign_in_and_leaves_no_test_data() {
+    #[derive(Default)]
+    struct Session {
+        cookie: usize,
+        token: usize,
+        ended: bool,
+    }
+    let t = Tmp::new();
+    let session = Mutex::new(Session::default());
+    let page = |script: &str| {
+        answer(
+            "200 OK\r\nContent-Type: text/html\r\nSet-Cookie: seen=1",
+            &format!("<!doctype html><meta name=viewport content='width=device-width'><title>x</title><p>x</p><script>{script}</script>"),
+        )
+    };
+    let (port, seen) = serve(move |request| {
+        let mut s = session.lock().unwrap();
+        let path = request.split(' ').nth(1).unwrap_or_default();
+        let sent: Vec<&str> = request
+            .lines()
+            .filter_map(|l| l.strip_prefix("Cookie: "))
+            .flat_map(|l| l.split("; "))
+            .filter_map(|c| c.strip_prefix("sid="))
+            .collect();
+        if path.starts_with("/login") {
+            *s = Session { cookie: 1, token: 1, ended: false };
+            return page("localStorage.token = 1; localStorage.theme = 'light'; localStorage.cart = 'mine'")
+                .replacen("Set-Cookie: seen=1", "Set-Cookie: sid=1; Path=/; HttpOnly", 1);
+        }
+        if path.starts_with("/app") {
+            if s.ended || sent != [s.cookie.to_string()] {
+                s.ended = true;
+                return answer("302 Found\r\nLocation: /signin", "");
+            }
+            s.cookie += 1;
+            let body = "localStorage.size = innerWidth; \
+                fetch('/renew?' + localStorage.token).then((r) => r.text()).then((t) => { \
+                if (t) { localStorage.token = t; document.title = 'app' } else location = '/signin' })";
+            return page(body).replacen("seen=1", &format!("sid={}; Path=/; HttpOnly", s.cookie), 1);
+        }
+        if let Some(token) = path.strip_prefix("/renew?") {
+            s.ended |= token != s.token.to_string();
+            s.token += 1;
+            return answer("200 OK", &if s.ended { String::new() } else { s.token.to_string() });
+        }
+        page(if path == "/state" {
+            "fetch('/kept?' + ['theme', 'cart', 'size', 'seed'].map((k) => localStorage[k]) + '&' + document.cookie)"
+        } else {
+            ""
+        })
+    });
+    let run = |dir: &Path, args: &[&str], _: Option<&Path>| real_chrome(dir, args);
+    let started = run(t.path(), &["start"], None);
+    if started.status.code() == Some(2) {
+        eprintln!("skipped, no Chrome here: {}", String::from_utf8_lossy(&started.stderr));
+        return;
+    }
+    assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
+    let _stop = StopBrowser(&run, t.path().to_path_buf());
+    let endpoint = text(&started).lines().next().unwrap().trim_start_matches("endpoint: ").to_string();
+    let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    let last = |start: &str| seen.lock().unwrap().iter().rev().find(|r| r.starts_with(start)).cloned();
+    // opens a tab of the profile and returns the request `wanted` it leads to
+    let visit = |path: &str, wanted: &str| {
+        seen.lock().unwrap().clear();
+        run(t.path(), &["start", &url(path)], None);
+        let from = std::time::Instant::now();
+        loop {
+            if let Some(request) = last(wanted) {
+                return request.split(' ').nth(1).unwrap().to_string();
+            }
+            assert!(from.elapsed() < std::time::Duration::from_secs(20), "{path}: {wanted} is never asked for");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    let init = t.path().join("init.js");
+    put(init.clone(), "localStorage.cart = 'worst case'; localStorage.seed = 'x'; document.cookie = 'seeded=1' // end");
+    let theme = "setTimeout(() => { localStorage.theme = theme; document.cookie = 'mode=' + theme })";
+    let sweep = |path: &str, extra: &[&str]| {
+        let out = cmd("node")
+            .arg(refs().join("overflow-check.mjs"))
+            .args(["--cdp", &endpoint, "--widths", "360,390,1024", "--scale", "1"])
+            .args(extra)
+            .arg(url(path))
+            .current_dir(t.path())
+            .output();
+        out.ok().filter(|o| o.status.code() != Some(2))
+    };
+    let Some(probe) = sweep("/plain", &[]) else {
+        eprintln!("skipped, no Node or Playwright here");
+        return;
+    };
+    assert!(text(&probe).contains("summary: 3 clean cell(s)"), "{probe:?}");
+    let shots = t.path().join("shots");
+    let init = init.to_str().unwrap();
+    for (extra, size) in [
+        (vec!["--shots", shots.to_str().unwrap(), "--sheet"], "1024"),
+        (vec!["--theme-set", theme, "--themes", "light,dark"], "1024"),
+        (vec!["--init", init, "--theme-set", theme, "--themes", "dark", "--shots", shots.to_str().unwrap()], "1024"),
+        // a sweep that fails halfway
+        (vec!["--init", init, "--theme-set", "if (innerWidth === 390) throw Error('halfway')"], "390"),
+    ] {
+        visit("/login", "GET /login");
+        // the token is stored once the page asks for its state
+        visit("/state", "GET /kept?");
+        let out = sweep("/app", &extra).unwrap();
+        let shown = format!("{extra:?}\n{}{}", text(&out), String::from_utf8_lossy(&out.stderr));
+        let cells = if extra.contains(&"light,dark") { 6 } else { 3 };
+        if size == "1024" {
+            assert!(shown.contains(&format!("summary: {cells} clean cell(s), 0 ")), "{shown}");
+            assert!(!shown.contains("/signin"), "{shown}");
+        } else {
+            assert_eq!(out.status.code(), Some(70), "{shown}");
+        }
+        assert_eq!(visit("/state", "GET /kept?"), format!("/kept?light,mine,{size},&seen=1"), "{shown}");
+        visit("/app", "GET /renew?");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(last("GET /signin"), None, "the profile is signed out: {shown}");
+    }
+    assert!(shots.join("app-sheet.png").is_file());
+    visit("/app", "GET /renew?");
+    let width = |file: &str| fs::read(shots.join(file)).unwrap()[16..20].try_into().map(u32::from_be_bytes).unwrap();
+    assert_eq!([width("app-360-light-x1.png"), width("app-1024-light-x1.png")], [720, 1024]);
+    // signed out: the sign-in page is no clean cell of the app
+    visit("/login", "GET /login");
+    visit("/renew?0", "GET /renew?0");
+    let out = text(&sweep("/app", &[]).unwrap());
+    assert!(out.contains("/app: ended on /signin") && out.contains("summary: 0 clean cell(s)"), "{out}");
 }
 
 #[test]
