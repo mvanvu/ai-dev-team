@@ -5167,7 +5167,7 @@ fn a_leader_past_the_limit_starts_no_new_work() {
     assert!(call(&hotfix, &new_task).contains("deny"));
 
     let nudge = in_process(&with(&lead, json!({"hook_event_name": "Stop", "last_assistant_message": "T3 merged"})));
-    assert!(nudge.contains("past ~250k"), "{nudge}");
+    assert!(nudge.contains("past ~250k") && nudge.contains("`references/hand-off.md`"), "{nudge}");
     assert!(
         call(&lead, &new_task).is_empty() && call(&lead, &workflow).is_empty(),
         "after the reminder the leader may go on, so a session never stalls"
@@ -5179,6 +5179,197 @@ fn a_leader_past_the_limit_starts_no_new_work() {
     let hooks: Value = serde_json::from_str(&hooks).unwrap();
     let matcher = hooks["hooks"]["PreToolUse"][0]["matcher"].as_str().unwrap();
     assert!(matcher.split('|').any(|m| m == "Workflow"), "{matcher}");
+}
+
+/// The end of a leader turn, with a checkpoint armed: `rows` and `notes` make the board, `agents` are (type,
+/// description, brief, running) of the session.
+fn turn_end(sid: &str, rows: &str, notes: &str, agents: &[(&str, &str, &str, bool)], extra: Value) -> String {
+    let (root, tr, lead) = batch_run(sid, &format!("{rows}\n## Notes\n{notes}\n"));
+    write(root.join(".ai-dev-team/local.md"), "max_agents: 5\nmax_verifiers: 4\n");
+    let armed = json!({"type": "assistant", "timestamp": iso(py::now()), "message": {"content": [
+        {"type": "tool_use", "name": "ScheduleWakeup", "input": {"delaySeconds": 300, "prompt": "watchdog"}}]}});
+    let size = extra.get("size").and_then(Value::as_i64).unwrap_or(40);
+    write(&tr, &(skill_load() + &armed.to_string() + "\n" + &usage(size)));
+    for (i, (kind, description, brief, running)) in agents.iter().enumerate() {
+        let file = tr.parent().unwrap().join(format!("lead/subagents/agent-a{i}"));
+        let mut meta = json!({"agentType": kind, "description": description, "requestShape": "background"});
+        if !running {
+            meta["finished"] = json!(true);
+        }
+        write(file.with_extension("meta.json"), &meta.to_string());
+        let first = json!({"type": "user", "timestamp": iso(py::now()), "message": {"content": brief}});
+        write(file.with_extension("jsonl"), &format!("{first}\n"));
+    }
+    let stop = json!({"hook_event_name": "Stop", "last_assistant_message": "T1 builds."});
+    let _ = std::fs::remove_file(std::env::temp_dir().join(format!("ai-dev-team-final-{sid}")));
+    in_process(&with(&with(&lead, stop), extra))
+}
+
+const DEV: &str = "ai-dev-team:developer";
+const QC: &str = "ai-dev-team:qc";
+const BUILT: &str = "| T1 | list | in progress | 0 |\n| T2 | form | todo | 0 |\n| T1-b | x | todo | 0 |\n";
+
+#[test]
+fn a_task_in_build_has_its_qc_prepare_beside_it() {
+    let _l = lock();
+    let build = (DEV, "Build T1", "Implement T1", true);
+    let asked = |label: &str, notes: &str, agents: &[(&str, &str, &str, bool)]| {
+        let got = turn_end("test-prep", BUILT, notes, agents, json!({}));
+        assert!(got.contains("COST-19") && got.contains("Phase 4 step 1"), "{label}: {got}");
+        assert!(got.contains("slot: <reason>") && !got.contains("no checkpoint"), "{label}: {got}");
+        got
+    };
+    assert!(asked("no qc", "", &[build]).contains("T1 is being built and has"));
+    asked("the qc of another task", "", &[build, (QC, "Prepare QC T2", "reads the contract of T1", true)]);
+    asked("a sign-off qc", "", &[build, (QC, "Sign-off", "the whole run", false)]);
+    for note in [
+        "T1 dev spawned 1/5, qc after DONE", "T1 dev spawned, model sonnet, disk 90 G", "T1 qc not spawned yet",
+        "T1 is not single-verifier", "T1 light theme first", "Route: full; not light tier", "one light tier task may come",
+        "Route: T2 light tier",
+    ] {
+        asked(note, &format!("- 10:00 {note}"), &[build]);
+    }
+    asked("a marker of another task", "- 10:00 T2 single-verifier: small\n- 10:01 T1-b no qc slot: 4/4", &[build]);
+    asked("a suffix after the ID", "", &[(DEV, "T1-resume", "Implement T1", true)]);
+    let both = asked("two tasks", "", &[build, (DEV, "Implement T2", "x", true)]);
+    assert!(both.contains("T1, T2 are being built and have") && both.contains("Prepare QC T1"), "{both}");
+
+    let passes = |label: &str, rows: &str, notes: &str, agents: &[(&str, &str, &str, bool)], extra: Value| {
+        let got = turn_end("test-prep", rows, notes, agents, extra);
+        assert!(got.is_empty(), "{label}: {got}");
+    };
+    let ok = |label: &str, notes: &str, agents: &[(&str, &str, &str, bool)]| passes(label, BUILT, notes, agents, json!({}));
+    ok("its qc prepares", "", &[build, (QC, "Prepare QC T1", "x", true)]);
+    ok("its qc prepared and ended", "", &[build, (QC, "Prepare T1", "x", false)]);
+    ok("the brief names the task", "", &[build, (QC, "Prepare the checks", "Prepare T1", false)]);
+    ok("a qc of an unknown task", "", &[build, (QC, "Prepare the checks", "x", false)]);
+    ok("the board names its qc", "- 10:00 T1 dev + qc prepare spawned, model sonnet", &[build]);
+    ok("single verifier", "- 10:00 T1 single-verifier: 2 files, one module", &[build]);
+    ok("no slot", "- 10:00 T1 no qc slot: 4/4 verifiers run", &[build]);
+    for note in [
+        "T1 PREPARED (8 files, 14 cases)", "T1 qc prepared and waits for DONE", "T1 qc PLAN_READY, reviewer reads it",
+        "T1 dev and qc (prepare) spawned at 09:00", "T1 spawned: dev (sonnet), qc (sonnet)", "T1 qc already prepared",
+        "T1 small low-risk: qc Verify at DONE", "Route: light, small change", "Route: small change, light tier",
+        "T1 qc prepared, reviewer not spawned yet",
+    ] {
+        ok(note, &format!("- 10:00 {note}"), &[build]);
+    }
+    ok("a developer that ended", "", &[(DEV, "Build T1", "x", false)]);
+    ok("no task named", "", &[(DEV, "Build the list", "Implement T1", true)]);
+    ok("two tasks named", "", &[(DEV, "Build T1 like T2", "x", true)]);
+    ok("an ID the board does not hold", "", &[(DEV, "Build T9", "x", true)]);
+    ok("a reviewer alone", "", &[("ai-dev-team:reviewer", "Review T1", "x", true)]);
+    for description in ["Fix T1 round 1", "Quick pass T1", "UI design T1", "T1 env setup", "T1 docs", "Escalation T1"] {
+        ok(description, "", &[(DEV, description, "x", true)]);
+    }
+    ok("the brief names another mode", "", &[(DEV, "T1 list", "Mode: Fix T1. Findings: x", true)]);
+    let review = (QC, "Verify T9", "x", true);
+    ok("no verifier slot", "", &[build, review, ("ai-dev-team:reviewer", "Review T8", "x", true),
+        ("general-purpose", "research", "x", true), ("ai-dev-team:reviewer", "Review T7", "x", true)]);
+    for rows in ["| T1 | list | review | 0 |\n", "| T1 | list | in progress | 1 |\n", "| T1 | a | b | in progress | 0 |\n"] {
+        passes(rows, rows, "", &[build], json!({}));
+    }
+    ok("an environment brief", "", &[(DEV, "T1 list", "Environment task T1", true)]);
+    ok("a docs brief", "", &[(DEV, "T1 list", "Mode: docs", true)]);
+    let checked = turn_end("test-prep", "| T1 | qc runs the flow | todo | 0 |\n", "", &[build], json!({}));
+    assert!(checked.contains("COST-19"), "a row speaks only through the single-verifier marker: {checked}");
+    passes("a single-verifier row", "| T1 | list (single-verifier) | todo | 0 |\n", "", &[build], json!({}));
+    let workflow = json!([{"id": "w1", "type": "workflow", "status": "running", "name": "final"}]);
+    for (label, extra) in [
+        ("a stop already sent back", json!({"stop_hook_active": true})),
+        ("a hand-off", json!({"last_assistant_message": "🔄 next: T2"})),
+        ("a report", json!({"last_assistant_message": "🏁 Done"})),
+        ("a Workflow run", json!({"background_tasks": workflow})),
+        ("a leader that may spawn nothing", json!({"size": 330})),
+        ("another session", json!({"session_id": "test-prep-plain"})),
+    ] {
+        passes(label, BUILT, "", &[build], extra);
+    }
+    assert!(turn_end("test-prep", BUILT, "", &[build], json!({"size": 270})).contains("COST-19"));
+}
+
+#[test]
+fn a_full_board_and_the_check_set_of_an_earlier_session() {
+    let _l = lock();
+    let (root, tr, lead) = batch_run("test-prep-full", "");
+    let ws = root.join(".ai-dev-team/workspace");
+    write(ws.join("02_tasks.md"), concat!(
+        "| ID | Task | Owner | Depends on | Tags | Rules | Files | Verify with | Status | Rounds | QP |\n",
+        "|----|------|-------|-----------|------|-------|-------|-------------|--------|--------|----|\n",
+        "| T1 | Orders | be | - | - | LIFE, AC-1 | src/a | `test a` | done | 0 | 0 |\n",
+        "| T2 | List | fe | T1 | ui | LIST, AC-3 | web/b | `test b` | in progress | 0 | 0 |\n",
+        "| T3 | Form | fe | T1 | ui | LIST, AC-4 | web/c | `test c` | in progress | 0 | 1 |\n",
+        "\n## Notes\n- 10:00 T2 dev spawned 1/5, model sonnet\n"));
+    for task in ["T1", "T2", "T3"] {
+        let meta = json!({"agentType": DEV, "description": format!("Build {task}"), "requestShape": "background"});
+        write(tr.parent().unwrap().join(format!("lead/subagents/agent-{task}.meta.json")), &meta.to_string());
+    }
+    let counted = std::env::temp_dir().join("ai-dev-team-final-test-prep-full");
+    let stop = || {
+        let _ = std::fs::remove_file(&counted);
+        in_process(&with(&lead, json!({"hook_event_name": "Stop", "last_assistant_message": "On it."})))
+    };
+    write(ws.join("qa-artifacts/T2/brief-qc.md"), "brief");
+    assert!(stop().contains("T2 is being built and has"), "a brief is no check set");
+    write(ws.join("qa-artifacts/T2/checks.mjs"), "x");
+    assert!(!stop().contains("COST-19"));
+}
+
+#[test]
+fn a_missing_prepare_qc_is_asked_once_per_task() {
+    let _l = lock();
+    let (_, tr, lead) = batch_run("test-prep-once", BUILT);
+    let _ = std::fs::remove_file(std::env::temp_dir().join("ai-dev-team-final-test-prep-once"));
+    let agent = |name: &str, text: &str| write(tr.parent().unwrap().join("lead/subagents").join(name), text);
+    let dev = |task: &str| json!({"agentType": DEV, "description": format!("Build {task}"), "requestShape": "background"}).to_string();
+    let stop = || in_process(&with(&lead, json!({"hook_event_name": "Stop", "last_assistant_message": "On it."})));
+    agent("agent-a.meta.json", &dev("T1"));
+    let first = stop();
+    assert!(first.contains("no checkpoint") && first.contains("T1 is being built and has"), "one send-back carries both: {first}");
+    let second = stop();
+    assert!(second.contains("no checkpoint") && !second.contains("COST-19"), "{second}");
+    agent("agent-b.meta.json", &dev("T2"));
+    assert!(stop().contains("T2 is being built and has"));
+    agent("agent-c.meta.json", &json!({"agentType": QC, "description": 5}).to_string());
+    agent("agent-d.meta.json", &dev("T1-b"));
+    assert!(stop().contains("no checkpoint"), "a doubtful qc never lifts the checkpoint rule");
+}
+
+#[test]
+fn a_draining_leader_still_resumes_its_agents() {
+    let _l = lock();
+    std::env::set_var("AI_DEV_TEAM_LAUNCHER", "1");
+    std::env::set_var("AI_DEV_TEAM_SWITCH", "/tmp/none/switch.json");
+    for (sid, size) in [("test-send-270", 270), ("test-send-330", 330)] {
+        let (tmp, lead) = sized_run(sid, size);
+        let _ = std::fs::remove_file(std::env::temp_dir().join(format!("ai-dev-team-context-{sid}-big")));
+        let message = json!({"tool_name": "SendMessage", "tool_input": {"to": "a1", "message": "QC T3"}});
+        assert_eq!(in_process(&with(&lead, message)), "", "{size}k");
+        let build = json!({"tool_name": "Agent", "tool_input": {"subagent_type": DEV, "model": "sonnet",
+            "description": "Build T7", "prompt": "x"}});
+        let denied = in_process(&with(&lead, build));
+        for part in ["First, a task that is built or in review", "SendMessage is not refused", "past ~250k tokens or returned", "`resume:`"] {
+            assert!(denied.contains(part), "{part}: {denied}");
+        }
+        assert!(denied.contains("`references/hand-off.md`"), "{denied}");
+        assert!(!denied.contains("{resume}") && !denied.contains("{bin}") && !denied.contains("{root}"), "{denied}");
+        write(tmp.join("lead/subagents/agent-ok.jsonl"), &usage(90));
+        write(tmp.join("lead/subagents/agent-big.jsonl"), &usage(260));
+        let resumed = |id: &str| {
+            in_process(&bash(&with(&lead, json!({"agent_id": id, "agent_type": QC})), "git diff main"))
+        };
+        assert_eq!(resumed("ok"), "", "a resumed agent works on in a leader of {size}k");
+        assert!(resumed("big").contains("HANDOVER T"), "one past its own limit hands over");
+    }
+    for key in ENV_KEYS {
+        std::env::remove_var(key);
+    }
+    let hooks = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../hooks/hooks.json")).unwrap();
+    let hooks: Value = serde_json::from_str(&hooks).unwrap();
+    for entry in hooks["hooks"]["PreToolUse"].as_array().unwrap() {
+        let names = entry["matcher"].as_str().unwrap_or("*");
+        assert!(names != "*" && names.split('|').all(|n| n != "SendMessage"), "{names}");
+    }
 }
 
 #[test]

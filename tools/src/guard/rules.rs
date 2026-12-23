@@ -1668,30 +1668,71 @@ pub fn resume_denied(data: &Data, root: Option<&str>) -> R<Option<(String, Strin
 
 pub const NEW_WORK_REASON: &str = concat!(
     "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~250k, so this session starts ",
-    "nothing new, and {what} is new. Start only what a task already in work needs for its verdict (its review, qc or ",
-    "fix round); the rest stays on the board, and the next session starts it. Once no agent runs, write the board's ",
-    "`resume:` note and end the turn with a message that opens with `🔄`."
+    "nothing new, and {what} is new. First, a task that is built or in review goes on now where an agent for it exists: ",
+    "{resume} Without such an agent its review, qc or fix round may still be spawned. The rest stays on the board, ",
+    "and the next session starts it. Once no agent runs, write the board's `resume:` note (dev-team ",
+    "`references/hand-off.md` §1) and end the turn with a message that opens with `🔄`."
 );
 
-/// The first cells of the rows of every board table whose first column is `ID`.
-fn board_ids(root: &str) -> Vec<String> {
+/// A row of a board table whose first column is `ID`. `open` is None when the table or the row does not tell the
+/// status and the counts of fix rounds and quick passes for sure, else whether the task is in its first build.
+struct BoardRow {
+    id: String,
+    open: Option<bool>,
+    line: String,
+}
+
+fn first_build(header: &[&str], cells: &[&str]) -> Option<bool> {
+    let cell = |name: &str| {
+        let at = header.iter().position(|h| h.eq_ignore_ascii_case(name))?;
+        cells.get(at).copied()
+    };
+    if header.len() != cells.len() {
+        return None;
+    }
+    let status = cell("Status")?.to_lowercase();
+    let fresh = ["todo", "in progress", "in-progress", "in_progress", "building"].iter().any(|s| status.starts_with(s));
+    Some(fresh && ["Rounds", "QP"].iter().all(|n| cell(n).is_none_or(|c| ["", "0", "-"].contains(&c))))
+}
+
+/// The task rows of the board and its lines outside every table.
+fn read_board(root: &str) -> (Vec<BoardRow>, Vec<String>) {
     let board = py::join_all(&[root, ".ai-dev-team", "workspace", "02_tasks.md"]);
-    let mut ids = Vec::new();
-    let mut in_board: Option<bool> = None;
-    for line in py::read_text_ignore(&board).unwrap_or_default().lines() {
+    let text = py::read_text_ignore(&board).unwrap_or_default();
+    let (mut rows, mut notes) = (Vec::new(), Vec::new());
+    let mut header: Option<Vec<&str>> = None;
+    for line in text.lines() {
         let Some(row) = line.trim_start().strip_prefix('|') else {
-            in_board = None;
+            header = None;
+            notes.push(line.to_string());
             continue;
         };
-        let cell = row.split('|').next().unwrap_or_default();
-        let cell = cell.trim_matches([' ', '*', '`', '~']);
-        match in_board {
-            None => in_board = Some(cell == "ID"),
-            Some(true) => ids.push(cell.to_string()),
-            Some(false) => {}
+        let row = row.trim_end();
+        let cells = row.strip_suffix('|').unwrap_or(row).split('|');
+        let cells: Vec<&str> = cells.map(|c| c.trim_matches([' ', '*', '`', '~'])).collect();
+        match &header {
+            None => header = Some(cells),
+            Some(names) if names[0] == "ID" => rows.push(BoardRow {
+                id: cells[0].to_string(),
+                open: first_build(names, &cells),
+                line: line.to_string(),
+            }),
+            Some(_) => {}
         }
     }
-    ids
+    (rows, notes)
+}
+
+/// The board tasks `text` names, in its order: the longest leading part of a word that is an ID of the board, so a
+/// suffix such as `-resume` is not part of it.
+fn named_tasks(text: &str, rows: &[BoardRow]) -> R<Vec<String>> {
+    let mut found = Vec::new();
+    for m in TASK_WORD.finditer(text)? {
+        let parts: Vec<&str> = group(&m, 0).split('-').collect();
+        let task = (1..=parts.len()).rev().map(|n| parts[..n].join("-")).find(|t| rows.iter().any(|r| r.id == *t));
+        found.extend(task.filter(|t| !found.contains(t)));
+    }
+    Ok(found)
 }
 
 /// The first board task a developer spawn's description names, when that task has no developer notes yet.
@@ -1700,27 +1741,173 @@ fn new_task(data: &Data, root: &str) -> R<Option<String>> {
     if py::str_of_or_empty(py::get(ti, "subagent_type")?) != "ai-dev-team:developer" {
         return Ok(None);
     }
-    let ids = board_ids(root);
     let description = py::str_of_or_empty(py::get(ti, "description")?);
-    for m in TASK_WORD.finditer(&description)? {
-        let parts: Vec<&str> = group(&m, 0).split('-').collect();
-        for n in (1..=parts.len()).rev() {
-            let task = parts[..n].join("-");
-            if !ids.contains(&task) {
-                continue;
-            }
-            let file = format!("04_dev_{task}.md");
-            let notes = py::join_all(&[root, ".ai-dev-team", "workspace", &file]);
-            let started = py::getsize(&notes).is_ok_and(|size| size > 0);
-            return Ok((!started).then_some(task));
+    let Some(task) = named_tasks(&description, &read_board(root).0)?.into_iter().next() else {
+        return Ok(None);
+    };
+    let file = format!("04_dev_{task}.md");
+    let notes = py::join_all(&[root, ".ai-dev-team", "workspace", &file]);
+    let started = py::getsize(&notes).is_ok_and(|size| size > 0);
+    Ok((!started).then_some(task))
+}
+
+pub const PREPARE_QC_REASON: &str = concat!(
+    "ai-dev-team leader guard (dev-team Phase 4 step 1, COST-19): {built} no qc spawned, so the check set would only be ",
+    "written once the code is done. In this turn, for {each}: spawn the qc in prepare mode (description `Prepare QC ",
+    "{first}`), or write why not as a board note: `- HH:MM {first} single-verifier: <reason>`, `- HH:MM {first} no qc ",
+    "slot: <reason>` or, for a qc of an earlier session, `- HH:MM {first} qc already prepared`. Asked once per task."
+);
+py_re!(
+    OTHER_MODE,
+    concat!(
+        r"\b(fix\w*|quick[ -]?pass|escalat\w*|rounds?|finish\w*|env|environment|docs?|documentation|design|wireframes?",
+        r"|merg\w*|conflicts?|re-?baseline|bug|hotfix|rework)\b"
+    ),
+    "I"
+);
+py_re!(
+    OTHER_MODE_BRIEF,
+    concat!(
+        r"\bmode\b\W{0,6}(fix|quick[ -]?pass|escalation|finish|env|ui design|bug|environment|docs?)\b",
+        r"|\b(fix|quick[ -]?pass|escalation|finish|env|ui design|bug|environment|docs?)\W{1,4}(mode\b|task\b|T-?\d)"
+    ),
+    "I"
+);
+py_re!(SINGLE_VERIFIER, r"(?<!not )(?<!no )(?<!not a )\bsingle[- ]verifier\b", "I");
+py_re!(NO_QC_SLOT, r"\bno qc slot\b", "I");
+py_re!(LIGHT_ROUTE, r"\broute\b(?!.*\b(not|no|non)[- ]+(a )?light\b).*\blight\b", "I");
+py_re!(NOT_YET, r"\b(not|never|to be|will be)\s+(yet\s+|be\s+)?(prepar|spawn|start|resum|runn)\w*", "I");
+py_re!(QC_PREPARED, r"\b(prepared|plan_ready)\b", "I");
+py_re!(QC_WORD, r"\bqc\b", "I");
+py_re!(QC_AT_WORK, r"\b(prepar\w*|spawn\w*|resum\w*|start\w*|verify\w*|running|runs)\b", "I");
+py_re!(QC_LATER, r"\b(not|no|never|later|after|waits?|until|once|queued|pending|at|when|gets)\b", "I");
+py_re!(SPAWNED, r"\bspawned\b", "I");
+py_re!(SIGN_OFF, r"\bsign[- ]?off\b", "I");
+py_re!(MAX_VERIFIERS, r"^max_verifiers:\s*(\d+)", "M");
+
+/// Whether the run's files say that `task` has its qc or gets none beside the developer: the check set in its folder
+/// (a brief there is the leader's), its row, the route note of a light-tier run, or a note that names it.
+fn qc_accounted(root: &str, task: &str, rows: &[BoardRow], notes: &[String]) -> R<bool> {
+    let folder = py::join_all(&[root, ".ai-dev-team", "workspace", "qa-artifacts", task]);
+    if py::listdir(&folder).unwrap_or_default().iter().any(|name| !name.starts_with("brief-")) {
+        return Ok(true);
+    }
+    for row in rows.iter().filter(|r| r.id == task) {
+        if SINGLE_VERIFIER.is_match(&row.line)? {
+            return Ok(true);
         }
     }
-    Ok(None)
+    for note in notes {
+        let named = named_tasks(note, rows)?;
+        if named.is_empty() && LIGHT_ROUTE.is_match(note)? {
+            return Ok(true);
+        }
+        if !named.iter().any(|t| t == task) {
+            continue;
+        }
+        if SINGLE_VERIFIER.is_match(note)? || NO_QC_SLOT.is_match(note)? {
+            return Ok(true);
+        }
+        let note = NOT_YET.sub_str(note, "")?;
+        if QC_PREPARED.is_match(&note)? {
+            return Ok(true);
+        }
+        let spawned = SPAWNED.is_match(&note)?;
+        for clause in note.split(['.', ';', ',', '|', '\u{2014}']) {
+            if QC_WORD.is_match(clause)? && (QC_AT_WORK.is_match(clause)? || (spawned && !QC_LATER.is_match(clause)?)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// How many more verifiers may run. A machine without a recorded cap counts with the lowest one Phase 0 sets.
+fn free_verifiers(root: &str, running: &[Running]) -> R<usize> {
+    let local = read_optional(&py::join_all(&[root, ".ai-dev-team", "local.md"]))?.unwrap_or_default();
+    let cap: usize = match MAX_VERIFIERS.search(&local)? {
+        Some(m) => group(&m, 1).parse().unwrap_or(3),
+        None => 3,
+    };
+    let busy = running.iter().filter(|a| !py::is_str(a.meta.get("agentType"), "ai-dev-team:developer")).count();
+    Ok(cap.saturating_sub(busy))
+}
+
+/// The tasks a running developer builds for the first time while no qc was spawned for them, at most as many as
+/// verifiers may still start. Whatever does not tell its task or mode for sure counts as fine, as does a turn that
+/// hands off, reports, or could not spawn.
+fn tasks_without_qc(data: &Data, root: &str, transcript: &str, running: &[Running]) -> R<Vec<String>> {
+    let text = final_text(data, transcript)?;
+    if py::py_lstrip(&text).starts_with(['🏁', '🔄', '✅', '⏳'])
+        || hangup_state(data).as_deref() == Some("handoff")
+        || running.iter().any(|a| py::is_str(a.meta.get("type"), "workflow"))
+        || drain_denied(data)?.is_some()
+    {
+        return Ok(Vec::new());
+    }
+    let asked = py::read_text(&blocks_file(data)?).unwrap_or_default();
+    let (rows, notes) = read_board(root);
+    let mut tasks: Vec<String> = Vec::new();
+    for agent in running.iter().filter(|a| py::is_str(a.meta.get("agentType"), "ai-dev-team:developer")) {
+        let description = py::str_of_or_empty(agent.meta.get("description"));
+        let mut named = named_tasks(&description, &rows)?;
+        if named.len() != 1
+            || asked.split_whitespace().any(|w| w.strip_prefix("qc:") == Some(&named[0]))
+            || OTHER_MODE.is_match(&description)?
+            || OTHER_MODE_BRIEF.is_match(py::head_chars(&agent_brief(&agent.log), 600))?
+        {
+            continue;
+        }
+        let task = named.remove(0);
+        if rows.iter().filter(|r| r.id == task).all(|r| r.open == Some(true))
+            && !tasks.contains(&task)
+            && !qc_accounted(root, &task, &rows, &notes)?
+        {
+            tasks.push(task);
+        }
+    }
+    if tasks.is_empty() {
+        return Ok(tasks);
+    }
+    for (description, log) in spawned_agents(transcript, "ai-dev-team:qc")? {
+        let mut named = named_tasks(&description, &rows)?;
+        if named.is_empty() {
+            named = named_tasks(&agent_brief(&log), &rows)?;
+        }
+        if named.is_empty() && !SIGN_OFF.is_match(&description)? {
+            return Ok(Vec::new());
+        }
+        tasks.retain(|t| !named.contains(t));
+    }
+    tasks.sort_by_key(|t| rows.iter().position(|r| r.id == *t));
+    tasks.truncate(free_verifiers(root, running)?);
+    Ok(tasks)
+}
+
+/// The send-back for those tasks, once per task, or None.
+fn prepare_qc_missing(data: &Data, root: &str, transcript: &str, running: &[Running]) -> R<Option<String>> {
+    let mut asked = Vec::new();
+    for task in tasks_without_qc(data, root, transcript, running)? {
+        if may_block(data, &format!("qc:{task}"), 1)? {
+            asked.push(task);
+        }
+    }
+    Ok(asked.first().map(|first| {
+        let (built, each) = match asked.len() {
+            1 => (format!("{first} is being built and has"), "it"),
+            _ => (format!("{} are being built and have", asked.join(", ")), "each of these tasks"),
+        };
+        fill(PREPARE_QC_REASON, &[("built", &built), ("each", each), ("first", first)])
+    }))
 }
 
 /// A Workflow call that goes on with an earlier run: only the session that started the run can resume it.
 fn resumes_workflow(data: &Data) -> R<bool> {
     Ok(tool_is(data, "Workflow") && py::truthy(py::get(tool_input(data), "resumeFromRunId")?))
+}
+
+fn resume_agents(root: &str) -> String {
+    fill(RESUME_AGENTS, &[("bin", &team_bin()), ("root", root)])
 }
 
 /// A leader past CONTEXT_LIMIT starts no Workflow run and no developer for a task without notes, so the running
@@ -1743,7 +1930,7 @@ pub fn new_work_denied(data: &Data, root: &str) -> R<Option<String>> {
         return Ok(None);
     }
     let k = size.div_euclid(1000).to_string();
-    Ok(Some(fill(NEW_WORK_REASON, &[("k", &k), ("what", &what)])))
+    Ok(Some(fill(NEW_WORK_REASON, &[("k", &k), ("what", &what), ("resume", &resume_agents(root))])))
 }
 
 /// A leader Agent call for an ai-dev-team agent without an explicit model.
@@ -2157,7 +2344,8 @@ fn final_checks(data: &Data, root: &str, transcript: &str, out: &mut Out) -> R<b
     Ok(true)
 }
 
-/// Stop hook: the leader may not end a turn with agents running and no checkpoint armed.
+/// Stop hook: the leader may not end a turn with agents running and no checkpoint armed, nor with a task in build
+/// whose qc prepares nothing.
 pub fn stop_check(data: &Data, out: &mut Out) -> R<()> {
     let transcript = py::str_or(data.get("transcript_path"), "")?;
     if !transcript.ends_with(".jsonl") || !leading_run(data, true)? {
@@ -2191,11 +2379,14 @@ pub fn stop_check(data: &Data, out: &mut Out) -> R<()> {
         }
         return Ok(());
     }
+    let mut reasons = Vec::new();
     if !checkpoint_armed(transcript)? {
-        out.block(&format!(
-            "{CHECKPOINT_REASON} Running: {}.",
-            join_names(&agents, 6)?
-        ));
+        reasons.push(format!("{CHECKPOINT_REASON} Running: {}.", join_names(&agents, 6)?));
+    }
+    // an unreadable agent file never lifts the checkpoint rule
+    reasons.extend(prepare_qc_missing(data, &root, transcript, &agents).unwrap_or_default());
+    if !reasons.is_empty() {
+        out.block(&reasons.join("\n\n"));
     }
     Ok(())
 }
@@ -2856,7 +3047,7 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
             return Ok(());
         }
         if let Some(size) = drain_denied(data)? {
-            out.deny(&DRAIN_REASON.replace("{k}", &size.to_string()));
+            out.deny(&fill(DRAIN_REASON, &[("k", &size.to_string()), ("resume", &resume_agents(&root))]));
             return Ok(());
         }
         if let Some(board) = leftover_board(data, &root)? {
