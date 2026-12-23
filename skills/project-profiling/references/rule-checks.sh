@@ -1034,8 +1034,9 @@ prune_archives() {
       echo "COST-22 archived workspace: $dir $(( ${before:-0} / 1024 )) MB — delete it (end-clean --fix or prune-archives)"
       left=$((left + 1)); status=1; continue
     fi
-    if ! lost=$("$(dirname "$0")/tool" snippet lost-rows "$dir" "$state" 2>/dev/null) && [ -n "$lost" ]; then
-      echo "COST-22 kept $dir: open rows its close left on 02_tasks.md are on no board now: an older copy of the board was written over it, or they were taken off by hand. Add these rows to $state/workspace/02_tasks.md above its \`## Notes\`, with the status \`dropped\` for a task that is over, was split or has another row now, then run this again:$lost"
+    if ! lost=$("$(dirname "$0")/tool" snippet lost-rows "$dir" "$state" 2>/dev/null); then
+      if [ -z "$lost" ]; then echo "COST-22 kept $dir: the open rows its close left on 02_tasks.md could not be checked ($(dirname "$0")/tool snippet lost-rows \"$dir\" \"$state\" fails); run this again once that works"
+      else echo "COST-22 kept $dir: open rows its close left on 02_tasks.md are on no board now: an older copy of the board was written over it, or they were taken off by hand. Add these rows to $state/workspace/02_tasks.md above its \`## Notes\`, with the status \`dropped\` for a task that is over, was split or has another row now, then run this again:$lost"; fi
       left=$((left + 1)); status=1; continue
     fi
     [ -z "$lost" ] || echo "COST-22 $dir goes, and notes its close put on 02_tasks.md are on no board now; put back what still holds:$lost"

@@ -98,7 +98,7 @@ fn rows_of(name: &str, text: &str) -> Result<Vec<Row>, String> {
 
 /// Whether `name` is the task `id` itself or one of its rounds and roles (`<id>-r2`, `<id>-r2-qc`, `<id>-qc`), as
 /// clean-task reads them; a longer number and `<id>-3` are other tasks.
-fn belongs(name: &str, id: &str) -> bool {
+pub(super) fn belongs(name: &str, id: &str) -> bool {
     let role = |s: &str| ROLES.contains(&s);
     let Some(rest) = name.strip_prefix(id) else { return false };
     let Some(rest) = rest.strip_prefix('-') else { return rest.is_empty() };
@@ -287,8 +287,11 @@ impl Close<'_> {
             return Ok(());
         }
         let why = "lacks open rows or notes held for the user that this close left on it, as after an older copy of the board is written over it";
-        let how = format!("add these rows to it above its `## Notes` ({} holds their boards), with the status `dropped` for one taken off by hand, then run this again", self.closing.display());
-        Err((1, format!("{} {why}; {how}:{}", board.display(), missing.text())))
+        let rows = format!("add these rows to it above its `## Notes` ({} holds their boards), with the status `dropped` for one taken off by hand", self.closing.display());
+        let notes = format!("put these notes back as printed, one the user answered or reworded into {LOG} instead");
+        let how = [(!missing.rows.is_empty(), rows), (missing.held, notes)].into_iter().filter(|(gone, _)| *gone).map(|(_, how)| how);
+        let how = how.collect::<Vec<_>>().join("; ");
+        Err((1, format!("{} {why}; {how}; then run this again:{}", board.display(), missing.text())))
     }
 
     /// The running board's text with the open rows of each old board in a section above its first table, so that a row
@@ -668,7 +671,7 @@ impl Missing {
 
 /// A row is there when `live` has its ID, its wording or an ID that adds a letter or a dash to its own; a row the close
 /// knew under that ID is another task, as is one with a new ID whose note is gone. An archive without `KEPT` is read from
-/// its copies.
+/// its copies: there a row took a new ID when another task had its own first, and only a note on the board names it.
 fn missing(dir: &Path, live: &[String]) -> Missing {
     let rows_in = |text: &str| -> Vec<(String, String)> {
         let lines: Vec<&str> = text.lines().collect();
@@ -693,15 +696,23 @@ fn missing(dir: &Path, live: &[String]) -> Missing {
     let knew: BTreeSet<String> = copies.iter().chain(&boards).flat_map(|(_, text)| rows_in(text)).map(|(id, _)| id).collect();
     let says = |line: &str| live.iter().any(|text| text.lines().any(|l| l.trim_end() == line.trim_end()));
     let mut out = Missing::default();
+    let mut taken = if made.is_none() { rows_in(&was) } else { Vec::new() };
     for (name, text) in &boards {
         let lines: Vec<&str> = text.lines().collect();
+        let closed = made.is_none() && ran.as_ref().is_none_or(|n| n["running.".len()..] != **name);
         let mut sections: Vec<(&str, Section)> = Vec::new();
         for row in board_rows(&lines).rows.iter().filter(|r| r.status.is_some() && !r.finished()) {
             let said = wording(row, lines[row.line]);
             let origin = lines.iter().find(|l| l.starts_with(&format!("- {} was ", row.id)) && l.contains(EITHER));
             let part = |id: &str| id.strip_prefix(&row.id).is_some_and(|rest| rest.starts_with(|c: char| !c.is_ascii_digit()));
+            let renamed = closed && taken.iter().any(|(id, text)| *id == row.id && *text != said);
+            if closed {
+                taken.push((row.id.clone(), said.clone()));
+            }
+            let note = |id: &str| format!("- {id} was {} on {name}{EITHER}", row.id);
             let there = here.iter().any(|(id, text)| match *id == row.id {
-                true => *text == said || origin.is_none_or(|note| says(note)),
+                true => *text == said || (!renamed && origin.is_none_or(|note| says(note))),
+                false if renamed && live.iter().any(|text| text.contains(&note(id))) => true,
                 false => (*text == said && !held_here.contains(&(id.clone(), said.clone()))) || (part(id) && !knew.contains(id)),
             });
             if there {

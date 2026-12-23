@@ -1,11 +1,11 @@
 //! `compact-board <board> <log> <keep>` (COST-22): notes of finished work and superseded notes move from the board's
 //! `## Notes` section to the log file, in order, and the board keeps one `- log:` line pointing there.
 
-use super::{arg, py, swap};
+use super::{arg, close::belongs, py, swap};
 use crate::guard::py::{getmtime, localtime, now, read_text_ignore};
 use fancy_regex::Regex;
 use std::collections::{BTreeSet, HashMap};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -317,10 +317,39 @@ fn reading(line: &str, at: &Loose, heads: &[&Vec<String>], ids: &[&str], names_r
         Reading::Task
     } else if boxed || fit.is_some() || cells.iter().any(open) || (pipes > 1 && as_row()) || (pipes > 0 && kin && !own_row && !over_in(&cells)) {
         Reading::Maybe
+    } else if pipes == 0 && says_open(line, ids) {
+        Reading::Maybe
     } else {
         Reading::Text
     };
     if at.hidden && read == Reading::Task { Reading::Maybe } else { read }
+}
+
+/// Whether a line without a `|` may be an open task: it opens with a box that is not ticked, or with a number or the ID
+/// of no row and gives an open status after a mark or at its end. An entry of the timeline gives it at its end alone.
+fn says_open(line: &str, ids: &[&str]) -> bool {
+    static OPENS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+        let id = r"^[^\p{Alphabetic}\p{N}]*(?:([01]\d|2[0-3]):[0-5]\d[^\p{Alphabetic}\p{N}]+)?([A-Za-z0-9][\w.-]*)(.*)$";
+        [r"^[\s>#*+-]*(\d+[.)]\s+)?(?:\[([^\w\]]?)\]\s|\[[xX]\]\s)?", id, r"\b(todo|wip|in progress)\b", r"\b(todo|wip|in progress)\W*$"].map(re)
+    });
+    let [mark, id, named, ends] = &*OPENS;
+    let Ok(Some(marks)) = mark.captures(line) else { return false };
+    if marks.get(2).is_some() {
+        return true;
+    }
+    let ticked = marks.get(0).is_some_and(|m| m.as_str().contains(['x', 'X']));
+    let Ok(Some(parts)) = id.captures(&line[marks.get(0).map_or(0, |m| m.end())..]) else { return false };
+    let part = |i: usize| parts.get(i).map_or("", |m| m.as_str());
+    let (timed, id, rest) = (!part(1).is_empty(), part(2).trim_end_matches(['.', '-']), part(3).to_lowercase());
+    let capitals = id.contains(['-', '_']) && !id.contains(|c: char| c.is_ascii_lowercase());
+    let task = marks.get(1).is_some() || capitals || id.contains(|c: char| c.is_ascii_digit());
+    if ticked || !task || ids.iter().any(|known| belongs(id, known)) {
+        return false;
+    }
+    let rest = rest.replace(" - ", ":").replace("->", ":");
+    let said: Vec<&str> = rest.split([':', '(', ')', '[', ']', ',', ';', '—', '–', '→']).skip(1).filter(|s| !s.trim().is_empty()).collect();
+    let last = said.len().saturating_sub(1);
+    said.iter().enumerate().any(|(n, s)| (!timed || n == last) && only_open(&[s])) || matches(if timed { ends } else { named }, &rest)
 }
 
 /// Whether a line under no header, read as a row of a table of `heads` wherever that stands, is an open task: true for sure,
@@ -763,24 +792,26 @@ fn compact(args: &[String], logged: &mut dyn FnMut()) -> i32 {
         changed();
         return 1;
     }
-    let size = || std::fs::metadata(log).map_or(0, |m| m.len());
-    let was = size();
-    let head = if was == 0 { "# Task board log — notes moved off the board (rule-checks.sh compact-board)\n\n" } else { "" };
-    let ours: String = std::iter::once(head.to_string()).chain(moved.iter().map(|&n| blocks[n].2.join("\n") + "\n")).collect();
-    let appended = std::fs::OpenOptions::new().create(true).append(true).open(log).and_then(|mut fh| fh.write_all(ours.as_bytes()));
-    if let Err(e) = appended {
+    let append = || {
+        let mut fh = std::fs::OpenOptions::new().create(true).read(true).append(true).open(log)?;
+        let mut was = Vec::new();
+        fh.read_to_end(&mut was)?;
+        let was = String::from_utf8_lossy(&was);
+        let mut ours = match was.as_ref() {
+            "" => "# Task board log — notes moved off the board (rule-checks.sh compact-board)\n\n".to_string(),
+            text if text.ends_with('\n') => String::new(),
+            _ => "\n".to_string(),
+        };
+        // a run that ended in a conflict has logged its notes, and others may have written to the log since
+        let there = format!("\n{was}\n");
+        let notes = moved.iter().map(|&n| blocks[n].2.join("\n")).filter(|note| !there.contains(&format!("\n{note}\n")));
+        notes.for_each(|note| ours.push_str(&format!("{note}\n")));
+        fh.write_all(ours.as_bytes())
+    };
+    if let Err(e) = append() {
         eprintln!("compact-board: {}", py::oserror(&e, log));
         return 1;
     }
-    // a rerun moves the notes again; a log that another process wrote to meanwhile keeps them twice
-    let unlog = || {
-        if size() == was + ours.len() as u64 && std::fs::read(board).is_ok_and(|now| now != new.as_bytes()) {
-            let _ = match was {
-                0 => std::fs::remove_file(log),
-                _ => std::fs::OpenOptions::new().write(true).open(log).and_then(|f| f.set_len(was)),
-            };
-        }
-    };
     logged();
 
     let tmp = format!("{board}.tmp");
@@ -793,12 +824,10 @@ fn compact(args: &[String], logged: &mut dyn FnMut()) -> i32 {
             } else {
                 eprintln!("compact-board: {} holds what was written to the board between the two exchanges", tmp.display());
             }
-            unlog();
             changed();
             return 1;
         }
         Err(e) => {
-            unlog();
             eprintln!("compact-board: {}", py::oserror(&e, board));
             return 1;
         }
@@ -818,7 +847,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_compaction_that_ends_in_a_conflict_leaves_the_log_as_it_was() {
+    fn a_compaction_run_again_after_a_conflict_logs_no_note_twice() {
         let dir = std::env::temp_dir().join(format!("ai-dev-team-compact-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -836,19 +865,14 @@ mod tests {
             let written = format!("{text}- 10:05 T2 begins\n");
             let mut other = || std::fs::write(&board, &written).unwrap();
             assert_eq!(compact(&args, &mut other), 1);
-            assert_eq!((read(&board), read(&log)), (written.clone(), was.to_string()));
-            assert_eq!(std::path::Path::new(&log).exists(), !was.is_empty());
+            let logged = read(&log);
+            assert_eq!(read(&board), written);
+            assert!(logged.starts_with(was) && logged.ends_with("- 10:00 T1 done\n"), "{logged}");
+            std::fs::write(&log, format!("{logged}- another writer")).unwrap();
+            std::fs::write(&board, written.replace("- 10:05", "- 10:01 T1 done\n  and pushed\n- 10:05")).unwrap();
             assert_eq!(compact(&args, &mut || {}), 0);
-            assert_eq!(read(&log).matches("- 10:00 T1 done").count(), 1);
-
-            std::fs::write(&board, text).unwrap();
-            std::fs::write(&log, "x\n").unwrap();
-            let mut beside = || {
-                std::fs::write(&board, &written).unwrap();
-                std::fs::write(&log, read(&log) + "- another writer\n").unwrap();
-            };
-            assert_eq!(compact(&args, &mut beside), 1);
-            assert!(read(&log).contains("- another writer") && read(&log).contains("- 10:00 T1 done"));
+            assert_eq!(read(&log), format!("{logged}- another writer\n- 10:01 T1 done\n  and pushed\n- 10:05 T2 begins\n"));
+            assert!(!read(&board).contains("T1 done"));
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

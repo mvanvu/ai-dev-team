@@ -2663,6 +2663,15 @@ fn a_line_that_is_surely_an_open_task_is_refused_and_a_doubtful_one_printed() {
         ("the hinges, see the plan | todo", "the hinges"),
         ("- [ ] call the printer about the door", "call the printer"),
         ("- 10:40 T5 the door | todo", "T5 the door"),
+        ("### T5 fix the door (todo)", "### T5"),
+        ("1. [ ] T5 fix the door", "1. [ ] T5"),
+        ("2) fix the door: todo", "2) fix"),
+        ("[ ] T5 fix the door", "[ ] T5"),
+        ("- [~] T5 fix the door, in progress", "- [~] T5"),
+        ("- T5 fix the door: todo", "- T5 fix"),
+        ("- **T5** [todo] fix the door", "- **T5**"),
+        ("T5 fix the door in progress", "T5 fix"),
+        ("- 10:40 T5 the door: todo", "T5 the door"),
     ]
     .iter()
     .enumerate()
@@ -2671,7 +2680,11 @@ fn a_line_that_is_surely_an_open_task_is_refused_and_a_doubtful_one_printed() {
         let named = out.lines().any(|l| l.contains("02_tasks-old.md line") && l.contains(shown));
         assert!(code == 0 && named, "{line}: {code}: {out}");
     }
-    let quiet = "- [x] T5 shipped\nT1 | done\ncat log | grep E0308 | wc -l\n- 10:41 T1 gate | green\n";
+    let quiet = concat!(
+        "- [x] T5 shipped\nT1 | done\ncat log | grep E0308 | wc -l\n- 10:41 T1 gate | green\n",
+        "- 10:42 T1-r2: review\n- 10:43 T7 review: two findings\n1. [x] T5: todo list shipped\n### T5 the door (done)\n- T1: todo\n",
+        "the statuses are: todo, done\n[1] see the plan\n",
+    );
     let (code, out, _) = close_beside_run("test-quiet-line", &noted_board(quiet));
     assert!(code == 0 && !out.contains("02_tasks-old.md line"), "finished work and pasted output are not named: {out}");
 
@@ -2761,8 +2774,78 @@ fn what_an_older_board_took_off_is_printed_whole() {
     });
     let why = got.expect_err("the note is held for the user").1;
     assert!(wrote && why.contains("- held for user: the tag") && state.join("closing").exists(), "{why}");
-    write(&board, &format!("{run}- held for user: the tag\n"));
-    assert_eq!(close_cmd(&state, "").0, 0);
+    write(&board, &format!("{run}- the tag is v2, the user said\n"));
+    let (code, out) = close_cmd(&state, "");
+    assert!(code == 1 && out.contains("answered or reworded") && !out.contains("add these rows"), "how to settle a note: {code}: {out}");
+    write(ws.join("02_tasks-log.md"), "- held for user: the tag\n");
+    let (code, out) = close_cmd(&state, "");
+    assert_eq!(code, 0, "{out}");
+}
+
+/// The version before this one left no copy of the board as the close made it.
+#[cfg(unix)]
+#[test]
+fn a_renamed_row_is_found_missing_without_the_board_the_close_made() {
+    let _l = lock();
+    let old = format!("{BOARD}| T5 | mail digest | todo | 0 |\n| T8 | icons | done | 0 |\n");
+    let run = format!("{BOARD}| T5 | search | in progress | 0 |\n\n## Notes\n- 11:00 T5 started\n");
+    let boards = [("02_tasks-old.md", old.as_str(), 600), ("02_tasks.md", run.as_str(), 3)];
+    for (n, which) in ["02_tasks.md", "all"].iter().enumerate() {
+        let (state, ws, _) = real_ws(&format!("test-no-kept-{n}"), &boards, &["T8"], &[]);
+        let board = ws.join("02_tasks.md");
+        assert_eq!(close_cmd(&state, which).0, 0);
+        let archive = std::fs::read_dir(&state).unwrap().flatten().map(|e| e.path()).find(|p| s(p).contains("workspace_")).unwrap();
+        std::fs::remove_file(archive.join("board-at-close.md")).unwrap();
+        let closed = std::fs::read_to_string(&board).unwrap();
+        // under `all` the board that is read last gives way
+        let lost = if n == 0 { "mail digest" } else { "search" };
+        assert!(closed.contains(&format!("| T9 | {lost} |")), "{which}: {closed}");
+        let prune = format!("AI_DEV_TEAM_ARCHIVE_SETTLE_MIN=0 {}", rule_checks(&format!("prune-archives \"{}\"", s(&state))));
+        rename_over(&board, if n == 0 { &run } else { &old });
+        let (code, out) = sh(&prune);
+        assert!(code == 1 && out.contains("COST-22 kept") && out.contains(lost), "{which}: {code}: {out}");
+        assert!(!archived(&state).is_empty(), "{which}: {out}");
+        rename_over(&board, &closed.replace(lost, "another wording"));
+        let (code, out) = sh(&prune);
+        assert!(code == 0 && archived(&state).is_empty(), "{which}, reworded under its new ID: {code}: {out}");
+    }
+
+    let (state, ws, _) = real_ws("test-no-kept-cut", &boards, &["T8"], &[]);
+    let board = ws.join("02_tasks.md");
+    let gone = ws.join("02_tasks-old.md");
+    let mut stopped = false;
+    let cut = snippets::close_with(&state, Some("02_tasks.md"), &mut |path| {
+        stopped |= path == gone;
+        !stopped
+    });
+    assert!(cut.is_err() && gone.exists());
+    std::fs::remove_file(state.join("closing/board-at-close.md")).unwrap();
+    std::fs::remove_file(&gone).unwrap();
+    rename_over(&board, &run);
+    let (code, out) = close_cmd(&state, "");
+    assert!(code == 1 && out.contains("mail digest") && state.join("closing").exists(), "{code}: {out}");
+    paste_sections(&board, &out);
+    let (code, out) = close_cmd(&state, "");
+    assert!(code == 0 && !state.join("closing").exists(), "{code}: {out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_archive_whose_check_fails_is_kept() {
+    let _l = lock();
+    let (state, ws, _) = real_ws("test-no-check", &[("02_tasks.md", RUN, 5), ("02_tasks-fix.md", FIX, 600)], &["F1", "R1"], &[]);
+    assert_eq!(close_cmd(&state, "02_tasks.md").0, 0);
+    let broken = ws.join("../broken-tool");
+    write(&broken, "#!/bin/sh\n[ \"$2\" = lost-rows ] && exit 101\nexec \"$REAL\" \"$@\"\n");
+    std::fs::set_permissions(&broken, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let prune = format!("AI_DEV_TEAM_ARCHIVE_SETTLE_MIN=0 {}", rule_checks(&format!("prune-archives \"{}\"", s(&state))));
+    for tool in [s(&broken), s(&ws.join("no-tool"))] {
+        let (code, out) = sh(&format!("REAL=\"$AI_DEV_TEAM_TOOL\" AI_DEV_TEAM_TOOL=\"{tool}\" {prune}"));
+        assert!(code == 1 && out.contains("COST-22 kept") && out.contains("could not be checked"), "{tool}: {code}: {out}");
+        assert!(!archived(&state).is_empty() && out.contains("1 archives, 1 left"), "{tool}: {out}");
+    }
+    let (code, out) = sh(&prune);
+    assert!(code == 0 && archived(&state).is_empty(), "{code}: {out}");
 }
 
 #[cfg(unix)]
