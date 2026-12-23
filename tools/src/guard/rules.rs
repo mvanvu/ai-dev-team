@@ -1887,7 +1887,7 @@ pub const PRUNE_REASON: &str = concat!(
     "ai-dev-team leader guard (COST-22): the archive folder {left} is still on disk and no prune of this session ran on ",
     "{state} since it was archived, or since the 5 minutes after its last change, in which a prune leaves it alone. Run ",
     "`\"{bin}/rule-checks.sh\" prune-archives \"{state}\"` once, in the foreground with its last output line kept, then ",
-    "spawn again: it deletes every archive whole, committed or not, so first move out what an open row still needs. ",
+    "repeat this call: it deletes every archive whole, committed or not, so first move out what an open row still needs. ",
     "What it keeps and names blocks nothing after that."
 );
 
@@ -1902,10 +1902,15 @@ fn folder_changed(meta: &std::fs::Metadata) -> f64 {
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
-/// An archive that waits for a prune of the session, for a spawn of a team agent.
-pub fn unpruned_archive(data: &Data, root: &str) -> R<Option<String>> {
+/// A call that starts agents of the team: a spawn of one, or a Workflow run.
+fn starts_team_work(data: &Data) -> R<bool> {
     let kind = py::str_of_or_empty(py::get(tool_input(data), "subagent_type")?);
-    if !kind.starts_with("ai-dev-team:") {
+    Ok(tool_is(data, "Workflow") || kind.starts_with("ai-dev-team:"))
+}
+
+/// An archive that waits for a prune of the session, for a call that starts team agents.
+pub fn unpruned_archive(data: &Data, root: &str) -> R<Option<String>> {
+    if !starts_team_work(data)? {
         return Ok(None);
     }
     let state = py::join(root, ".ai-dev-team");
@@ -1936,8 +1941,6 @@ pub const LEFTOVER_REASON: &str = concat!(
     "use: <session>, <HH:MM>` to it instead: spawns go on for 30 minutes, and a 🏁 report names each board that stays."
 );
 
-const RECENT: f64 = 1800.0;
-
 fn left_boards(root: &str) -> R<Vec<String>> {
     let ws = py::join_all(&[root, ".ai-dev-team", "workspace"]);
     Ok(py::listdir(&ws)?.iter().filter(|n| is_second_board(n)).map(|n| py::join(&ws, n)).collect())
@@ -1956,11 +1959,11 @@ fn unfinished_close(root: &str) -> Option<String> {
     Some(py::join_all(&[root, ".ai-dev-team", "closing"])).filter(|p| py::isdir(p))
 }
 
-/// What a close still has to end, for a spawn of a team agent. A second board waits while something else can be using
-/// it: an agent of this session runs, another session of the project or an agent of one wrote its transcript lately,
-/// a board says it is in use, or the notes of a task only that board lists changed lately.
+/// What a close still has to end, for a call that starts team agents. A second board waits while something can be using
+/// it: an agent of this session or a Workflow run of any goes on, another session or its agent wrote its transcript
+/// lately, a board says it is in use, or the notes of a task only that board lists changed lately.
 pub fn leftover_board(data: &Data, root: &str) -> R<Option<String>> {
-    if !py::str_of_or_empty(py::get(tool_input(data), "subagent_type")?).starts_with("ai-dev-team:") {
+    if !starts_team_work(data)? {
         return Ok(None);
     }
     if let Some(closing) = unfinished_close(root) {
@@ -1973,6 +1976,7 @@ pub fn leftover_board(data: &Data, root: &str) -> R<Option<String>> {
     if boards.is_empty()
         || boards.iter().chain([&main]).any(|b| crate::snippets::in_use(b))
         || !running_agents(&transcript)?.is_empty()
+        || workflow_runs(&transcript)?
     {
         return Ok(None);
     }
@@ -1994,6 +1998,9 @@ pub fn leftover_board(data: &Data, root: &str) -> R<Option<String>> {
             if recent(&file)? {
                 return Ok(None);
             }
+        }
+        if !name.ends_with(".jsonl") && workflow_runs(&format!("{}.jsonl", py::join(&sessions, &name)))? {
+            return Ok(None);
         }
     }
     let rows = |path: &str| py::read_text_ignore(path).unwrap_or_default();
@@ -2060,6 +2067,47 @@ fn may_block(data: &Data, check: &str, max: usize) -> R<bool> {
     Ok(more && py::write_text(&path, &format!("{stored}{check}\n")).is_ok())
 }
 
+/// The lines of a blocks file but those that open with `mark`.
+fn without(kept: &str, mark: &str) -> String {
+    kept.split_inclusive('\n').filter(|line| !line.starts_with(mark)).collect()
+}
+
+/// Whether the clean-up ran and the digest was written for the report that goes out now.
+fn steps_done(kept: &str, root: &str, transcript: &str) -> R<(bool, bool)> {
+    Ok((
+        kept.contains("ok:clean\n") || end_clean_ran(transcript, root)?,
+        kept.contains("ok:digest\n") || digest_written(root, transcript)?,
+    ))
+}
+
+/// Whether the leader started or resumed an agent after its previous 🏁 report.
+fn team_work_since_report(transcript: &str) -> R<bool> {
+    let tools = ["Agent", "Workflow", "SendMessage"];
+    let hints = tools.map(|t| format!("\"{t}\""));
+    let hints: Vec<&str> = hints.iter().map(String::as_str).collect();
+    Ok(since_final(report_events(transcript, &hints, |b, _| {
+        Ok(tools.iter().any(|t| py::is_str(b.get("name"), t)))
+    })?))
+}
+
+/// A 🏁 report that passed its checks and is sent back for the hand-off: its steps count for the next report too,
+/// unless team work comes between the two.
+fn keep_steps_for_hand_off(data: &Data, root: &str, transcript: &str) -> R<()> {
+    if !py::py_lstrip(&final_text(data, transcript)?).starts_with('🏁') {
+        return Ok(());
+    }
+    let counted = blocks_file(data)?;
+    let kept = py::read_text(&counted).unwrap_or_default();
+    let (cleaned, written) = steps_done(&kept, root, transcript)?;
+    let mut steps = without(&kept, "ok:");
+    for (step, done) in [("handed:clean\n", cleaned), ("handed:digest\n", written)] {
+        if done {
+            steps.push_str(step);
+        }
+    }
+    py::write_text(&counted, &steps)
+}
+
 /// The 🏁 report checks: team Chrome closed, end-clean run, digest of a finished batch written, a board that stays
 /// named. They also run on a stop the hook already sent back, since a hang-up send-back keeps stop_hook_active on for
 /// the rest of the work. Returns True when sent back.
@@ -2073,9 +2121,16 @@ fn final_checks(data: &Data, root: &str, transcript: &str, out: &mut Out) -> R<b
     let left = unfinished_close(root).or(unnamed);
     // a report sent back is the next one's "previous report" in the transcript, so a step seen done is kept here
     let counted = blocks_file(data)?;
-    let kept = py::read_text(&counted).unwrap_or_default();
-    let cleaned = kept.contains("ok:clean\n") || end_clean_ran(transcript, root)?;
-    let written = kept.contains("ok:digest\n") || digest_written(root, transcript)?;
+    let mut kept = py::read_text(&counted).unwrap_or_default();
+    if kept.contains("handed:") {
+        kept = if team_work_since_report(transcript)? {
+            without(&kept, "handed:")
+        } else {
+            kept.replace("handed:", "ok:")
+        };
+        py::write_text(&counted, &kept)?;
+    }
+    let (cleaned, written) = steps_done(&kept, root, transcript)?;
     let (finished, doubts) = if written { (false, Vec::new()) } else { batch_finished(root)? };
     let reason = if team_chrome_running(root)? && may_block(data, "chrome", FINAL_MAX_BLOCKS)? {
         TEAM_CHROME_REASON.to_string()
@@ -2131,7 +2186,9 @@ pub fn stop_check(data: &Data, out: &mut Out) -> R<()> {
         if final_checks(data, &root, transcript, out)? {
             return Ok(());
         }
-        handoff_nudge(data, transcript, out)?;
+        if handoff_nudge(data, transcript, out)? {
+            keep_steps_for_hand_off(data, &root, transcript)?;
+        }
         return Ok(());
     }
     if !checkpoint_armed(transcript)? {
@@ -2793,6 +2850,11 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
             out.deny(&fill(RESUME_REASON, &[("task", &task), ("notes", &notes)]));
             return Ok(());
         }
+    }
+    if tool_in(data, &["Agent", "Workflow"]) {
+        if resumes_workflow(data)? {
+            return Ok(());
+        }
         if let Some(board) = leftover_board(data, &root)? {
             out.deny(&leftover_reason(&root, &board));
             return Ok(());
@@ -2800,11 +2862,6 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
         if let Some(left) = unpruned_archive(data, &root)? {
             let state = py::join(&root, ".ai-dev-team");
             out.deny(&fill(PRUNE_REASON, &[("left", &left), ("state", &state), ("bin", &team_bin())]));
-            return Ok(());
-        }
-    }
-    if tool_in(data, &["Agent", "Workflow"]) {
-        if resumes_workflow(data)? {
             return Ok(());
         }
         if let Some(size) = drain_denied(data)? {

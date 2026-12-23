@@ -921,6 +921,71 @@ pub fn running_work(data: &Data, transcript: &str) -> R<Vec<Running>> {
     Ok(out)
 }
 
+/// Background work whose log was not written for this long is over, whatever the transcripts say of it.
+pub const RECENT: f64 = 1800.0;
+
+/// Whether a file directly in `folder` was written in the last RECENT seconds.
+fn written_lately(folder: &str) -> R<bool> {
+    let newest = py::listdir(folder)?
+        .iter()
+        .filter_map(|name| py::getmtime(&py::join(folder, name)).ok())
+        .fold(0.0, f64::max);
+    Ok(py::now() - newest < RECENT)
+}
+
+/// The ID that follows `mark` in `text`.
+fn word_after<'a>(text: &'a str, mark: &str) -> Option<&'a str> {
+    let rest = text.split_once(mark)?.1;
+    let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    Some(&rest[..end.unwrap_or(rest.len())])
+}
+
+/// Whether a Workflow run of the session `transcript` belongs to goes on, for the hooks that are not told
+/// (`running_work`): its logs are written, and no line after its last launch reports its end. A resumed run is
+/// launched again under its run ID, as a new task.
+pub fn workflow_runs(transcript: &str) -> R<bool> {
+    let folder = format!("{}{WORKFLOW_LOGS}", py::drop_tail_chars(transcript, 6));
+    let mut live = Vec::new();
+    for run in py::listdir(&folder).unwrap_or_default() {
+        if written_lately(&py::join(&folder, &run)).unwrap_or(false) {
+            live.push((run, None::<String>));
+        }
+    }
+    if live.is_empty() {
+        return Ok(false);
+    }
+    let restarted = restart_time(transcript)?;
+    let mut over = std::collections::HashSet::new();
+    for line in py::read_text_ignore(transcript).unwrap_or_default().lines() {
+        if line.contains("\"tool_result\"") && line.contains("Workflow launched") {
+            let before_restart = match timestamp_value(line.as_bytes()) {
+                Some(raw) => decode_ts(raw)?.is_some_and(|at| at < restarted),
+                None => false,
+            };
+            for (run, task) in live.iter_mut().filter(|(run, _)| word_after(line, "Run ID: ") == Some(run.as_str())) {
+                *task = word_after(line, "Task ID: ").map(str::to_string);
+                over.remove(run);
+                if before_restart {
+                    over.insert(run.clone());
+                }
+            }
+            continue;
+        }
+        // one prompt can carry several notices
+        for notice in line.split("<task-notification>") {
+            let ended = match word_after(notice, "<status>") {
+                Some("running" | "pending") => None,
+                Some(_) => word_after(notice, "<task-id>"),
+                None => word_after(notice, "Successfully stopped task: "),
+            };
+            if ended.is_some() {
+                over.extend(live.iter().filter(|(_, task)| task.as_deref() == ended).map(|(run, _)| run.clone()));
+            }
+        }
+    }
+    Ok(live.iter().any(|(run, _)| !over.contains(run)))
+}
+
 /// `', '.join(names)`: a name that is not text raises.
 pub fn join_names(agents: &[Running], limit: usize) -> R<String> {
     let mut names = Vec::new();

@@ -24,7 +24,8 @@
 //! board row finished and `memory/history.md` not written since the previous one, with rows left whose status does not
 //! read as finished or open, or with a second board left that it does not name (COST-22), and a final report (`🏁`)
 //! while this project's team Chrome still runs (COST-5); each of these checks sends a report back at most three
-//! times, whatever its wording. A leader spawns no team agent while an
+//! times, whatever its wording, and one sent back for the hand-off is not asked for its clean-up and digest again
+//! unless team work follows. A leader spawns no team agent and starts no new Workflow run while an
 //! archive stands that no `prune-archives` or `end-clean --fix` run of the session on this project followed, or while
 //! an unfinished close or a second board nothing else uses is left, and nobody creates a second board file beside
 //! `02_tasks.md` or sets a test switch of the clean-up (COST-22). An `rm` whose path is not known before the

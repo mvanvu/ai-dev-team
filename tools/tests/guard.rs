@@ -4568,8 +4568,9 @@ fn clean_up_and_context_checks_hold_on_the_same_calls() {
         assert!(spawn(kind, description).contains("closing"), "an unfinished close comes first: {description}");
     }
     let workflow = |run: &str| call(json!({"tool_name": "Workflow", "tool_input": {"script": "x", "resumeFromRunId": run}}));
-    assert!(workflow("").contains("past ~250k") && workflow("wf_1").is_empty());
+    assert!(workflow("").contains("closing") && workflow("wf_1").is_empty());
     std::fs::remove_dir(&closing).unwrap();
+    assert!(workflow("").contains("past ~250k") && workflow("wf_1").is_empty());
     assert!(spawn("reviewer", "Review T3").is_empty());
     assert!(spawn("developer", "Build T7").contains("past ~250k"));
 
@@ -4586,4 +4587,164 @@ fn clean_up_and_context_checks_hold_on_the_same_calls() {
     for key in ENV_KEYS {
         std::env::remove_var(key);
     }
+}
+
+/// The result of a Workflow call that launched `run` as background task `task`.
+fn launch_line(run: &str, task: &str) -> String {
+    let text = format!(
+        "Workflow launched in background. Task ID: {task}\nSummary: final review\nTranscript dir: /p/lead/subagents/workflows/{run}\nRun ID: {run}\n\nYou will be notified when it completes."
+    );
+    json!({"type": "user", "timestamp": iso(py::now() - 120.0), "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": [{"type": "text", "text": text}]}]}})
+    .to_string()
+        + "\n"
+}
+
+fn notice_line(task: &str, status: &str) -> String {
+    user_line(&format!(
+        "<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n<status>{status}</status>\n<summary>final review</summary>\n</task-notification>"
+    ))
+}
+
+/// What the guard says of a reviewer spawn, a new Workflow run and a resumed one of `who`.
+fn starts(who: &Value) -> [String; 3] {
+    let workflow = |run: &str| json!({"tool_name": "Workflow", "tool_input": {"script": "x", "resumeFromRunId": run}});
+    let spawn = json!({"tool_name": "Agent", "tool_input": {
+        "subagent_type": "ai-dev-team:reviewer", "model": "sonnet", "description": "Review T9", "prompt": "x"}});
+    [spawn, workflow(""), workflow("wf_1")].map(|tool| hook_reason(&with(who, tool)))
+}
+
+#[test]
+fn a_running_workflow_holds_an_old_board_as_an_agent_does() {
+    let _l = lock();
+    let (root, tr, lead) = batch_run("test-wf-board", "| T9 | a | in progress | 0 |\n");
+    let state = root.join(".ai-dev-team");
+    let old = state.join("workspace/02_tasks-p.md");
+    write(&old, &format!("{BOARD}| P1 | a | todo | 0 |\n"));
+    let refused = || starts(&lead)[0].contains("02_tasks-p.md");
+    assert!(refused());
+
+    let launched = launch_line("wf_1", "w1a2");
+    let queued = json!({"type": "attachment", "attachment": {"type": "queued_command",
+        "prompt": "<task-notification>\n<task-id>w1a2</task-id>\n<status>completed</status>\n</task-notification>"}});
+    let stopped = call_lines("s1", "x", Some("{\"message\":\"Successfully stopped task: w1a2 (final review)\"}"));
+    let notice = |task: &str| format!("<task-notification>\n<task-id>{task}</task-id>\n<status>completed</status>\n</task-notification>\n");
+    let two = user_line(&(notice("b7") + &notice("w1a2")));
+    let restart = json!({"type": "user", "timestamp": iso(py::now() - 60.0), "message": {"role": "user",
+        "content": "1 background task of the previous process was stopped"}});
+    let cases = [
+        ("launched", String::new(), true),
+        ("another task ended", notice_line("w1a", "completed"), true),
+        ("still running", notice_line("w1a2", "running"), true),
+        ("completed", notice_line("w1a2", "completed"), false),
+        ("failed", notice_line("w1a2", "failed"), false),
+        ("killed", notice_line("w1a2", "killed"), false),
+        ("ended while the leader worked", format!("{queued}\n"), false),
+        ("ended, told with another task", two, false),
+        ("stopped by the leader", stopped, false),
+        ("its process ended", format!("{restart}\n"), false),
+        ("resumed", notice_line("w1a2", "failed") + &launch_line("wf_1", "w3"), true),
+        ("resumed and ended", notice_line("w1a2", "failed") + &launch_line("wf_1", "w3") + &notice_line("w3", "completed"), false),
+    ];
+    let other = tr.with_file_name("other-session.jsonl");
+    for (mine, session) in [(true, &tr), (false, &other)] {
+        let run = session.with_extension("").join("subagents/workflows/wf_1");
+        let log = run.join("agent-a.jsonl");
+        for (label, more, holds) in &cases {
+            write(session, &format!("{}{launched}{more}", skill_load()));
+            ago(session, 60);
+            write(&log, "{}\n");
+            assert_eq!(!refused(), *holds, "{label}, own session: {mine}");
+            assert_eq!(starts(&lead)[1].is_empty(), *holds, "a second run, {label}, own session: {mine}");
+        }
+        write(session, &format!("{}{launched}", skill_load()));
+        ago(session, 60);
+        ago(&log, 60);
+        assert!(refused(), "a log nobody writes, own session: {mine}");
+        std::fs::remove_dir_all(&run).unwrap();
+        write(session, &skill_load());
+        ago(session, 60);
+    }
+
+    // neither an agent nor a Workflow run holds an unfinished close or an unpruned archive
+    let sub = tr.with_extension("").join("subagents");
+    let agent = || {
+        write(sub.join("agent-a1.jsonl"), &format!("{}\n", json!({"timestamp": iso(py::now())})));
+        write(sub.join("agent-a1.meta.json"), &json!({"requestShape": "background", "description": "Fix T9"}).to_string());
+    };
+    let workflow = || {
+        write(&tr, &(skill_load() + &launched));
+        write(sub.join("workflows/wf_1/agent-a.jsonl"), "{}\n");
+    };
+    for (label, begin) in [("agent", &agent as &dyn Fn()), ("workflow", &workflow)] {
+        begin();
+        assert!(!refused(), "{label}");
+        for (folder, said) in [("closing", "--close"), ("workspace_20250101-1000", "prune-archives")] {
+            std::fs::create_dir_all(state.join(folder)).unwrap();
+            assert!(starts(&lead)[0].contains(said), "{label}, {folder}");
+            std::fs::remove_dir(state.join(folder)).unwrap();
+        }
+        std::fs::remove_dir_all(&sub).unwrap();
+        write(&tr, &skill_load());
+        assert!(refused());
+    }
+}
+
+#[test]
+fn a_new_workflow_run_waits_for_the_clean_up_like_a_spawn() {
+    let _l = lock();
+    let (root, tr, lead) = batch_run("test-wf-clean", "| T9 | a | in progress | 0 |\n");
+    let state = root.join(".ai-dev-team");
+    let plain = with(&lead, json!({"session_id": "test-wf-clean-plain"}));
+    let old = state.join("workspace/02_tasks-p.md");
+    let archive = state.join("workspace_20250101-1000");
+    let check = |left: &str| {
+        let [spawn, new, resumed] = starts(&lead);
+        assert!(new.contains(left) && new.contains("COST-22"), "{left}: {new}");
+        assert_eq!(spawn, new, "{left}");
+        assert_eq!(resumed, "", "{left}: only this session can resume its run");
+        assert_eq!(starts(&plain)[1], "", "{left}: no dev-team leader");
+    };
+    assert_eq!(starts(&lead), ["", "", ""]);
+    write(&old, &format!("{BOARD}| P1 | a | todo | 0 |\n"));
+    check("02_tasks-p.md");
+    std::fs::remove_file(&old).unwrap();
+    std::fs::create_dir_all(state.join("closing")).unwrap();
+    check("closing");
+    std::fs::remove_dir(state.join("closing")).unwrap();
+    std::fs::create_dir_all(&archive).unwrap();
+    check("workspace_20250101-1000");
+    write(&tr, &(skill_load() + &bash_line("$TEAM_BIN/rule-checks.sh prune-archives $TEAM_STATE", py::now())));
+    assert_eq!(starts(&lead), ["", "", ""], "pruned");
+}
+
+#[test]
+fn a_report_sent_back_for_the_hand_off_keeps_its_clean_up() {
+    let _l = lock();
+    let digest = tool_line("Edit", json!({"file_path": "/r/.ai-dev-team/memory/history.md"}));
+    let clean = tool_line("Bash", json!({"command": "$TEAM_BIN/rule-checks.sh end-clean /r --fix"}));
+    // each entry: what the leader does before a report, and what sends that report back ("" when it goes out)
+    let flow = |sid: &str, again: bool, reports: &[(&str, &str)]| {
+        let (root, tr, lead) = batch_run(sid, "| T1 | a | done | 0 |\n");
+        write(root.join(".ai-dev-team/memory/history.md"), "- x\n");
+        let mut lines = skill_load();
+        for (i, (done, said)) in reports.iter().enumerate() {
+            lines += &format!("{done}{}{}", usage(270), text_line("🏁 Done"));
+            write(&tr, &lines);
+            let stop = json!({"hook_event_name": "Stop", "last_assistant_message": "🏁 Done", "stop_hook_active": again && i > 0});
+            let out = guard::hook_output(&with(&lead, stop).to_string());
+            assert!(if said.is_empty() { out.is_empty() } else { out.contains(said) }, "{sid}, report {i}: {out}");
+        }
+    };
+    let both = format!("{digest}{clean}");
+    let (nudge, ask) = ("past ~250k", "without the end-of-run");
+    for (sid, again) in [("test-nudge-1", true), ("test-nudge-2", false)] {
+        flow(sid, again, &[(&both, nudge), ("", ""), ("", ask)]);
+    }
+    for (i, call) in ["Agent", "Workflow", "SendMessage"].iter().enumerate() {
+        let work = tool_line(call, json!({"prompt": "Build T2"}));
+        flow(&format!("test-nudge-work-{i}"), true, &[(&both, nudge), (&work, ask), ("", ask), (&both, "")]);
+    }
+    flow("test-nudge-late", false, &[("", ask), (&clean, "digest"), (&digest, nudge), ("", "")]);
+    flow("test-nudge-stale", false, &[("", ask), (&clean, "digest"), (&digest, nudge), (&tool_line("Agent", json!({})), ask)]);
 }
