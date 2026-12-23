@@ -15,7 +15,7 @@ pub use close::{close, close_with};
 pub use lint::{lines_of, restating, HISTORY_COMMENT};
 
 const USAGE: &str = "usage: ai-dev-team-tool snippet <e2e-lint | comments | agent-context | run-cost | review-groups | end-clean-procs | \
-compact-board | archive-entry | close-batch | lost-rows | marketplace | repo-url | installed-version | url-quote | keep-session> [args...]";
+compact-board | board-open | archive-entry | close-batch | lost-rows | marketplace | repo-url | installed-version | url-quote | keep-session> [args...]";
 
 pub fn run(args: &[String]) -> i32 {
     let Some((name, rest)) = args.split_first() else {
@@ -30,6 +30,7 @@ pub fn run(args: &[String]) -> i32 {
         "review-groups" => review::review_groups(),
         "end-clean-procs" => procs::end_clean_procs(rest),
         "compact-board" => board::compact_board(rest),
+        "board-open" => board::board_open(rest),
         "archive-entry" => board::archive_entry(rest),
         "close-batch" => close::close_batch(rest),
         "lost-rows" => close::lost_rows(rest),

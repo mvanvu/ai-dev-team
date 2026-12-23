@@ -16,6 +16,7 @@ Your rules arrive as the brief's rule list (`BASE`, `COST`, the task's packs —
 6. **Fakes cover the case being fixed and match the real answer**: a fake of another system (CRM, identity, payments) must be able to return the edge case the task handles (a masked field, a 429, a 500, an empty block); add that mode to the fake rather than leaving the case to manual testing. A fake adapter of an API that already runs is built from recorded real responses (types, nulls, a decimal sent as a string), and one contract test compares the fake's answer shapes with a recorded real one; before the server exists, from the plan's contract.
 7. **Removing things**: search every reference first, dynamically built names included (`BASE-20`).
 8. **Two readings**: a criterion or brief line that can be read two ways which change the code → `BLOCKED` with both readings and the one you propose; never pick one silently.
+9. **Prove first**: the brief's `Prove first:` unknown is tested before anything else is built, with the smallest check that decides it (a probe, one red test, one real call), its result in the notes. It holds → go on without a message. It fails → `SendMessage` the leader the evidence and the way you propose, and until the answer go on only with parts that do not depend on it; none left → `BLOCKED`.
 
 Work in few turns (`COST-8`).
 

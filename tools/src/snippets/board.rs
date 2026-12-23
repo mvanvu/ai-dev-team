@@ -846,6 +846,103 @@ fn compact(args: &[String], logged: &mut dyn FnMut()) -> i32 {
     0
 }
 
+/// `board-open <board>`: what a session that takes the run over acts on. Prints to stdout and changes nothing; a note it
+/// cannot place is printed, not left out.
+pub fn board_open(args: &[String]) -> i32 {
+    let board = match arg(args, 0, "board-open <board>") {
+        Ok(b) => b,
+        Err(code) => return code,
+    };
+    let text = match std::fs::read(board) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) => {
+            eprintln!("board-open: {}", py::oserror(&e, board));
+            return 1;
+        }
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let Rows { rows, unread, maybe, .. } = board_rows(&lines);
+    let rows: Vec<Row> = rows.into_iter().filter(|r| r.status.is_some()).collect();
+    let (over, open): (Vec<&Row>, Vec<&Row>) = rows.iter().partition(|r| r.finished());
+    println!("open rows:");
+    let mut header = None;
+    for row in &open {
+        if header.replace(row.header) != Some(row.header) {
+            println!("{}", lines[row.header].trim());
+        }
+        println!("{}", lines[row.line].trim());
+    }
+    let mut unsure: Vec<usize> = unread.into_iter().map(|(n, _)| n).chain(maybe).collect();
+    unsure.sort_unstable();
+    unsure.dedup();
+    if !unsure.is_empty() {
+        println!("\nlines that may be tasks and are no row (`prune-archives --close` says how to fix them):");
+        unsure.iter().for_each(|&n| println!("line {}: {}", n + 1, lines[n].trim()));
+    }
+    let notes = notes_of(&lines);
+    let beside = lines.iter().enumerate().filter(|(n, l)| {
+        !(notes.contains(n) || l.trim().is_empty() || l.starts_with('#') || table_line(l) || unsure.contains(n))
+            && !rows.iter().any(|r| r.line == *n)
+    });
+    let beside: Vec<&str> = beside.map(|(_, l)| *l).collect();
+    if !beside.is_empty() {
+        println!("\nother text of the board:");
+        beside.iter().take(20).for_each(|l| println!("{l}"));
+        if beside.len() > 20 {
+            println!("({} more lines)", beside.len() - 20);
+        }
+    }
+
+    let blocks = note_blocks(&lines[notes]);
+    let blocks: Vec<_> = blocks.into_iter().filter(|(_, _, body)| !body[0].trim().is_empty()).collect();
+    let last = |key: &str| blocks.iter().rposition(|(_, k, _)| k.as_deref() == Some(key));
+    let resume = last("resume");
+    let timed: Vec<usize> = (0..blocks.len()).filter(|&n| blocks[n].0 == Kind::Timed).collect();
+    let newest = timed.len().saturating_sub(10);
+    let of_open = naming(open.iter().map(|r| r.id.as_str()));
+    let of_over = naming(over.iter().map(|r| r.id.as_str()));
+    let names = |ids: &Option<Regex>, body: &str| ids.as_ref().is_some_and(|re| matches(re, body));
+    let marker = re(r"(?i)bug candidate|blocked|known-red|worktree|\bheld\b|waiting|needs (?:the )?user|relaxed|uncommitted");
+    let (mut standing, mut newer, mut left) = (Vec::new(), Vec::new(), 0);
+    for (n, (kind, key, body)) in blocks.iter().enumerate() {
+        let body = body.join("\n");
+        let after = resume.map_or(timed[newest..].contains(&n), |r| n > r);
+        let superseded = match key.as_deref() {
+            Some("resume add") => resume.is_some_and(|r| n < r),
+            Some(key) => LATEST.contains(&key) && last(key) != Some(n),
+            None => false,
+        };
+        if *kind == Kind::Timed && after {
+            newer.push(body);
+        } else if superseded
+            || (!matches(&marker, &body)
+                && match kind {
+                    Kind::Pinned => false,
+                    Kind::Timed => true,
+                    Kind::Note => key.is_none() && names(&of_over, &body) && !names(&of_open, &body),
+                })
+        {
+            left += 1;
+        } else {
+            standing.push(body);
+        }
+    }
+    println!("\nstanding notes:");
+    standing.iter().for_each(|b| println!("{b}"));
+    match resume {
+        Some(_) if newer.is_empty() => {}
+        Some(_) => println!("\nnewer than the `resume:` note, which may be stale:"),
+        None => println!("\nno `resume:` note; the newest timeline notes:"),
+    }
+    newer.iter().for_each(|b| println!("{b}"));
+    println!(
+        "\nboard-open: {} open rows, {} finished rows and {left} notes left out (superseded, older timeline, finished tasks)",
+        open.len(),
+        over.len()
+    );
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
