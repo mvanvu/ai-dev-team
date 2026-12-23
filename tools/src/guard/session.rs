@@ -1121,6 +1121,61 @@ pub fn end_clean_ran(transcript: &str) -> R<bool> {
     })
 }
 
+/// What the user typed in the session, prompts sent while agents ran and answers to questions included, lower-case
+/// words only. None when the transcript cannot be read. Limit: words typed before a `/clear` or in another session stand in
+/// another transcript and are not seen.
+pub fn user_messages(transcript: &str) -> Option<String> {
+    let text = py::read_text_ignore(transcript).ok()?;
+    let mut out = String::new();
+    let mut add = |s: &str| {
+        // an agent's report arrives as a prompt too
+        if !s.trim_start().starts_with("<task-notification") {
+            out.push_str(&plain_words(s).join(" "));
+            out.push_str(" \n ");
+        }
+    };
+    for line in text.split_inclusive('\n') {
+        if !line.contains("\"user\"") && !line.contains("queued_command") {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let flag = |k: &str| py::truthy(entry.get(k));
+        if flag("isMeta") || flag("isSidechain") {
+            continue;
+        }
+        let queued = entry.get("attachment").filter(|a| py::is_str(a.get("type"), "queued_command"));
+        let content = match queued {
+            Some(a) => a.get("prompt"),
+            None if py::is_str(entry.get("type"), "user") => entry.get("message").and_then(|m| m.get("content")),
+            None => None,
+        };
+        match content {
+            Some(Value::String(s)) => add(s),
+            Some(Value::Array(blocks)) => {
+                for b in blocks {
+                    let answer = b.get("content").map(Value::to_string).unwrap_or_default();
+                    if let Some(s) = b.get("text").and_then(Value::as_str) {
+                        add(s);
+                    } else if ["questions have been answered", "answered your questions"].iter().any(|s| answer.contains(s)) {
+                        add(&answer);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+pub fn plain_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // leader hand-off
 

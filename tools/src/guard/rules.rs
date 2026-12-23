@@ -1,5 +1,6 @@
 //! The checks themselves and the hook's flow per event.
 
+use super::notes;
 use super::py::{self, Fail, R};
 use super::pyre::{self, group};
 use super::session::*;
@@ -1163,7 +1164,9 @@ pub const USER_WORDS_REASON: &str = concat!(
     "Otherwise what the user means is never guessed and never kept in their own words: ask them now with AskUserQuestion, one question per unclear ",
     "point with the readings you see as options (a team agent reports the point to the leader instead), then write ",
     "the line in plain English. Literals stay quoted after the word naming them (on-screen text \"…\", error ",
-    "message \"…\") or in backticks. While the user is away, that part waits as `blocked: needs user` on the board ",
+    "message \"…\") or in backticks; captured output goes between a ```output line and a ``` line of a developer, ",
+    "review or QC note, unless the user typed it in this session or the note says the user said it; a text of the ",
+    "product passes in quotes as the project's language files hold it (a file under a `locales`, `lang`, `i18n` or `l10n` folder, or named so). While the user is away, that part waits as `blocked: needs user` on the board ",
     "and other work goes on."
 );
 py_re!(USER_ENTRY, r"^[\s\-*|>#]*(?:\d+\.\s+)?(?:\d\d:\d\d\s+)?(?:REQ|USER)-\d+");
@@ -1198,8 +1201,8 @@ fn foreign_words(text: &str) -> usize {
 }
 
 /// The text a shell command writes into a team note: heredoc bodies and `echo` / `printf` arguments whose target is
-/// a Markdown file under the team folders.
-fn note_text_of_command(command: &str) -> R<Vec<String>> {
+/// a Markdown file under the team folders, marked as by `marked_lines`.
+fn note_text_of_command(command: &str) -> R<Vec<(String, Option<String>)>> {
     let lines = py::py_splitlines(command);
     let mut out = Vec::new();
     let mut i = 0;
@@ -1211,16 +1214,19 @@ fn note_text_of_command(command: &str) -> R<Vec<String>> {
         }
         if let Some(caps) = HEREDOC_START.search(line)? {
             let end = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            let start = i;
             while i < lines.len() && py::py_strip(lines[i]) != end {
-                out.push(lines[i].to_string());
                 i += 1;
             }
+            let file = TEAM_NOTE_TARGET.search(line)?.map_or(String::new(), |m| group(&m, 0).to_string());
+            out.extend(marked_lines(&lines[start..i], &file)?);
             continue;
         }
         let edits = SED_INPLACE.finditer(line)?;
         if !edits.is_empty() {
             for edit in &edits {
-                out.extend(SED_REPLACEMENT.findall1(edit.get(0).map(|m| m.as_str()).unwrap_or(""))?);
+                let new = SED_REPLACEMENT.findall1(edit.get(0).map(|m| m.as_str()).unwrap_or(""))?;
+                out.extend(new.into_iter().map(|text| (text, None)));
             }
             continue;
         }
@@ -1230,17 +1236,27 @@ fn note_text_of_command(command: &str) -> R<Vec<String>> {
                 (Some(a), Some(b)) if arg.len() >= 2 && a == b && (a == '\'' || a == '"') => &arg[1..arg.len() - 1],
                 _ => arg,
             };
-            out.push(inner.replace("\\\"", "\"").replace("\\'", "'"));
+            out.push((inner.replace("\\\"", "\"").replace("\\'", "'"), None));
         }
     }
     Ok(out)
 }
 
-/// The new lines of a team note (a Markdown file under the team folders, or the text a shell command writes into
-/// one) that are not in English outside literals, quote the user's words, quote a long unnamed non-English sentence,
-/// or open a `REQ-n` / `USER-n` entry with a guessed reading: (line, why) for each.
+/// The lines of a note at `path`; one of captured output the note may hold comes with the line above its block.
+fn marked_lines(lines: &[&str], path: &str) -> R<Vec<(String, Option<String>)>> {
+    let marks = if notes::is_role_note(path)? {
+        notes::output_lines(lines)
+    } else {
+        vec![None; lines.len()]
+    };
+    Ok(lines.iter().map(|l| l.to_string()).zip(marks).collect())
+}
+
+/// The new lines of a team note, each with why it is refused: not in English outside literals, the user's words or a
+/// long unnamed non-English sentence quoted, or a `REQ-n` / `USER-n` entry opened with a guessed reading. A quote found
+/// in the project's language files and captured output that is not the user's words pass.
 pub fn user_words_lines(data: &Data, root: &str) -> R<Vec<(String, &'static str)>> {
-    let lines: Vec<String> = if tool_is(data, "Bash") {
+    let lines: Vec<(String, Option<String>)> = if tool_is(data, "Bash") {
         let command = command_of(data)?;
         if !command.contains(".ai-dev-team") && !command.contains("TEAM_") {
             return Ok(Vec::new());
@@ -1255,14 +1271,30 @@ pub fn user_words_lines(data: &Data, root: &str) -> R<Vec<(String, &'static str)
         }
         let current = current_text(&target);
         let old = old_lines(data, &current)?;
-        py::py_splitlines(&edited_text(data, &current)?)
+        marked_lines(&py::py_splitlines(&edited_text(data, &current)?), &target)?
             .into_iter()
-            .filter(|l| !old.contains(*l))
-            .map(String::from)
+            .filter(|(l, _)| !old.contains(l))
             .collect()
     };
+    let (texts, typed) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
+    let translated = |span: &str| {
+        let texts = texts.get_or_init(|| {
+            // a task branch in a worktree can hold a text the main checkout does not have yet
+            let tree = project_root(data).ok().filter(|tree| run_worktree(Some(tree), root).unwrap_or(false));
+            notes::language_texts(std::iter::once(root.to_string()).chain(tree))
+        });
+        texts.iter().any(|t| t.contains(py::py_strip(span)))
+    };
     let mut found = Vec::new();
-    for line in &lines {
+    for (line, above) in &lines {
+        let mut the_users = None;
+        if let Some(above) = above.as_ref().filter(|_| foreign_words(line) > 0) {
+            let typed = typed.get_or_init(|| user_messages(&leader_transcript(data)));
+            the_users = notes::users_words(line, above, typed.as_deref())?;
+            if the_users.is_none() {
+                continue;
+            }
+        }
         let shown = py::head_chars(py::py_strip(line), 160).to_string();
         let entry = USER_ENTRY.match_start(line)?;
         let mut body: &str = line;
@@ -1292,20 +1324,26 @@ pub fn user_words_lines(data: &Data, root: &str) -> R<Vec<(String, &'static str)
                 continue;
             } else if backtick {
                 // a long backtick span with no code characters is the writer's own prose, held to the English rule
-                if span.split_whitespace().count() >= 8 && !span.contains(['(', '=', '/', '{']) {
+                if span.split_whitespace().count() >= 8
+                    && !span.contains(['(', '=', '/', '{'])
+                    && !(words >= 1 && entry.is_none() && translated(span))
+                {
                     outside.push(' ');
                     outside.push_str(span);
                 }
-            } else if words >= 1 && span.split_whitespace().count() >= 8 {
+            } else if words >= 1
+                && span.split_whitespace().count() >= 8
+                && (entry.is_some() || !translated(span))
+            {
                 quoted = Some("the user's message quoted");
             }
         }
         if entry.is_some() && GUESSED_READING.is_match(&outside)? {
             found.push((shown, "a guessed reading"));
         } else if foreign_words(&outside) >= 3 {
-            found.push((shown, "not in English"));
+            found.push((shown, the_users.unwrap_or("not in English")));
         } else if let Some(why) = quoted {
-            found.push((shown, why));
+            found.push((shown, the_users.unwrap_or(why)));
         }
     }
     Ok(found)
@@ -1421,6 +1459,12 @@ py_re!(
     )
 );
 py_re!(SPEC_COMMENT, r"\s*(//|\*|/\*|#)");
+pub const RM_REASON: &str = concat!(
+    "ai-dev-team guard (BASE-13): this `rm` removes `{target}`, whose path is not known before the command runs. ",
+    "Claude Code can stop such an `rm` with a permission prompt, which fails the command in an unattended session. ",
+    "Write {fix}. A variable passes too when the same command set it once to a literal absolute path in a plain ",
+    "statement of its own (`D=/tmp/x; rm …`), ahead of any loop, branch, group or function."
+);
 pub const E2E_REASON: &str = concat!(
     "ai-dev-team guard (E2E-7, qa-verification e2e-quality.md): this edit adds {line!r} to an e2e spec. Specs wait ",
     "for a visible condition or a response (expect(...).toBeVisible(), waitForResponse, pumpAndSettle), never a fixed ",
@@ -2365,6 +2409,10 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
         }
         if substitution_denied(data)? {
             out.deny(SUBST_REASON);
+            return Ok(());
+        }
+        if let Some((target, fix)) = shell::unguarded_rm(command, 0)? {
+            out.deny(&fill(RM_REASON, &[("target", &target), ("fix", &fix)]));
             return Ok(());
         }
     }

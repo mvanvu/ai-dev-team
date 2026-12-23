@@ -19,7 +19,8 @@
 //! session its `🔄` message makes the guard ask the launcher for a fresh session, and the hang-up state moves along.
 //! Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed, a final report (`🏁`)
 //! sent without the end-of-run `rule-checks.sh end-clean --fix` since the previous one (COST-22), and a final report
-//! (`🏁`) while this project's team Chrome still runs (COST-5). Any error lets the call through.
+//! (`🏁`) while this project's team Chrome still runs (COST-5). An `rm` whose path is not known before
+//! the command runs, which Claude Code can stop with a prompt, is denied (BASE-13). Any error lets the call through.
 //!
 //! Team sessions only, but for the accounts, memory and hang-up rules below: repositories without a team workspace,
 //! and every session that is not a team session, are left alone - nothing is denied and no note is added. A team
@@ -61,6 +62,7 @@
 //! Outputs, state files and the cases where a malformed input lets the call through follow Python's string, path,
 //! `re` and `json` rules, which the hooks module and the launcher rely on too; `py` and `pyre` provide them.
 
+pub mod notes;
 pub mod py;
 pub mod pyre;
 pub mod rules;
@@ -224,6 +226,12 @@ pub fn patterns() -> Vec<(&'static str, &'static pyre::Re)> {
         ("HANGUP_OFF", &session::HANGUP_OFF),
         ("SESSION_ID", &session::SESSION_ID),
         ("END_CLEAN_CALL", &session::END_CLEAN_CALL),
+        ("ROLE_NOTE", &notes::ROLE_NOTE),
+        ("SAID_BY_USER", &notes::SAID_BY_USER),
+        ("USER_HEADING", &notes::USER_HEADING),
+        ("GUARDED_VAR", &shell::GUARDED_VAR),
+        ("ANY_VAR", &shell::ANY_VAR),
+        ("NAMED_VAR", &shell::NAMED_VAR),
         ("IN_PLACE", &rules::IN_PLACE),
         ("GIT_WRITES", &rules::GIT_WRITES),
         ("PY_HEREDOC", &rules::PY_HEREDOC),
