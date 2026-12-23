@@ -7,13 +7,14 @@ mod plugin;
 mod procs;
 pub(crate) mod py;
 mod sessions;
+mod swap;
 
 pub use board::{in_use, is_second_board, row_counts, row_states, DOUBT_FIX};
 pub use close::{close, close_with};
 pub use lint::{lines_of, restating, HISTORY_COMMENT};
 
 const USAGE: &str = "usage: ai-dev-team-tool snippet <e2e-lint | comments | agent-context | run-cost | end-clean-procs | \
-compact-board | archive-entry | close-batch | marketplace | repo-url | installed-version | url-quote> [args...]";
+compact-board | archive-entry | close-batch | lost-rows | marketplace | repo-url | installed-version | url-quote> [args...]";
 
 pub fn run(args: &[String]) -> i32 {
     let Some((name, rest)) = args.split_first() else {
@@ -29,6 +30,7 @@ pub fn run(args: &[String]) -> i32 {
         "compact-board" => board::compact_board(rest),
         "archive-entry" => board::archive_entry(rest),
         "close-batch" => close::close_batch(rest),
+        "lost-rows" => close::lost_rows(rest),
         "marketplace" => plugin::marketplace(rest),
         "repo-url" => plugin::repo_url(rest),
         "installed-version" => plugin::installed_version(rest),

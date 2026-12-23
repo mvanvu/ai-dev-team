@@ -62,7 +62,8 @@
 #                           COST-22   not a check: deletes every archived workspace_<YYYYMMDD-HHMM>/ whole, committed or
 #                           not, after adding a line for it to memory/history.md when none names it (and that file's
 #                           line to MEMORY.md); keeps an archive whose line cannot be written, one moved or changed in
-#                           the last 5 minutes (next run) and a Claude config folder a live process uses or, without
+#                           the last 5 minutes (next run), one whose close left an open row on 02_tasks.md that is on no
+#                           board now (it prints the rows to put back) and a Claude config folder a live process uses or, without
 #                           /proc, may use; prints the tracked paths to commit, then the state folder it ran on (the
 #                           guard looks for that line). `--close` first ends old boards: open rows go to 02_tasks.md, the
 #                           files named after their finished tasks to a new archive; the running board, which the leader
@@ -988,7 +989,7 @@ in_archive() {
 }
 
 prune_archives() {
-  local state="${1:-}" dry="${2:-}" dir real recent before after tracked="" lines total=0 left=0 freed=0 status=0
+  local state="${1:-}" dry="${2:-}" dir real recent before after lost tracked="" lines total=0 left=0 freed=0 status=0
   if [ "$dry" = --close ] && [ -d "$state" ] && [ $# -le 3 ]; then
     "$(dirname "$0")/tool" snippet close-batch "$state" ${3+"$3"} || return
     dry=""; set -- "$state"
@@ -1009,6 +1010,10 @@ prune_archives() {
     before=$(du -sk "$dir" 2>/dev/null | awk '{ print $1 }')
     if [ -n "$dry" ]; then
       echo "COST-22 archived workspace: $dir $(( ${before:-0} / 1024 )) MB — delete it (end-clean --fix or prune-archives)"
+      left=$((left + 1)); status=1; continue
+    fi
+    if lost=$("$(dirname "$0")/tool" snippet lost-rows "$dir" "$state" 2>/dev/null); [ -n "$lost" ]; then
+      echo "COST-22 kept $dir: open rows its close left on 02_tasks.md are on no board now, as after an older copy of the board is written over it; add these lines to $state/workspace/02_tasks.md above its \`## Notes\`, with the status \`dropped\` for a task that is over, then run this again:$lost"
       left=$((left + 1)); status=1; continue
     fi
     if ! digest_entry "$dir" "$history"; then

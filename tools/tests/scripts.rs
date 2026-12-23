@@ -1029,7 +1029,7 @@ fn prune_archives_clears_every_closed_batch_in_one_run() {
     assert_eq!(lines.len(), 9, "{history}");
     for want in [
         "- 2025-01-04 batch four: `workspace_20250104-1000`.",
-        "- workspace_20250101-1000: Order list — filters; 2 of 4 rows finished",
+        "- workspace_20250101-1000: Order list — filters; 2 of 4 rows finished, open: T2",
         "- workspace_20250102-1000",
         "- workspace_20250103-1000: Export the monthly report",
         "- workspace_20250105-1000",
@@ -1074,7 +1074,7 @@ fn prune_archives_keeps_an_archive_it_cannot_name_or_that_just_changed() {
     let done = run();
     assert!(!archive.exists(), "{}", text(&done));
     let history = fs::read_to_string(state.join("memory/history.md")).unwrap();
-    assert_eq!(history, "- workspace_20250101-1000: 1 of 2 rows finished\n");
+    assert_eq!(history, "- workspace_20250101-1000: 1 of 2 rows finished, open: T2\n");
 }
 
 #[cfg(target_os = "linux")]
@@ -1351,7 +1351,7 @@ fn two_prunes_at_once_write_one_digest_line() {
         run.wait().unwrap();
     }
     let history = fs::read_to_string(state.join("memory/history.md")).unwrap();
-    assert_eq!(history, "- workspace_20250101-1000: 1 of 2 rows finished\n");
+    assert_eq!(history, "- workspace_20250101-1000: 1 of 2 rows finished, open: T2\n");
     let left: Vec<_> = fs::read_dir(state.join("memory")).unwrap().flatten().map(|e| e.file_name()).collect();
     assert_eq!(left.len(), 2, "{left:?}");
 

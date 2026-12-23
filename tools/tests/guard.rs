@@ -2026,9 +2026,9 @@ fn a_row_written_while_the_close_works_is_not_lost() {
         }
         true
     });
-    let text = std::fs::read_to_string(&board).unwrap();
-    assert!(wrote && text.contains("| R2 | added by an agent | todo |"), "{got:?}: {text}");
-    assert!(got.is_err_and(|(code, why)| code == 1 && why.contains("nothing moved")) && !state.join("closing").exists());
+    let kept = second_boards(&ws);
+    assert!(wrote && got.is_ok() && kept.len() == 1 && !state.join("closing").exists(), "{got:?}: {kept:?}");
+    assert_eq!(std::fs::read_to_string(ws.join(&kept[0])).unwrap(), late, "the board as it was written stays a board");
     let (code, out) = close_cmd(&state, "02_tasks.md");
     assert_eq!(code, 0, "{out}");
     let text = std::fs::read_to_string(&board).unwrap();
@@ -2103,6 +2103,15 @@ fn a_commit_after_done_ends_a_row_and_a_doubtful_status_is_named() {
         ("done (3ba68cbe)", true),
         ("Done (master 7155676)", true),
         ("merged (team/fix-5 0a1b2c3d4e5f)", true),
+        ("done (main 3ba68cbe)", true),
+        ("done (develop 3ba68cbe)", true),
+        ("done (trunk 3ba68cbe)", true),
+        ("done (unpushed 3ba68cbe)", false),
+        ("done (unmerged 3ba68cbe)", false),
+        ("done (untested 3ba68cbe)", false),
+        ("done (review 3ba68cbe)", false),
+        ("done (local 3ba68cbe)", false),
+        ("done (unverified 3ba68cbe)", false),
         ("done · review approved", false),
         ("cancelled (user)", false),
         ("done (gate)", false),
@@ -2116,6 +2125,12 @@ fn a_commit_after_done_ends_a_row_and_a_doubtful_status_is_named() {
         let counts = snippets::row_counts(&format!("{head}| T1 | a | {status} |\n"));
         assert_eq!(counts, if finished { (1, 0) } else { (0, 1) }, "{status}");
     }
+    let (_, open, doubts) = snippets::row_states(&format!("{head}| T1 | a | done (unpushed 3ba68cbe) |\n| T2 | b | todo |\n"));
+    assert!(open == 1 && doubts.len() == 1 && doubts[0].contains("T1") && doubts[0].contains("unpushed"), "{doubts:?}");
+    let wordless = format!("{head}| T1 | a | ✅ |\n| T2 | b | |\n| T3 | c | todo |\n| T4 | d | — |\n");
+    let (finished, open, doubts) = snippets::row_states(&wordless);
+    assert_eq!((finished, open, doubts.len()), (0, 1, 3), "a status without a word is open and named: {doubts:?}");
+    assert!(doubts[0].starts_with("T1 (") && doubts[0].contains('✅') && doubts[1].starts_with("T2 (") && doubts[1].contains("empty"), "{doubts:?}");
 
     let hashed = format!("{head}| T1 | a | done (3ba68cbe) |\n| T2 | b | cancelled |\n");
     let (state, _, _) = real_ws("test-hash", &[("02_tasks.md", &hashed, 900)], &["T1"], &[]);
@@ -2188,20 +2203,19 @@ fn a_row_written_right_before_the_turn_is_not_lost() {
     let mut wrote = false;
     // the step after the boards were read again and before the new board takes the place of the old one
     let got = snippets::close_with(&state, Some("02_tasks.md"), &mut |path| {
-        if path.ends_with("closing/before") {
+        if path == board && !wrote {
             wrote = true;
             std::fs::OpenOptions::new().append(true).open(&board).unwrap().write_all(row.as_bytes()).unwrap();
         }
         true
     });
-    let text = std::fs::read_to_string(&board).unwrap();
-    assert!(wrote && text.contains(row), "{got:?}: {text}");
-    assert!(got.is_err_and(|(code, why)| code == 1 && why.contains("nothing moved")) && !state.join("closing").exists());
-    assert!(ws.join("02_tasks-fix.md").exists() && stays(&state, "F1"));
+    let kept = second_boards(&ws);
+    assert!(wrote && got.is_ok() && kept.len() == 1, "{got:?}: {kept:?}");
+    assert!(std::fs::read_to_string(ws.join(&kept[0])).unwrap().ends_with(row), "{kept:?}");
     let (code, out) = close_cmd(&state, "02_tasks.md");
     assert_eq!(code, 0, "{out}");
     let text = std::fs::read_to_string(&board).unwrap();
-    assert!(text.contains(row) && text.contains("| F2 | typo | fe | todo | 0 |"), "{text}");
+    assert!(text.contains(row) && text.contains("| F2 | typo | fe | todo | 0 |") && second_boards(&ws).is_empty(), "{text}");
     assert!(!stays(&state, "F1"), "{out}");
 
     let (state, ws, _) = real_ws("test-turn-late", &boards, &["F1", "R1"], &[]);
@@ -2215,9 +2229,13 @@ fn a_row_written_right_before_the_turn_is_not_lost() {
         true
     });
     let said = got.unwrap().join("\n");
-    let kept: Vec<String> = tree(&ws).into_iter().filter(|(name, _)| name.starts_with("board-before-close_")).map(|(_, text)| text).collect();
-    assert!(kept.len() == 1 && kept[0].contains(row) && said.contains("board-before-close_"), "{said}: {kept:?}");
+    let kept = second_boards(&ws);
+    assert!(kept.len() == 1 && kept[0].starts_with("02_tasks-before-close_") && said.contains(&kept[0]), "{said}: {kept:?}");
+    assert!(std::fs::read_to_string(ws.join(&kept[0])).unwrap().contains(row), "{said}");
     assert!(!archived(&state).values().any(|text| text.contains(row)), "the late row is in no archive");
+    let (code, out) = close_cmd(&state, "02_tasks.md");
+    let text = std::fs::read_to_string(ws.join("02_tasks.md")).unwrap();
+    assert!(code == 0 && text.contains(row) && second_boards(&ws).is_empty(), "the same command puts the row on the board: {out}");
 }
 
 #[cfg(unix)]
@@ -2234,7 +2252,7 @@ fn all_after_a_cut_close_of_an_old_board_closes_every_board() {
         turned |= path == board;
         go
     });
-    assert!(cut.is_err() && state.join("closing").exists() && !state.join("closing/next").exists(), "{cut:?}");
+    assert!(cut.is_err() && state.join("closing").exists(), "{cut:?}");
     let (code, out) = close_cmd(&state, "all");
     assert_eq!(code, 0, "{out}");
     assert!(!stays(&state, "F1") && !stays(&state, "R1") && !ws.join("01_spec.md").exists(), "{out}");
@@ -2278,6 +2296,412 @@ fn a_row_that_takes_a_new_id_changes_nothing_else() {
     assert!(first != "3" && second != "3" && first != second, "{first}, {second}: {board}");
     assert!(board.contains("- 09:00 3 of 5 checks pass for task 3\n") && board.contains("| 3 | search | in progress | 0 |"), "{board}");
     assert!(out.contains(&format!("is now {first}")) && out.contains(&format!("is now {second}")), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_row_that_fits_no_table_is_printed_never_dropped() {
+    let _l = lock();
+    let head = "| ID | Task | Status |\n|---|---|---|\n";
+    let wide = "| ID | Task | Owner | Status | Rounds |\n|---|---|---|---|---|\n| W1 | parser | be | done | 0 |\n";
+    let old = format!(
+        "# Old\n\n{wide}\nSecond wave:\n\n{head}| A1 | a | done |\nA2 | lost its pipe | todo |\n| A3 | c | done |\nNote | see above\n{}{}",
+        "\n## Notes\n- 10:00 one more of the first wave\n| W2 | lexer | be | todo | 0 |\n",
+        "- 10:40 the call returns\n             | Error::BadPath\n| a | b |\n| name | value | more | cells |\n",
+    );
+    assert_eq!(snippets::row_counts(&old), (3, 2), "a row of an earlier table and one without its first pipe");
+    let ids = ["R1", "W1", "W2", "A1", "A2", "A3"];
+    let (state, ws, _) = real_ws("test-misfit", &[("02_tasks.md", RUN, 5), ("02_tasks-old.md", &old, 900)], &ids, &[]);
+    let (code, out) = close_cmd(&state, "02_tasks.md");
+    assert_eq!(code, 0, "{out}");
+    let board = std::fs::read_to_string(ws.join("02_tasks.md")).unwrap();
+    for row in ["\nA2 | lost its pipe | todo |\n", "\n| W2 | lexer | be | todo | 0 |\n"] {
+        assert_eq!(board.matches(row).count(), 1, "{row}: {board}");
+    }
+    assert_eq!(snippets::row_counts(&board), (0, 3), "{board}");
+    for (id, here) in [("W1", false), ("W2", true), ("A1", false), ("A2", true), ("A3", false), ("R1", true)] {
+        assert_eq!(stays(&state, id), here, "{id}: {out}");
+    }
+
+    for (n, (label, notes, part)) in [
+        ("an unescaped pipe", "| A2 | fix a|b switch | todo |\n", "| A2 | fix a|b switch | todo |"),
+        ("an ID without a digit", "| FU-PIPE | fix a|b switch | todo |\n", "FU-PIPE"),
+        ("a row without its first pipe", "| A9 | x | done |\nA2 | fix a|b | todo\n", "A2 | fix a|b | todo"),
+        ("two IDs in a table of tasks", "| ID | Task | Status |\n|---|---|---|\n| A2, A3 | pair | todo |\n", "A2, A3"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let text = format!("{head}| A1 | a | done |\n\n## Notes\n- 10:00 added\n{notes}");
+        let boards = [("02_tasks.md", RUN, 5), ("02_tasks-b.md", text.as_str(), 900)];
+        let (state, _, _) = real_ws(&format!("test-misfit-{n}"), &boards, &["A1", "A2", "R1"], &[]);
+        let before = tree(&state);
+        let (code, out) = close_cmd(&state, "02_tasks.md");
+        assert!(code == 1 && out.contains("nothing moved") && out.contains(part), "{label}: {code}: {out}");
+        assert_eq!(tree(&state), before, "{label}: {out}");
+    }
+    let fixed = format!("{head}| A1 | a | done |\n\n## Notes\n- 10:00 added\n| A2 | fix a\\|b switch | todo |\n");
+    let boards = [("02_tasks.md", RUN, 5), ("02_tasks-b.md", fixed.as_str(), 900)];
+    let (state, ws, _) = real_ws("test-misfit-fixed", &boards, &["A1", "A2", "R1"], &[]);
+    let (code, out) = close_cmd(&state, "02_tasks.md");
+    let board = std::fs::read_to_string(ws.join("02_tasks.md")).unwrap();
+    assert!(code == 0 && board.contains("| A2 | fix a\\|b switch | todo |") && stays(&state, "A2"), "{out}: {board}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_last_resume_and_hand_off_of_a_closed_board_go_on_with_its_open_rows() {
+    let _l = lock();
+    let old = format!(
+        "{BOARD}| T7 | mail digest | blocked: needs user | 1 |\n| T8 | icons | done | 0 |\n\n## Notes\n{}{}{}",
+        "- resume: first plan, T7 after T8\n- eta: ~10:00\n- presence: lead at 09:00\n",
+        "- 09:30 hand-off: the tag is held for user\n  the user pushes it\n",
+        "- resume: next is T7, it waits for the sender address\n  ask again on Monday\n- 09:40 T8 done\n",
+    );
+    let quiet = format!("{BOARD}| Q1 | fonts | done | 0 |\n\n## Notes\n- resume: all of it is done\n- hand-off: nothing is left\n");
+    let boards = [("02_tasks-old.md", old.as_str(), 600), ("02_tasks-quiet.md", quiet.as_str(), 700), ("02_tasks.md", RUN, 3)];
+    let (state, ws, _) = real_ws("test-resume", &boards, &["T7", "T8", "R1"], &[]);
+    let (code, out) = close_cmd(&state, "02_tasks.md");
+    assert_eq!(code, 0, "{out}");
+    let board = std::fs::read_to_string(ws.join("02_tasks.md")).unwrap();
+    for note in [
+        "- from 02_tasks-old.md, resume: next is T7, it waits for the sender address\n  ask again on Monday\n",
+        "- from 02_tasks-old.md, 09:30 hand-off: the tag is held for user\n  the user pushes it\n",
+    ] {
+        assert_eq!(board.matches(note).count(), 1, "{note}: {board}");
+    }
+    for gone in ["first plan", "eta:", "presence:", "all of it is done", "nothing is left", "09:40"] {
+        assert!(!board.contains(gone), "{gone}: {board}");
+    }
+    assert_eq!(snippets::row_counts(&board), (0, 2), "{board}");
+    let (code, out) = sh(&rule_checks(&format!("compact-board \"{}\"", s(&ws))));
+    let after = std::fs::read_to_string(ws.join("02_tasks.md")).unwrap();
+    assert!(code == 0 && after.contains("- from 02_tasks-old.md, resume:") && after.contains("hand-off: the tag is held"), "{out}: {after}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_review_file_without_a_number_goes_with_its_task() {
+    let _l = lock();
+    let boards = [("02_tasks.md", RUN, 5), ("02_tasks-fix.md", FIX, 600)];
+    let files = ["review_F1.md", "review_F1-r2.md", "qc_F2.md", "review_R1.md", "review_F10.md", "review_final.md", "notes_F1.md"];
+    let (state, ws, _) = real_ws("test-review-name", &boards, &["F1", "R1"], &files);
+    let (code, out) = close_cmd(&state, "02_tasks.md");
+    assert_eq!(code, 0, "{out}");
+    let (left, old) = (tree(&ws), archived(&state));
+    for (file, closes) in files.iter().zip([true, true, true, false, false, false, false]) {
+        assert_eq!((old.contains_key(*file), left.contains_key(*file)), (closes, !closes), "{file}: {out}");
+    }
+}
+
+#[test]
+fn the_digest_line_of_an_archive_names_its_open_rows() {
+    let _l = lock();
+    let dir = scratch().join("workspace_20240102-0304");
+    let rows: String = (1..=16).map(|n| format!("| T{n} | x | {} | 0 |\n", if n % 4 == 0 { "done" } else { "todo" })).collect();
+    write(dir.join("02_tasks.md"), &format!("{BOARD}| T0 | a | done | 0 |\n| H1 | b | blocked: needs user | 0 |\n"));
+    write(dir.join("02_tasks-more.md"), &format!("{BOARD}{rows}"));
+    let (code, entry) = sh(&format!("\"$AI_DEV_TEAM_TOOL\" snippet archive-entry \"{}\"", s(&dir)));
+    assert_eq!(code, 0, "{entry}");
+    assert_eq!(entry.lines().count(), 1, "{entry}");
+    assert!(entry.contains("5 of 18 rows finished, open: T1, T2, T3, T5, T6, T7, T9, T10, T11, T13, T14, T15 and 1 more"), "{entry}");
+}
+
+/// Replaces a board as `sed -i` does: a new file renamed over it.
+fn rename_over(board: &Path, text: &str) {
+    let new = board.with_extension("md.sed");
+    std::fs::write(&new, text).unwrap();
+    std::fs::rename(&new, board).unwrap();
+}
+
+/// What a leader does with the rows a refusal prints: puts its sections on the board, above the notes.
+fn paste_sections(board: &Path, said: &str) {
+    let from = said.find("\n## Carried over from ").unwrap_or_else(|| panic!("no rows to paste: {said}"));
+    let block: String = said[from..].lines().take_while(|l| !l.starts_with("COST-22")).map(|l| format!("{l}\n")).collect();
+    let text = std::fs::read_to_string(board).unwrap();
+    let at = text.find("\n## Notes").unwrap_or(text.len());
+    std::fs::write(board, format!("{}{block}{}", &text[..at], &text[at..])).unwrap();
+}
+
+const CARRIED: &str = "| F2 | typo | fe | todo | 0 |";
+const LATE: &str = "| R2 | added by an agent | todo |";
+
+fn second_boards(ws: &Path) -> Vec<String> {
+    tree(ws).into_keys().filter(|name| snippets::is_second_board(name)).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_board_renamed_into_place_at_the_turn_stays_as_a_board() {
+    let _l = lock();
+    let open = FIX.replace("| cancelled |", "| todo |");
+    let boards = [("02_tasks.md", RUN, 5), ("02_tasks-fix.md", open.as_str(), 600)];
+    let late = RUN.replace("\n\n## Notes", &format!("\n{LATE}\n\n## Notes")).replace("in progress", "done");
+    let (state, ws, lead) = real_ws("test-swap", &boards, &["F1", "R1"], &[]);
+    let board = ws.join("02_tasks.md");
+    let mut wrote = false;
+    let got = snippets::close_with(&state, Some("02_tasks.md"), &mut |path| {
+        if path == board && !wrote {
+            wrote = true;
+            rename_over(&board, &late);
+        }
+        true
+    });
+    let kept = second_boards(&ws);
+    assert!(wrote && kept.len() == 1 && kept[0].starts_with("02_tasks-before-close_"), "{got:?}: {kept:?}");
+    assert_eq!(std::fs::read_to_string(ws.join(&kept[0])).unwrap(), late, "the board as the writer left it");
+    assert!(got.is_ok_and(|said| said.iter().any(|l| l.contains(&kept[0]) && l.contains("last argument"))));
+    assert!(std::fs::read_to_string(&board).unwrap().contains(CARRIED) && !state.join("closing").exists());
+    let reason = hook_reason(&review_spawn(&lead));
+    assert!(reason.contains(&kept[0]) && reason.contains("--close"), "{reason}");
+    let (code, out) = close_cmd(&state, "02_tasks.md");
+    assert_eq!(code, 0, "{out}");
+    let text = std::fs::read_to_string(&board).unwrap();
+    assert!(text.contains(LATE) && text.contains(CARRIED) && second_boards(&ws).is_empty(), "{out}: {text}");
+    assert!(out.lines().any(|l| l.contains("R1") && l.contains("| R1 | sync | done |")), "a row written otherwise is printed: {out}");
+    assert!(!out.contains("already on"), "{out}");
+    assert!(stays(&state, "R1") && !stays(&state, "F1"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_older_board_written_back_after_the_turn_stops_the_close_and_the_prune() {
+    let _l = lock();
+    let open = FIX.replace("| cancelled |", "| todo |");
+    let boards = [("02_tasks.md", RUN, 5), ("02_tasks-fix.md", open.as_str(), 600)];
+    let stale = RUN.replace("\n\n## Notes", &format!("\n{LATE}\n\n## Notes"));
+    for (n, after) in ["02_tasks.md", "02_tasks-fix.md"].iter().enumerate() {
+        let (state, ws, lead) = real_ws(&format!("test-stale-{n}"), &boards, &["F1", "R1"], &[]);
+        let board = ws.join("02_tasks.md");
+        let (mut passed, mut wrote) = (false, false);
+        let got = snippets::close_with(&state, Some("02_tasks.md"), &mut |path| {
+            if passed && !wrote {
+                wrote = true;
+                rename_over(&board, &stale);
+            }
+            passed |= path == ws.join(after);
+            true
+        });
+        let why = got.expect_err("the close goes no further").1;
+        assert!(wrote && why.contains(CARRIED) && state.join("closing").exists(), "after {after}: {why}");
+        assert!(archived(&state).is_empty(), "after {after}: no archive holds the only copy of a row");
+        assert!(hook_reason(&review_spawn(&lead)).contains("closing"), "after {after}");
+        let (code, out) = close_cmd(&state, "");
+        assert!(code == 1 && out.contains(CARRIED) && !out.contains("prune-archives: "), "after {after}: {code}: {out}");
+        paste_sections(&board, &out);
+        let (code, out) = close_cmd(&state, "");
+        assert_eq!(code, 0, "after {after}: {out}");
+        let text = std::fs::read_to_string(&board).unwrap();
+        assert!(text.contains(LATE) && text.contains(CARRIED) && !state.join("closing").exists(), "after {after}: {text}");
+        assert!(!stays(&state, "F1") && stays(&state, "R1") && second_boards(&ws).is_empty(), "after {after}: {out}");
+    }
+
+    let (state, ws, _) = real_ws("test-stale-closed", &boards, &["F1", "R1"], &[]);
+    let board = ws.join("02_tasks.md");
+    assert_eq!(close_cmd(&state, "02_tasks.md").0, 0);
+    rename_over(&board, &stale);
+    let prune = format!("AI_DEV_TEAM_ARCHIVE_SETTLE_MIN=0 {}", rule_checks(&format!("prune-archives \"{}\"", s(&state))));
+    let (code, out) = sh(&prune);
+    assert!(code == 1 && out.contains("COST-22 kept") && out.contains(CARRIED), "{code}: {out}");
+    assert!(archived(&state).contains_key("02_tasks-fix.md") && out.contains("1 archives, 1 left"), "{out}");
+    paste_sections(&board, &out);
+    let (code, out) = sh(&prune);
+    assert!(code == 0 && archived(&state).is_empty() && out.contains("1 archives, 0 left"), "{code}: {out}");
+    let text = std::fs::read_to_string(&board).unwrap();
+    assert!(text.contains(LATE) && text.contains(CARRIED), "{text}");
+}
+
+/// A fixed sequence of numbers for the random runs.
+struct Sequence(u64);
+
+impl Sequence {
+    fn below(&mut self, limit: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) % limit
+    }
+}
+
+fn pause(micros: u64) {
+    let from = std::time::Instant::now();
+    while from.elapsed() < std::time::Duration::from_micros(micros) {
+        std::hint::spin_loop();
+    }
+}
+
+/// The running board, an old board with a finished and an open row, and the files of their tasks.
+fn race_ws() -> (PathBuf, PathBuf) {
+    let state = scratch().join(".ai-dev-team");
+    let ws = state.join("workspace");
+    for (name, text, minutes) in [("02_tasks.md", RUN.to_string(), 5), ("02_tasks-fix.md", FIX.replace("| cancelled |", "| todo |"), 600)] {
+        write(ws.join(name), &text);
+        ago(&ws.join(name), minutes);
+    }
+    for file in ["04_dev_F1.md", "04_dev_R1.md", "qa-artifacts/F1/test.log"] {
+        write(ws.join(file), "x");
+        ago(&ws.join(file), 90);
+    }
+    (state, ws)
+}
+
+/// Goes on as an unattended leader does after a close: the same command again while it refuses or a board the close
+/// kept stands, and the rows a refusal prints pasted on the board. Returns the reruns and the pastes; every row of
+/// `rows` is on the board in the end.
+fn lead_on(state: &Path, ws: &Path, mut got: Result<Vec<String>, (i32, String)>, rows: &[String], at: &str) -> (usize, usize) {
+    let board = ws.join("02_tasks.md");
+    let (mut reruns, mut pastes) = (0, 0);
+    for _ in 0..6 {
+        match &got {
+            Err((_, why)) if why.contains("\n## Carried over from ") => {
+                paste_sections(&board, why);
+                pastes += 1;
+            }
+            Ok(_) if second_boards(ws).is_empty() => break,
+            _ => {}
+        }
+        reruns += 1;
+        got = snippets::close(state, Some("02_tasks.md"), usize::MAX);
+    }
+    assert!(got.is_ok() && second_boards(ws).is_empty() && !state.join("closing").exists(), "{at}: {got:?}");
+    let on_board = |row: &String| std::fs::read_to_string(&board).unwrap().contains(row.as_str());
+    if !rows.iter().all(on_board) {
+        for archive in std::fs::read_dir(state).unwrap().flatten().map(|e| e.path()).filter(|p| s(p).contains("workspace_")) {
+            let (code, out) = sh(&format!("\"$AI_DEV_TEAM_TOOL\" snippet lost-rows \"{}\" \"{}\"", s(&archive), s(state)));
+            if code == 1 {
+                paste_sections(&board, &out);
+                pastes += 1;
+            }
+        }
+    }
+    let text = std::fs::read_to_string(&board).unwrap();
+    for row in rows {
+        assert!(text.contains(row.as_str()), "{at}: {row} is lost: {got:?}\n{text}");
+    }
+    (reruns, pastes)
+}
+
+#[cfg(unix)]
+#[test]
+fn closes_beside_a_writer_that_renames_the_board_lose_no_row() {
+    let _l = lock();
+    let (turn, end) = close_times();
+    let mut random = Sequence(11);
+    let mut figures = Figures::default();
+    for run in 0..400 {
+        let (state, ws) = race_ws();
+        let board = ws.join("02_tasks.md");
+        let wait = wait_near(&mut random, run, turn, end);
+        let row = format!("| W{run} | written beside the close | todo |");
+        let writer = {
+            let (board, row) = (board.clone(), row.clone());
+            std::thread::spawn(move || {
+                pause(wait);
+                let text = std::fs::read_to_string(&board).unwrap();
+                rename_over(&board, &text.replacen("\n\n## ", &format!("\n{row}\n\n## "), 1));
+            })
+        };
+        let got = snippets::close(&state, Some("02_tasks.md"), usize::MAX);
+        writer.join().unwrap();
+        let rows = [row, CARRIED.to_string(), "| R1 | sync | in progress |".to_string()];
+        figures.add(&got, lead_on(&state, &ws, got.clone(), &rows, &format!("run {run}, renamed after {wait} µs")));
+    }
+    println!("rename writer, the turn {turn} µs and the end {end} µs after the start: {figures}");
+}
+
+#[cfg(unix)]
+#[test]
+fn closes_before_an_older_board_is_written_back_lose_no_row() {
+    let _l = lock();
+    let (turn, end) = close_times();
+    let mut random = Sequence(23);
+    let mut figures = Figures::default();
+    for run in 0..400 {
+        let (state, ws) = race_ws();
+        let board = ws.join("02_tasks.md");
+        let row = format!("| W{run} | written back | todo |");
+        let stale = RUN.replacen("\n\n## ", &format!("\n{row}\n\n## "), 1);
+        let (wait, renames) = (wait_near(&mut random, run, turn, end), random.below(2) == 0);
+        let writer = {
+            let board = board.clone();
+            std::thread::spawn(move || {
+                pause(wait);
+                if renames {
+                    rename_over(&board, &stale);
+                } else {
+                    std::fs::write(&board, &stale).unwrap();
+                }
+            })
+        };
+        let got = snippets::close(&state, Some("02_tasks.md"), usize::MAX);
+        writer.join().unwrap();
+        let rows = [row, CARRIED.to_string(), "| R1 | sync | in progress |".to_string()];
+        let how = if renames { "renamed" } else { "written in place" };
+        figures.add(&got, lead_on(&state, &ws, got.clone(), &rows, &format!("run {run}, {how} after {wait} µs")));
+    }
+    println!("stale write-back, the turn {turn} µs and the end {end} µs after the start: {figures}");
+}
+
+/// How the closes of a random run ended, before the leader went on.
+#[derive(Default)]
+struct Figures {
+    closed: usize,
+    refused: usize,
+    kept_a_board: usize,
+    reruns: usize,
+    pastes: usize,
+}
+
+impl Figures {
+    fn add(&mut self, got: &Result<Vec<String>, (i32, String)>, (reruns, pastes): (usize, usize)) {
+        match got {
+            Ok(said) if said.iter().any(|l| l.contains("02_tasks-before-close_")) => self.kept_a_board += 1,
+            Ok(_) => self.closed += 1,
+            Err(_) => self.refused += 1,
+        }
+        self.reruns += reruns;
+        self.pastes += pastes;
+    }
+}
+
+impl std::fmt::Display for Figures {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let Figures { closed, refused, kept_a_board, reruns, pastes } = self;
+        write!(
+            f,
+            "400 closes, {closed} closed at once, {refused} refused, {kept_a_board} kept the written board as a second \
+             board; {reruns} reruns and {pastes} pastes later, 0 rows lost"
+        )
+    }
+}
+
+/// Microseconds from the start of a close of `race_ws` to its turn and to its end, the middle of 9 runs.
+fn close_times() -> (u64, u64) {
+    let mut times: Vec<(u64, u64)> = (0..9)
+        .map(|_| {
+            let (state, ws) = race_ws();
+            let board = ws.join("02_tasks.md");
+            let (from, mut turn) = (std::time::Instant::now(), 0);
+            let done = snippets::close_with(&state, Some("02_tasks.md"), &mut |path| {
+                if path == board {
+                    turn = from.elapsed().as_micros() as u64;
+                }
+                true
+            });
+            assert!(done.is_ok(), "{done:?}");
+            (turn, from.elapsed().as_micros() as u64)
+        })
+        .collect();
+    times.sort();
+    times[4]
+}
+
+/// When a writer of a random run acts: in every second run within 150 µs of the turn, else anywhere up to a while
+/// after the end.
+fn wait_near(random: &mut Sequence, run: usize, turn: u64, end: u64) -> u64 {
+    if run % 2 == 0 {
+        turn.saturating_sub(150) + random.below(300)
+    } else {
+        random.below(end + end / 2)
+    }
 }
 
 #[test]
