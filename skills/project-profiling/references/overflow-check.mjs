@@ -39,8 +39,10 @@
 //                      width. With --init, --theme-set or --storage, which can change what the app stores, the
 //                      tab is in a context of its own, started from the profile's sign-ins; cookies and
 //                      localStorage the app renews go back to the profile, what --init and --theme-set wrote does
-//                      not (--storage: started from that file, nothing goes back). Only what this script opened
-//                      is closed
+//                      not (--storage: started from that file, nothing goes back). Check in a tab an app that keeps
+//                      token and theme in one localStorage entry (not handed back), or one where an --init file
+//                      writes later in a timer or the app derives keys from seeded data (those reach the profile).
+//                      Only what this script opened is closed
 //   --init <file>      script run in every page before the app loads (Playwright addInitScript), e.g. to seed
 //                      localStorage with worst-case content; the profile's ui_seed names it (repeatable)
 //   --verbose          one line per offender per cell; by default offenders are grouped across cells
@@ -48,7 +50,8 @@
 //   --ready <selector> after load, wait up to 15 s for this selector (apps that render after fetching);
 //                      on timeout a warning line is printed and the check continues
 // A page that ends on another address than the one asked for (a sign-in, a redirect) is named in a `moved` line and
-// is no clean cell; pass that address itself when it is the page to check.
+// is no clean cell; pass that address itself when it is the page to check. A login screen shown at the same address
+// still counts as clean: name an element of the page with --ready and read the warnings.
 // Exit: 0 no offenders (read the `moved` lines), 1 offenders found, 2 Playwright is not installed, 64 usage error.
 //
 // Playwright is resolved from $PLAYWRIGHT_DIR (a directory containing node_modules), then the

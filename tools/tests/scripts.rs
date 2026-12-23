@@ -1758,9 +1758,10 @@ fn overflow_check_over_cdp_keeps_a_rotating_sign_in_and_leaves_no_test_data() {
             .filter_map(|c| c.strip_prefix("sid="))
             .collect();
         if path.starts_with("/login") {
-            *s = Session { cookie: 1, token: 1, ended: false };
-            return page("localStorage.token = 1; localStorage.theme = 'light'; localStorage.cart = 'mine'")
-                .replacen("Set-Cookie: seen=1", "Set-Cookie: sid=1; Path=/; HttpOnly", 1);
+            let n = s.cookie.max(s.token) + 10;
+            *s = Session { cookie: n, token: n, ended: false };
+            return page(&format!("localStorage.token = {n}; localStorage.theme = 'light'; localStorage.cart = 'mine'"))
+                .replacen("seen=1", &format!("sid={n}; Path=/; HttpOnly"), 1);
         }
         if path.starts_with("/app") {
             if s.ended || sent != [s.cookie.to_string()] {
@@ -1771,7 +1772,7 @@ fn overflow_check_over_cdp_keeps_a_rotating_sign_in_and_leaves_no_test_data() {
             let body = "localStorage.size = innerWidth; \
                 fetch('/renew?' + localStorage.token).then((r) => r.text()).then((t) => { \
                 if (t) { localStorage.token = t; document.title = 'app' } else location = '/signin' })";
-            return page(body).replacen("seen=1", &format!("sid={}; Path=/; HttpOnly", s.cookie), 1);
+            return page(body).replacen("seen=1", &format!("sid={}; Path=/; HttpOnly; Max-Age=86400", s.cookie), 1);
         }
         if let Some(token) = path.strip_prefix("/renew?") {
             s.ended |= token != s.token.to_string();
@@ -1856,6 +1857,24 @@ fn overflow_check_over_cdp_keeps_a_rotating_sign_in_and_leaves_no_test_data() {
     visit("/app", "GET /renew?");
     let width = |file: &str| fs::read(shots.join(file)).unwrap()[16..20].try_into().map(u32::from_be_bytes).unwrap();
     assert_eq!([width("app-360-light-x1.png"), width("app-1024-light-x1.png")], [720, 1024]);
+    // a new sign-in in a tab of the profile while a sweep runs stays the profile's
+    visit("/login", "GET /login");
+    visit("/state", "GET /kept?");
+    seen.lock().unwrap().clear();
+    std::thread::scope(|scope| {
+        let swept = scope.spawn(|| sweep("/app", &["--theme-set", theme, "--widths", "360,390", "--wait", "3000"]));
+        let from = std::time::Instant::now();
+        while last("GET /renew?").is_none() {
+            assert!(from.elapsed() < std::time::Duration::from_secs(20), "the sweep never loads the app");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        visit("/login", "GET /login");
+        let out = text(&swept.join().unwrap().unwrap());
+        assert!(out.contains("summary: 2 clean cell(s), 0 "), "{out}");
+    });
+    visit("/app", "GET /renew?");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(last("GET /signin"), None, "the new sign-in is overwritten");
     // signed out: the sign-in page is no clean cell of the app
     visit("/login", "GET /login");
     visit("/renew?0", "GET /renew?0");
