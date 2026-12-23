@@ -70,7 +70,7 @@
 #                           not, after adding a line for it to memory/history.md when none names it (and that file's
 #                           line to MEMORY.md); keeps an archive whose line cannot be written, one moved or changed in
 #                           the last 5 minutes (next run), one whose close left an open row on 02_tasks.md that is on no
-#                           board now (it prints the rows to put back) and a Claude config folder a live process uses or, without
+#                           board now (it prints the rows and notes to put back) and a Claude config folder a live process uses or, without
 #                           /proc, may use; prints the tracked paths to commit, then the state folder it ran on (the
 #                           guard looks for that line). `--close` first ends old boards: open rows go to 02_tasks.md, the
 #                           files named after their finished tasks to a new archive; the running board, which the leader
@@ -1034,10 +1034,11 @@ prune_archives() {
       echo "COST-22 archived workspace: $dir $(( ${before:-0} / 1024 )) MB — delete it (end-clean --fix or prune-archives)"
       left=$((left + 1)); status=1; continue
     fi
-    if lost=$("$(dirname "$0")/tool" snippet lost-rows "$dir" "$state" 2>/dev/null); [ -n "$lost" ]; then
-      echo "COST-22 kept $dir: open rows its close left on 02_tasks.md are on no board now, as after an older copy of the board is written over it; add these lines to $state/workspace/02_tasks.md above its \`## Notes\`, with the status \`dropped\` for a task that is over, then run this again:$lost"
+    if ! lost=$("$(dirname "$0")/tool" snippet lost-rows "$dir" "$state" 2>/dev/null) && [ -n "$lost" ]; then
+      echo "COST-22 kept $dir: open rows its close left on 02_tasks.md are on no board now: an older copy of the board was written over it, or they were taken off by hand. Add these rows to $state/workspace/02_tasks.md above its \`## Notes\`, with the status \`dropped\` for a task that is over, was split or has another row now, then run this again:$lost"
       left=$((left + 1)); status=1; continue
     fi
+    [ -z "$lost" ] || echo "COST-22 $dir goes, and notes its close put on 02_tasks.md are on no board now; put back what still holds:$lost"
     if ! digest_entry "$dir" "$history"; then
       echo "COST-22 kept $dir: $history cannot be written, so nothing would name the batch"
       left=$((left + 1)); status=1; continue

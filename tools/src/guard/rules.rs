@@ -2855,6 +2855,10 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
         if resumes_workflow(data)? {
             return Ok(());
         }
+        if let Some(size) = drain_denied(data)? {
+            out.deny(&DRAIN_REASON.replace("{k}", &size.to_string()));
+            return Ok(());
+        }
         if let Some(board) = leftover_board(data, &root)? {
             out.deny(&leftover_reason(&root, &board));
             return Ok(());
@@ -2864,9 +2868,7 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
             out.deny(&fill(PRUNE_REASON, &[("left", &left), ("state", &state), ("bin", &team_bin())]));
             return Ok(());
         }
-        if let Some(size) = drain_denied(data)? {
-            out.deny(&DRAIN_REASON.replace("{k}", &size.to_string()));
-        } else if let Some(reason) = new_work_denied(data, &root)? {
+        if let Some(reason) = new_work_denied(data, &root)? {
             out.deny(&reason);
         }
         return Ok(());

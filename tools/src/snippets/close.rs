@@ -32,6 +32,9 @@ const BEFORE: &str = "before";
 /// The new board in `closing/` until the turn, and its twin: `next` differs from it once the turn is made.
 const NEXT: &str = "next";
 const TWIN: &str = "new";
+/// The twin once the turn is settled: the board as the close made it, which `missing` compares with the boards there are.
+const KEPT: &str = "board-at-close.md";
+const LOG: &str = "02_tasks-log.md";
 /// How the name of a board begins that a writer left while the close replaced it.
 const WRITTEN: &str = "02_tasks-before-close_";
 /// How the note of a row that took a new ID goes on; it keeps the files of the old ID in the workspace.
@@ -146,7 +149,10 @@ pub fn close_with(state: &Path, which: Option<&str>, before: &mut dyn FnMut(&Pat
     let boards = read_boards(&run.ws, false)?;
     if let Some(running) = run.running(which.or(begun.filter(|_| !turned)), &boards, &mut said)? {
         run.begin(&running, &boards, &mut said)?;
-        run.finish(state, &mut said)?;
+        // the board is replaced, so no later run says again what the close did to its rows
+        if let Err((code, why)) = run.finish(state, &mut said) {
+            return Err((code, said.iter().fold(why, |all, l| format!("{all}\nCOST-22 close: {l}"))));
+        }
     }
     Ok(said)
 }
@@ -258,14 +264,14 @@ impl Close<'_> {
         Err(why)
     }
 
-    /// After the turn: what the board was, left at `next` by the exchange, is called `before`, and the twin goes.
+    /// After the turn: what the board was, left at `next` by the exchange, is called `before`, and the twin takes its last name.
     fn settle(&mut self) -> Res<()> {
         let (next, twin) = (self.closing.join(NEXT), self.closing.join(TWIN));
         if next.symlink_metadata().is_ok() {
             self.change(&self.closing.join(BEFORE), |p| std::fs::rename(&next, p))?;
         }
         if twin.symlink_metadata().is_ok() {
-            self.change(&twin, |p| std::fs::remove_file(p))?;
+            self.change(&self.closing.join(KEPT), |p| std::fs::rename(&twin, p))?;
         }
         Ok(())
     }
@@ -275,13 +281,14 @@ impl Close<'_> {
     fn carried(&self) -> Res<()> {
         let board = self.ws.join(BOARD);
         let now = py::read_text_ignore(&board.to_string_lossy()).unwrap_or_default();
-        let missing = missing(&self.closing, &[now]);
-        if missing.is_empty() {
+        let log = py::read_text_ignore(&self.ws.join(LOG).to_string_lossy()).unwrap_or_default();
+        let missing = missing(&self.closing, &[now, log]);
+        if missing.rows.is_empty() && !missing.held {
             return Ok(());
         }
-        let why = "lacks open rows that this close left on it, as after an older copy of the board is written over it";
-        let how = format!("add these lines to it above its `## Notes` ({} holds their boards), then run this again", self.closing.display());
-        Err((1, format!("{} {why}; {how}:{missing}", board.display())))
+        let why = "lacks open rows or notes held for the user that this close left on it, as after an older copy of the board is written over it";
+        let how = format!("add these rows to it above its `## Notes` ({} holds their boards), with the status `dropped` for one taken off by hand, then run this again", self.closing.display());
+        Err((1, format!("{} {why}; {how}:{}", board.display(), missing.text())))
     }
 
     /// The running board's text with the open rows of each old board in a section above its first table, so that a row
@@ -290,13 +297,13 @@ impl Close<'_> {
         let base = running.unwrap_or("# Task board\n");
         let unread = |lines: String| (1, format!("nothing moved:{lines}"));
         let ran: Vec<&str> = running.unwrap_or("").lines().collect();
-        let mut taken: BTreeMap<String, (String, String)> = rows_of(which, running.unwrap_or(""))
+        let mut taken: BTreeMap<String, Taken> = rows_of(which, running.unwrap_or(""))
             .map_err(unread)?
             .into_iter()
-            .map(|r| (r.id, (r.task, ran[r.line].to_string())))
+            .map(|r| (r.id.clone(), Taken::of(&r, ran[r.line], which)))
             .collect();
         let mut used: String = old.iter().map(|(_, text)| text.as_str()).chain([base]).collect::<Vec<_>>().join("\n");
-        used.push_str(&py::read_text_ignore(&self.ws.join("02_tasks-log.md").to_string_lossy()).unwrap_or_default());
+        used.push_str(&py::read_text_ignore(&self.ws.join(LOG).to_string_lossy()).unwrap_or_default());
         for dir in ["", "qa-artifacts", ".task-base"] {
             used.push_str(&names(&self.ws.join(dir)).join("\n"));
         }
@@ -310,7 +317,7 @@ impl Close<'_> {
             let written = name.starts_with(WRITTEN);
             for row in rows.iter().filter(|_| written) {
                 let line = lines[row.line].trim();
-                if on_board(&taken, row).is_some_and(|read| read.trim() != line) {
+                if on_board(&taken, row).is_some_and(|there| there.line.trim() != line) {
                     let how = format!("{which} holds the row as the close read it: set there what changed");
                     said.push(format!("{} of {name} was written as `{line}` while the close replaced the board; {how}", row.id));
                 }
@@ -318,30 +325,31 @@ impl Close<'_> {
             let mut section = Section::default();
             for row in &open {
                 let mut line = lines[row.line].to_string();
-                let same = on_board(&taken, row).is_some();
-                if same && written {
+                let same = on_board(&taken, row);
+                if same.is_some() && written {
                     continue;
                 }
                 if let Some(why) = row.doubt() {
                     said.push(format!("{} of {name} goes on as an open row: {why}", row.id));
                     doubted = true;
                 }
+                if let Some(there) = same {
+                    let kept = "the row is not added again, its notes are";
+                    let other = there.other(row).map_or(String::new(), |why| format!("; {why}"));
+                    said.push(format!("{} of {name} is already on {} with the same text: {kept}{other}", row.id, there.from));
+                    continue;
+                }
                 match taken.get(&row.id) {
-                    Some(_) if same => {
-                        let kept = "the row is not added again, its notes are";
-                        said.push(format!("{} of {name} is already on {which} with the same text: {kept}", row.id));
-                        continue;
-                    }
                     Some(_) => {
                         let (id, new) = (&row.id, free_id(&row.id, &used));
                         used.push_str(&format!("\n{new}"));
                         line.replace_range(row.id_at..row.id_at + id.len(), &new);
                         notes.push_str(&format!("- {new} was {id} on {name}{EITHER} {id} may be of either task\n"));
                         said.push(format!("{id} of {name} is now {new} on {BOARD}"));
-                        taken.insert(new, (row.task.clone(), line.clone()));
+                        taken.insert(new, Taken::of(row, &line, name));
                     }
                     None => {
-                        taken.insert(row.id.clone(), (row.task.clone(), line.clone()));
+                        taken.insert(row.id.clone(), Taken::of(row, &line, name));
                     }
                 }
                 section.add(&lines, row, &line);
@@ -355,7 +363,7 @@ impl Close<'_> {
                 let body = body.join("\n");
                 let passing = key.as_ref().is_some_and(|k| board::LATEST.contains(&k.as_str())) || body.contains("phase0:");
                 let named = theirs.as_ref().is_some_and(|re| re.is_match(&body).unwrap_or(false));
-                let held = ["held for user", "held for the user"].iter().any(|h| body.to_lowercase().contains(h));
+                let held = held_for_user(&body);
                 let Some(text) = body.strip_prefix("- ") else { continue };
                 // a newer note of the running board would pass for the one that replaces it, so the key is not at its head
                 let last = newest.contains(&Some(n)) && (named || held);
@@ -373,6 +381,13 @@ impl Close<'_> {
                     notes.push_str(&format!("{note}\n"));
                     let key = key.as_deref().filter(|_| last);
                     said.extend(key.map(|key| format!("the last {key} note of {name} goes on in the notes of {BOARD}")));
+                }
+            }
+        }
+        for (name, text) in old.iter().filter(|_| which == ALL) {
+            for row in rows_of(name, text).map_err(unread)?.iter().filter(|r| r.finished()) {
+                if let Some((there, why)) = on_board(&taken, row).and_then(|t| Some((t, t.other(row)?))) {
+                    said.push(format!("{} of {} goes on as an open row, and {name} has it with the same text; {why}", row.id, there.from));
                 }
             }
         }
@@ -426,7 +441,13 @@ impl Close<'_> {
         let staying = self.staying(&left)?;
         let named = |id: &str| naming([id]).is_some_and(|re| re.is_match(&staying).unwrap_or(true));
         let (mut finished, mut open) = (BTreeSet::new(), 0);
+        let now = py::read_text_ignore(&self.ws.join(BOARD).to_string_lossy()).unwrap_or_default();
         for (name, text) in read_boards(&self.closing, true)? {
+            let lines: Vec<&str> = text.lines().collect();
+            for (at, line) in board_rows(&lines).maybe.iter().map(|&at| (at, lines[at].trim())).filter(|(_, l)| !now.contains(l)) {
+                let how = format!("not carried, as it is no task row for sure; put it on {BOARD} when it is an open task");
+                said.push(format!("{name} line {}: {how}: {line}", at + 1));
+            }
             let Ok(rows) = rows_of(&name, &text) else {
                 said.push(format!("nothing of closing/{name} moves: its rows cannot be read any more"));
                 open += 1;
@@ -538,6 +559,10 @@ impl Close<'_> {
     fn take(&mut self, from: &Path, to: &Path, begun: f64, name: &str, stay: &mut Vec<String>) -> Res<()> {
         let Ok(meta) = from.symlink_metadata() else { return Ok(()) };
         if !meta.is_dir() {
+            if to.symlink_metadata().is_ok() {
+                stay.push(format!("{name} (the archive has a file of that name)"));
+                return Ok(());
+            }
             if py::mtime_of(&meta).unwrap_or(0.0) > begun {
                 stay.push(format!("{name} (changed since the close began)"));
                 return Ok(());
@@ -565,9 +590,30 @@ fn newer_inside(dir: &Path, begun: f64) -> bool {
     })
 }
 
-/// The line of the row with the ID and the task text of `row` on the board that goes on.
-fn on_board<'a>(taken: &'a BTreeMap<String, (String, String)>, row: &Row) -> Option<&'a String> {
-    taken.get(&row.id).filter(|(task, _)| *task == row.task).map(|(_, line)| line)
+/// A row of the board that goes on, and the board it is from.
+struct Taken {
+    task: String,
+    line: String,
+    status: String,
+    from: String,
+}
+
+impl Taken {
+    fn of(row: &Row, line: &str, from: &str) -> Taken {
+        let status = row.status.clone().unwrap_or_default();
+        Taken { task: row.task.clone(), line: line.to_string(), status, from: from.to_string() }
+    }
+
+    /// What to say of the status of the same `row` on another board when it is not the one that stays.
+    fn other(&self, row: &Row) -> Option<String> {
+        let status = row.status.as_deref().unwrap_or("");
+        (status != self.status).then(|| format!("its status there is `{status}`, the one that stays is `{}`: set it if that is wrong", self.status))
+    }
+}
+
+/// The row with the ID and the task text of `row` on the board that goes on.
+fn on_board<'a>(taken: &'a BTreeMap<String, Taken>, row: &Row) -> Option<&'a Taken> {
+    taken.get(&row.id).filter(|there| there.task == row.task)
 }
 
 /// The rows of one board for the board that goes on, each under the header of its table.
@@ -603,38 +649,91 @@ fn wording(row: &Row, line: &str) -> String {
     format!("{}{}", &line[..row.id_at], &line[row.id_at + row.id.len()..])
 }
 
-/// The open rows of the board copies in `dir` (a `closing/` or the archive it became) that are rows of no text in
-/// `live`, as sections to paste into a board; empty when no row is missing. A row of a closed board whose ID the board
-/// that went on had for another task took a new one, so only its wording finds it.
-fn missing(dir: &Path, live: &[String]) -> String {
+/// What a close left on the board that is on no board now, to paste back.
+#[derive(Default)]
+struct Missing {
+    rows: String,
+    notes: String,
+    /// Whether one of the notes is held for the user.
+    held: bool,
+}
+
+impl Missing {
+    /// The rows as sections, and the notes apart, since a checklist item above the notes is no task row.
+    fn text(&self) -> String {
+        let how = if self.notes.is_empty() { "" } else { "\nCarried notes that are gone too, for its `## Notes`:\n" };
+        format!("{}{how}{}", self.rows, self.notes)
+    }
+}
+
+/// A row is there when `live` has its ID, its wording or an ID that adds a letter or a dash to its own; a row the close
+/// knew under that ID is another task, as is one with a new ID whose note is gone. An archive without `KEPT` is read from
+/// its copies.
+fn missing(dir: &Path, live: &[String]) -> Missing {
     let rows_in = |text: &str| -> Vec<(String, String)> {
         let lines: Vec<&str> = text.lines().collect();
-        board_rows(&lines).rows.iter().map(|r| (r.id.clone(), wording(r, lines[r.line]))).collect()
+        let rows = board_rows(&lines).rows.into_iter().filter(|r| r.status.is_some());
+        rows.map(|r| (r.id.clone(), wording(&r, lines[r.line]))).collect()
+    };
+    let read = |name: &str| std::fs::read(dir.join(name)).map(|b| String::from_utf8_lossy(&b).into_owned());
+    let copies: Vec<(String, String)> = names(dir)
+        .into_iter()
+        .filter_map(|n| Some((n.strip_prefix("running.").unwrap_or(&n).to_string(), read(&n).ok()?)))
+        .filter(|(n, _)| is_board(n))
+        .collect();
+    let ran = names(dir).into_iter().find(|n| n.starts_with("running."));
+    let was = ran.as_ref().and_then(|n| read(n).ok()).unwrap_or_default();
+    let made = [KEPT, TWIN].iter().find_map(|n| read(n).ok());
+    let boards = match &made {
+        Some(board) => vec![(ran.as_ref().map_or(BOARD, |n| &n["running.".len()..]).to_string(), board.clone())],
+        None => copies.clone(),
     };
     let here: Vec<(String, String)> = live.iter().flat_map(|text| rows_in(text)).collect();
-    let copy = |name: &str| String::from_utf8_lossy(&std::fs::read(dir.join(name)).unwrap_or_default()).into_owned();
-    let copies: Vec<String> = names(dir).into_iter().filter(|n| is_board(n.strip_prefix("running.").unwrap_or(n))).collect();
-    let ran: Vec<(String, String)> = copies.iter().filter(|n| n.starts_with("running.")).flat_map(|n| rows_in(&copy(n))).collect();
-    let mut out = String::new();
-    for name in &copies {
-        let text = copy(name);
+    let held_here: BTreeSet<(String, String)> = boards.iter().flat_map(|(_, text)| rows_in(text)).collect();
+    let knew: BTreeSet<String> = copies.iter().chain(&boards).flat_map(|(_, text)| rows_in(text)).map(|(id, _)| id).collect();
+    let says = |line: &str| live.iter().any(|text| text.lines().any(|l| l.trim_end() == line.trim_end()));
+    let mut out = Missing::default();
+    for (name, text) in &boards {
         let lines: Vec<&str> = text.lines().collect();
-        let Ok(rows) = task_rows(&text) else { continue };
-        let mut section = Section::default();
-        for row in rows.iter().filter(|r| !r.finished()) {
+        let mut sections: Vec<(&str, Section)> = Vec::new();
+        for row in board_rows(&lines).rows.iter().filter(|r| r.status.is_some() && !r.finished()) {
             let said = wording(row, lines[row.line]);
-            let renamed = !name.starts_with("running.") && ran.iter().any(|(id, text)| *id == row.id && *text != said);
-            if !here.iter().any(|(id, text)| *text == said || (!renamed && *id == row.id)) {
-                section.add(&lines, row, lines[row.line]);
+            let origin = lines.iter().find(|l| l.starts_with(&format!("- {} was ", row.id)) && l.contains(EITHER));
+            let part = |id: &str| id.strip_prefix(&row.id).is_some_and(|rest| rest.starts_with(|c: char| !c.is_ascii_digit()));
+            let there = here.iter().any(|(id, text)| match *id == row.id {
+                true => *text == said || origin.is_none_or(|note| says(note)),
+                false => (*text == said && !held_here.contains(&(id.clone(), said.clone()))) || (part(id) && !knew.contains(id)),
+            });
+            if there {
+                continue;
+            }
+            let from = lines[..row.line].iter().rev().find(|l| l.starts_with("## ")).and_then(|l| l.strip_prefix(CARRIED));
+            let from = from.unwrap_or(name);
+            if sections.last().is_none_or(|(last, _)| *last != from) {
+                sections.push((from, Section::default()));
+            }
+            sections.last_mut().expect("a section").1.add(&lines, row, lines[row.line]);
+        }
+        out.rows.extend(sections.iter().map(|(from, section)| section.under(from)));
+        for (kind, _, body) in note_blocks(&lines).iter().filter(|(_, _, body)| made.is_some() && body[0].starts_with("- ")) {
+            let note = body.join("\n");
+            if !was.contains(&note) && !says(body[0]) {
+                out.held |= *kind == Kind::Pinned || held_for_user(&note);
+                out.notes.push_str(&format!("{note}\n"));
             }
         }
-        out.push_str(&section.under(name.strip_prefix("running.").unwrap_or(name)));
     }
     out
 }
 
-/// `lost-rows <archive> <TEAM_STATE>`: prints the open rows of the boards a close left in the archive that are on no
-/// board of the workspace, of an unfinished close or of another archive, and fails then: a prune keeps that archive.
+fn held_for_user(note: &str) -> bool {
+    let note = note.to_lowercase();
+    ["held for user", "held for the user"].iter().any(|h| note.contains(h))
+}
+
+/// `lost-rows <archive> <TEAM_STATE>`: prints the open rows a close left on the board that are on no board of the
+/// workspace, of an unfinished close or of another archive, with the notes that went with them, and fails then: a prune
+/// keeps that archive. Where only notes are gone it prints them when one is held for the user, and does not fail.
 pub fn lost_rows(args: &[String]) -> i32 {
     let [archive, state] = args else { return 64 };
     let (archive, state) = (Path::new(archive), Path::new(state));
@@ -644,13 +743,15 @@ pub fn lost_rows(args: &[String]) -> i32 {
     let mut live = Vec::new();
     let others = names(state).into_iter().filter(|n| n == "workspace" || n == "closing" || n.starts_with("workspace_"));
     for dir in others.map(|n| state.join(n)).filter(|dir| dir != archive) {
-        for name in names(&dir).into_iter().filter(|n| is_board(n.strip_prefix("running.").unwrap_or(n))) {
+        for name in names(&dir).into_iter().filter(|n| is_board(n.strip_prefix("running.").unwrap_or(n)) || n == LOG) {
             live.push(String::from_utf8_lossy(&std::fs::read(dir.join(name)).unwrap_or_default()).into_owned());
         }
     }
     let missing = missing(archive, &live);
-    print!("{missing}");
-    i32::from(!missing.is_empty())
+    if !missing.rows.is_empty() || missing.held {
+        print!("{}", missing.text());
+    }
+    i32::from(!missing.rows.is_empty())
 }
 
 /// The next ID with the letters of `id` whose number nothing in `used` has.
