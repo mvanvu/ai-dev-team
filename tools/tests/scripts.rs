@@ -1078,3 +1078,588 @@ fn run_heavy_runs_nested_calls_inline_queues_in_order_and_warns_on_loop_scripts(
     assert_eq!(warned.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&warned.stderr).contains("COST-23"));
 }
+
+#[test]
+fn run_heavy_lets_held_slots_drain_for_an_aged_waiter() {
+    use std::os::unix::io::AsRawFd;
+    let t = Tmp::new();
+    let lock = t.path().join("heavy.lock");
+    let queue = t.path().join("heavy.lock.queue");
+    fs::create_dir_all(&queue).unwrap();
+    let holder = fs::File::create(&lock).unwrap();
+    // SAFETY: flock on a descriptor this test owns; it is released when `holder` drops
+    assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let me = std::process::id();
+    let behind_one_slot_waiter_of_age = |age: u64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        fs::write(queue.join(me.to_string()), format!("{} {me} 1\n", now - age)).unwrap();
+        script("run-heavy.sh")
+            .arg("true")
+            .current_dir(t.path())
+            .env("AI_DEV_TEAM_LOCK", &lock)
+            .env("AI_DEV_TEAM_SLOTS", "2")
+            .env("AI_DEV_TEAM_LOCK_WAIT", "2")
+            .env("AI_DEV_TEAM_KEEP_CHILDREN", "1")
+            .env("AI_DEV_TEAM_MIN_DISK_GB", "0")
+            .env("AI_DEV_TEAM_IO_MAX", "100")
+            .env("AI_DEV_TEAM_MIN_FREE_GB", "0")
+            .env_remove("AI_DEV_TEAM_HEAVY_HELD")
+            .output()
+            .unwrap()
+    };
+    let fresh = behind_one_slot_waiter_of_age(5);
+    assert_eq!(
+        fresh.status.code(),
+        Some(0),
+        "a waiter that cannot start yet leaves the free slot to others: {}",
+        String::from_utf8_lossy(&fresh.stderr)
+    );
+    let aged = behind_one_slot_waiter_of_age(300);
+    assert_eq!(aged.status.code(), Some(75), "an aged waiter is not overtaken");
+    assert!(String::from_utf8_lossy(&aged.stderr).contains("queued behind 1 earlier"));
+}
+
+#[test]
+fn run_heavy_sizes_slots_and_jobs_from_the_machine_not_from_local_md() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new();
+    let bin = t.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let real_path = std::env::var("PATH").unwrap();
+    let stub = |name: &str, body: &str| {
+        let p = bin.join(name);
+        fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    stub("nproc", "echo 16");
+    stub(
+        "awk",
+        concat!(
+            "case \"$1\" in\n",
+            "  '/^MemAvailable:/ {print'*) echo 1; exit ;;\n",
+            "  '/^MemTotal:/ {print'*) echo 'MemTotal: 67108864 kB' | PATH=\"$REAL_PATH\" awk \"$1\"; exit ;;\n",
+            "esac\n",
+            "PATH=\"$REAL_PATH\" exec awk \"$@\""
+        ),
+    );
+    fs::create_dir_all(t.path().join(".ai-dev-team")).unwrap();
+    fs::write(
+        t.path().join(".ai-dev-team/local.md"),
+        "---\nheavy_slots: 1\nheavy_workers: 77\nheavy_max_gb: 100\n---\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = script("run-heavy.sh")
+            .args(args)
+            .current_dir(t.path())
+            .env("PATH", format!("{}:{real_path}", bin.display()))
+            .env("REAL_PATH", &real_path)
+            .env("AI_DEV_TEAM_LOCK", t.path().join("heavy.lock"))
+            .env("AI_DEV_TEAM_LOCK_WAIT", "2")
+            .env("AI_DEV_TEAM_KEEP_CHILDREN", "1")
+            .env("AI_DEV_TEAM_MIN_DISK_GB", "0")
+            .env("AI_DEV_TEAM_IO_MAX", "100")
+            .env_remove("AI_DEV_TEAM_SLOTS")
+            .env_remove("AI_DEV_TEAM_JOBS")
+            .env_remove("AI_DEV_TEAM_MIN_FREE_GB")
+            .env_remove("AI_DEV_TEAM_MAX_GB")
+            .env_remove("CARGO_BUILD_JOBS")
+            .env_remove("AI_DEV_TEAM_HEAVY_HELD")
+            .output()
+            .unwrap();
+        text(&out)
+    };
+    let status = run(&["--status"]);
+    assert!(status.contains("slot 4/4: free"), "16 threads / 4: {status}");
+    assert_eq!(run(&["sh", "-c", "echo $CARGO_BUILD_JOBS"]).trim(), "4");
+}
+
+fn isolated_heavy(dir: &Path) -> Command {
+    let mut c = script("run-heavy.sh");
+    c.current_dir(dir)
+        .env("AI_DEV_TEAM_LOCK", dir.join("heavy.lock"))
+        .env("AI_DEV_TEAM_SLOTS", "1")
+        .env("AI_DEV_TEAM_LOCK_WAIT", "0")
+        .env("AI_DEV_TEAM_KEEP_CHILDREN", "1")
+        .env("AI_DEV_TEAM_MIN_DISK_GB", "0")
+        .env("AI_DEV_TEAM_IO_MAX", "100")
+        .env("AI_DEV_TEAM_MIN_FREE_GB", "0")
+        .env("HOME", dir)
+        .env_remove("PYTEST_ADDOPTS")
+        .env_remove("DART_TEST_CONFIG")
+        .env_remove("AI_DEV_TEAM_HEAVY_HELD");
+    c
+}
+
+fn hold_slot(dir: &Path) -> fs::File {
+    use std::os::unix::io::AsRawFd;
+    let holder = fs::File::create(dir.join("heavy.lock")).unwrap();
+    // SAFETY: flock on a descriptor the returned file owns; it is released when that file drops
+    assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX) }, 0);
+    holder
+}
+
+fn epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[test]
+fn run_heavy_fast_lane_takes_only_small_test_file_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new();
+    let bin = t.path().join("bin");
+    let vendor = t.path().join("vendor/bin");
+    for d in [&bin, &vendor, &t.path().join("test"), &t.path().join("integration_test"), &t.path().join("e2e")] {
+        fs::create_dir_all(d).unwrap();
+    }
+    for p in ["flutter", "dart", "npx", "pnpm", "yarn", "vitest", "jest", "pytest", "node", "cargo", "swift", "go", "playwright"]
+        .map(|n| bin.join(n))
+        .into_iter()
+        .chain([vendor.join("phpunit"), t.path().join("gradlew"), t.path().join("vitest")])
+    {
+        fs::write(&p, "#!/bin/sh\necho \"held=${AI_DEV_TEAM_HEAVY_HELD:-no} nice=$(nice)\"\nexit 3\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for f in [
+        "test/a_test.dart", "test/b_test.dart", "test/c_test.dart", "test/d_test.dart", "test/e_test.dart",
+        "test/f_test.dart", "test/a.test.ts", "test/test_a.py", "test/ATest.php", "test/helper.ts",
+        "integration_test/app_test.dart", "e2e/login.spec.ts",
+    ] {
+        fs::write(t.path().join(f), "x\n").unwrap();
+    }
+    fs::write(t.path().join("test/browser.test.ts"), "import { chromium } from 'playwright'\n").unwrap();
+    fs::create_dir_all(t.path().join("test/ui")).unwrap();
+    for (f, body) in [
+        ("test/ui/test_b.py", "def test_b(client):\n    pass\n"),
+        ("test/ui/conftest.py", "from playwright.sync_api import sync_playwright\n"),
+        ("test/test_page.py", "def test_title(\n    page: Page,\n):\n    pass\n"),
+        ("jest.unit.js", "module.exports = { testEnvironment: 'node' }\n"),
+        ("jest.browser.js", "module.exports = { preset: 'jest-puppeteer' }\n"),
+    ] {
+        fs::write(t.path().join(f), body).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let _holder = hold_slot(t.path());
+    let run = |line: &str, min_free: &str| {
+        isolated_heavy(t.path())
+            .args(line.split(' '))
+            .env("PATH", &path)
+            .env("AI_DEV_TEAM_MIN_FREE_GB", min_free)
+            .output()
+            .unwrap()
+    };
+    for line in [
+        "flutter test test/a_test.dart",
+        "flutter test --no-pub -j 2 -r expanded test/a_test.dart test/b_test.dart test/c_test.dart test/d_test.dart test/e_test.dart",
+        "dart test test/a_test.dart",
+        "npx vitest run --maxWorkers=8 test/a.test.ts",
+        "npx --no-install jest test/a.test.ts -t adds",
+        "pnpm exec vitest run test/a.test.ts",
+        "yarn jest --watchAll=false test/a.test.ts",
+        "pytest -q test/test_a.py::test_one",
+        "vendor/bin/phpunit --filter adds test/ATest.php",
+        "node --test test/a.test.ts",
+        "flutter test --reporter expanded --name adds --plain-name adds --update-goldens -j4 --timeout=2x test/a_test.dart",
+        "npx jest --runInBand --ci --config jest.unit.js test/a.test.ts",
+        "pytest -x -k one --tb=short -n 2 test/test_a.py",
+        "vendor/bin/phpunit --colors=never --testdox test/ATest.php",
+    ] {
+        let out = run(line, "0");
+        assert_eq!(out.status.code(), Some(3), "runs beside a held slot: {line}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(text(&out).contains("held=no"), "a heavy command inside it still queues: {line}");
+        assert!(!text(&out).contains("nice=0"), "low priority: {line}: {}", text(&out));
+    }
+    let mut wrong = Vec::new();
+    for line in [
+        "flutter test",
+        "flutter test test",
+        "flutter test test/a_test.dart test",
+        "flutter test test/a_test.dart test/b_test.dart test/c_test.dart test/d_test.dart test/e_test.dart test/f_test.dart",
+        "flutter test integration_test/app_test.dart",
+        "flutter test -d linux test/a_test.dart",
+        "flutter build apk",
+        "npx vitest run login",
+        "npx vitest run test/a.test.ts login",
+        "npx vitest related --run test/a.test.ts",
+        "npx vitest run --browser=chromium test/a.test.ts",
+        "npx vitest run test/browser.test.ts",
+        "npx vitest run test/helper.ts",
+        "npx vitest run test/missing.test.ts",
+        "npx jest --findRelatedTests test/a.test.ts",
+        "npx jest e2e/login.spec.ts",
+        "npx playwright test test/a.test.ts",
+        "yarn test test/a.test.ts",
+        "./vitest run test/a.test.ts",
+        "node test/a.test.ts",
+        "cargo test test/a.test.ts",
+        "swift test test/a.test.ts",
+        "go test test/a.test.ts",
+        "./gradlew test test/a.test.ts",
+        "sh -c true test/a.test.ts",
+        "npx jest --testPathPattern=. test/a.test.ts",
+        "npx jest --selectProjects=all test/a.test.ts",
+        "npx jest --unknown-flag=. test/a.test.ts",
+        "npx jest --config jest.browser.js test/a.test.ts",
+        "npx jest --config=missing.js test/a.test.ts",
+        "pytest --headed test/test_a.py",
+        "pytest --count=500 test/test_a.py",
+        "pytest test/test_page.py",
+        "pytest test/ui/test_b.py",
+        "flutter test --platform=chrome test/a_test.dart",
+    ] {
+        if run(line, "0").status.code() != Some(75) {
+            wrong.push(line);
+        }
+    }
+    for (config, body, line) in [
+        ("vitest.config.ts", "export default { test: { browser: { enabled: true } } }", "npx vitest run test/a.test.ts"),
+        ("package.json", "{ \"jest\": { \"preset\": \"jest-puppeteer\" } }", "npx jest test/a.test.ts"),
+        ("dart_test.yaml", "platforms: [chrome]", "dart test test/a_test.dart"),
+        ("pytest.ini", "[pytest]\naddopts = --browser chromium", "pytest test/test_a.py"),
+        ("phpunit.xml", "<extension class=\"Symfony\\Component\\Panther\\ServerExtension\"/>", "vendor/bin/phpunit test/ATest.php"),
+    ] {
+        let file = t.path().join(config);
+        fs::write(&file, body).unwrap();
+        if run(line, "0").status.code() != Some(75) {
+            wrong.push(config);
+        }
+        fs::write(&file, "plain\n").unwrap();
+        assert_eq!(run(line, "0").status.code(), Some(3), "a plain {config}: {line}");
+        fs::remove_file(&file).unwrap();
+    }
+    assert!(wrong.is_empty(), "must queue: {wrong:#?}");
+    if Path::new("/proc/meminfo").exists() {
+        assert_eq!(run("flutter test test/a_test.dart", "99999").status.code(), Some(75), "low RAM queues");
+    }
+}
+
+#[test]
+fn run_heavy_logs_waits_and_status_raises_the_alarm() {
+    let t = Tmp::new();
+    let log = t.path().join("heavy.lock.log");
+    let rows = || -> Vec<Vec<String>> {
+        fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| l.split('\t').map(str::to_owned).collect())
+            .collect()
+    };
+    let status = || {
+        let out = text(&isolated_heavy(t.path()).arg("--status").output().unwrap());
+        out.lines().find(|l| l.starts_with("last 60 min:")).unwrap().to_owned()
+    };
+    assert!(status().contains("waited 0 min, ran 0 min, wait share 0%"));
+
+    let ran = isolated_heavy(t.path()).args(["sh", "-c", "exit 4", "a\tb\nc"]).output().unwrap();
+    assert_eq!(ran.status.code(), Some(4));
+    let holder = hold_slot(t.path());
+    assert_eq!(isolated_heavy(t.path()).arg("true").output().unwrap().status.code(), Some(75));
+    let got = rows();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got.iter().all(|r| r.len() == 7 && r[5] == t.path().to_str().unwrap()), "{got:?}");
+    assert_eq!((got[0][3].as_str(), got[0][4].as_str(), got[0][6].as_str()), ("4", "slot", "sh -c exit 4 a b c"));
+    assert_eq!((got[1][3].as_str(), got[1][6].as_str()), ("75", "true"));
+
+    let now = epoch();
+    let queue = t.path().join("heavy.lock.queue");
+    let me = std::process::id();
+    let waiter = |age: u64| {
+        fs::write(queue.join(me.to_string()), format!("{} {me} 1\n", now - age)).unwrap();
+    };
+    let idle = || fs::remove_file(queue.join(me.to_string())).unwrap();
+    let starved = format!("{now}\t1500\t600\t0\tslot\t/p/two\tbuild all\n");
+
+    fs::write(&log, &starved).unwrap();
+    let past = status();
+    assert!(!past.contains("ALARM") && past.contains("waited 25 min, ran 10 min"), "nobody waits any more: {past}");
+    waiter(30);
+    let alarm = status();
+    assert!(alarm.contains("ALARM") && alarm.contains("held longest by build all [/p/two], 10 min"), "{alarm}");
+    fs::write(&log, format!("{now}\t0\t3600\t0\tfast\t/p/two\tquick\n{starved}")).unwrap();
+    assert!(status().contains("ALARM"), "fast runs hide no wait: {}", status());
+    fs::write(
+        &log,
+        format!("{}\t9000\t9000\t0\tslot\t/p/old\told\n{now}\t1100\t100\t0\tslot\t/p/one\tbuild\ntorn line\n", now - 4000),
+    )
+    .unwrap();
+    assert!(!status().contains("ALARM"), "under 20 minutes: {}", status());
+
+    let full = format!("{now}\t0\t3600\t0\tslot\t/p/two\tbuild\n").repeat(2);
+    fs::write(&log, &full).unwrap();
+    waiter(300);
+    assert!(!status().contains("ALARM"), "a 5 minute wait: {}", status());
+    waiter(1680);
+    let one = status();
+    assert!(one.contains("ALARM") && one.contains("longest current wait 28 min"), "one starved caller: {one}");
+    idle();
+    fs::write(&log, format!("{full}{}\t1800\t0\t75\tslot\t/p/one\tcheck\n", now - 60)).unwrap();
+    assert!(status().contains("1 gave up"), "{}", status());
+    fs::write(&log, format!("{full}{}\t1800\t0\t75\tslot\t/p/one\tcheck\n", now - 900)).unwrap();
+    assert!(!status().contains("ALARM"), "gave up long ago: {}", status());
+
+    let owner = t.path().join("heavy.lock.owner");
+    fs::remove_file(&log).unwrap();
+    let mut gone = Command::new("true").spawn().unwrap();
+    let gone_pid = gone.id();
+    gone.wait().unwrap();
+    for (pid, ran) in [(gone_pid, 0), (me, 40)] {
+        fs::write(&owner, format!("build  [/p/two, since 01:00:00]\n{pid}\n")).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2400);
+        fs::File::options().write(true).open(&owner).unwrap().set_modified(old).unwrap();
+        assert!(status().contains(&format!("ran {ran} min")), "owner pid {pid}: {}", status());
+    }
+    fs::write(&log, "").unwrap();
+    drop(holder);
+
+    let held = isolated_heavy(t.path()).args(["bash", "-c", "cat \"$AI_DEV_TEAM_LOCK.owner\""]).output().unwrap();
+    assert!(text(&held).starts_with("bash -c cat"), "{held:?}");
+    assert!(!owner.exists(), "the owner file goes with the slot");
+
+    fs::write(&log, "x\n".repeat(200_000)).unwrap();
+    let writers: Vec<_> = (0..6)
+        .map(|_| isolated_heavy(t.path()).env("AI_DEV_TEAM_LOCK_WAIT", "0").arg("true").spawn().unwrap())
+        .collect();
+    for mut w in writers {
+        w.wait().unwrap();
+    }
+    let kept = rows();
+    assert!(kept.len() <= 506, "bounded: {}", kept.len());
+    assert_eq!(kept.iter().filter(|r| r.len() == 7).count(), 6, "no line lost beside a trim");
+
+    fs::remove_file(&log).unwrap();
+    fs::create_dir(&log).unwrap();
+    let out = isolated_heavy(t.path()).args(["sh", "-c", "echo ok; exit 5"]).output().unwrap();
+    assert_eq!((out.status.code(), text(&out).as_str()), (Some(5), "ok\n"), "a failed log write changes nothing");
+}
+
+#[test]
+fn run_heavy_gives_every_caller_a_turn_whatever_its_slot_count() {
+    use std::time::{Duration, Instant};
+    let t = Tmp::new();
+    let done = t.path().join("done");
+    let call = |slots: &str, secs: &str| {
+        let out = isolated_heavy(t.path())
+            .args(["sleep", secs])
+            .env("AI_DEV_TEAM_SLOTS", slots)
+            .env("AI_DEV_TEAM_AGED", "1")
+            .env("AI_DEV_TEAM_LOCK_WAIT", "14")
+            .output()
+            .unwrap();
+        out.status.code()
+    };
+    std::thread::scope(|s| {
+        // Two agents of a 2-slot project whose commands overlap for as long as the others wait.
+        let stream = |delay: u64| {
+            let (call, done) = (&call, &done);
+            s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(delay));
+                let t0 = Instant::now();
+                let mut codes = Vec::new();
+                while !done.exists() && t0.elapsed() < Duration::from_secs(40) {
+                    codes.push(call("2", "4"));
+                }
+                codes
+            })
+        };
+        let streams = [stream(0), stream(2000)];
+        std::thread::sleep(Duration::from_millis(3000));
+        let small: Vec<_> = ["1", "1", "3"].map(|n| { let call = &call; s.spawn(move || (n, call(n, "0.2"))) }).into_iter().collect();
+        let small: Vec<_> = small.into_iter().map(|h| h.join().unwrap()).collect();
+        fs::write(&done, "").unwrap();
+        let streams: Vec<_> = streams.into_iter().flat_map(|h| h.join().unwrap()).collect();
+        assert!(small.iter().all(|(_, c)| *c == Some(0)), "{small:?}");
+        assert!(streams.iter().all(|c| *c == Some(0)), "{streams:?}");
+    });
+}
+
+fn wait_until(what: &str, ready: impl Fn() -> bool) {
+    let t0 = std::time::Instant::now();
+    while !ready() {
+        assert!(t0.elapsed().as_secs() < 30, "timed out: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+fn term(child: &std::process::Child) {
+    // SAFETY: signals a child this test started and has not reaped yet
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+}
+
+fn log_codes(dir: &Path) -> Vec<String> {
+    fs::read_to_string(dir.join("heavy.lock.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split('\t').nth(3).map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn run_heavy_logs_a_stopped_waiter_and_a_stopped_run() {
+    let t = Tmp::new();
+    let queue = t.path().join("heavy.lock.queue");
+    let started = t.path().join("started");
+    let mut runner = isolated_heavy(t.path())
+        .args(["bash", "-c", "touch started; sleep 60 & echo $! > pid; wait"])
+        .spawn()
+        .unwrap();
+    wait_until("the run starts", || started.exists() && t.path().join("pid").exists());
+    let mut waiter = isolated_heavy(t.path()).arg("true").env("AI_DEV_TEAM_LOCK_WAIT", "60").spawn().unwrap();
+    let ticket = queue.join(waiter.id().to_string());
+    wait_until("the waiter queues", || ticket.exists());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    term(&waiter);
+    assert!(!waiter.wait().unwrap().success());
+    assert!(!ticket.exists());
+    assert_eq!(log_codes(t.path()), ["143"], "the waiter");
+    term(&runner);
+    assert_eq!(runner.wait().unwrap().code(), Some(143));
+    assert_eq!(log_codes(t.path()), ["143", "143"], "the run");
+    assert!(!t.path().join("heavy.lock.owner").exists());
+    let sleeper = fs::read_to_string(t.path().join("pid")).unwrap();
+    let _ = Command::new("kill").arg(sleeper.trim()).stderr(Stdio::null()).status();
+}
+
+#[test]
+fn run_heavy_keeps_the_place_of_a_caller_that_reruns_after_exit_75() {
+    let t = Tmp::new();
+    let queue = t.path().join("heavy.lock.queue");
+    let rejoin = t.path().join("heavy.lock.rejoin");
+    let _holder = hold_slot(t.path());
+    let give_up = || {
+        let out = isolated_heavy(t.path()).args(["echo", "same"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(75));
+    };
+    give_up();
+    let left: Vec<_> = fs::read_dir(&rejoin).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    let first = epoch() - 200;
+    fs::write(&left[0], format!("{first}\n")).unwrap();
+    let mut callers: Vec<_> = [["echo", "same"], ["echo", "same"], ["echo", "other"]]
+        .iter()
+        .map(|args| isolated_heavy(t.path()).args(args).env("AI_DEV_TEAM_LOCK_WAIT", "60").spawn().unwrap())
+        .collect();
+    let arrival = |id: u32| -> Option<u64> {
+        fs::read_to_string(queue.join(id.to_string())).ok()?.split(' ').next()?.parse().ok()
+    };
+    wait_until("all three queue", || callers.iter().all(|c| arrival(c.id()).is_some()));
+    let got: Vec<u64> = callers.iter().map(|c| arrival(c.id()).unwrap()).collect();
+    for c in &mut callers {
+        term(c);
+        c.wait().unwrap();
+    }
+    assert_eq!(got[..2].iter().filter(|a| **a == first).count(), 1, "one rerun takes the place: {got:?}");
+    assert!(got[2] > first, "another command starts fresh: {got:?}");
+
+    give_up();
+    let left = fs::read_dir(&rejoin).unwrap().next().unwrap().unwrap().path();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(900);
+    fs::write(&left, format!("{first}\n")).unwrap();
+    fs::File::options().write(true).open(&left).unwrap().set_modified(old).unwrap();
+    give_up();
+    let kept = fs::read_dir(&rejoin).unwrap().next().unwrap().unwrap().path();
+    assert_ne!(fs::read_to_string(kept).unwrap().trim(), first.to_string(), "an old place expires");
+}
+
+#[test]
+fn run_heavy_bounds_live_fast_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new();
+    let bin = t.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for (name, body) in [("nproc", "echo 4"), ("pytest", "touch \"up.$$\"; n=0; while [ ! -e stop ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done")] {
+        fs::write(bin.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(t.path().join("test_a.py"), "x\n").unwrap();
+    let _holder = hold_slot(t.path());
+    let fast = || {
+        let mut c = isolated_heavy(t.path());
+        c.args(["pytest", "test_a.py"])
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
+        c
+    };
+    let up = || {
+        fs::read_dir(t.path())
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("up."))
+            .count()
+    };
+    let mut live = Vec::new();
+    for n in 1..=2 {
+        live.push(fast().spawn().unwrap());
+        wait_until("a fast run starts", || up() == n);
+    }
+    let mut third = fast().spawn().unwrap();
+    wait_until("the third run queues or starts", || up() == 3 || third_done(t.path()));
+    fs::write(t.path().join("stop"), "").unwrap();
+    assert_eq!(third.wait().unwrap().code(), Some(75), "4 threads allow 2 fast runs");
+    for mut c in live {
+        assert_eq!(c.wait().unwrap().code(), Some(0));
+    }
+    assert_eq!(fast().output().unwrap().status.code(), Some(0), "ended runs free their places");
+}
+
+fn third_done(dir: &Path) -> bool {
+    log_codes(dir).iter().any(|c| c == "75")
+}
+
+#[test]
+fn run_heavy_without_flock_queues_in_order() {
+    let t = Tmp::new();
+    let bin = t.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    for name in [
+        "bash", "sh", "env", "nproc", "awk", "sed", "grep", "cat", "date", "mkdir", "mv", "rm", "ls", "sleep", "stat", "tr",
+        "cut", "head", "sort", "dirname", "df", "timeout", "nice", "tail", "wc", "touch", "cksum", "git", "true",
+    ] {
+        let real = path.split(':').map(|d| Path::new(d).join(name)).find(|p| p.exists());
+        std::os::unix::fs::symlink(real.unwrap_or_else(|| panic!("no {name}")), bin.join(name)).unwrap();
+    }
+    let call = |args: &[&str], wait: &str| {
+        let mut c = isolated_heavy(t.path());
+        c.args(args).env("PATH", &bin).env("AI_DEV_TEAM_LOCK_WAIT", wait);
+        c
+    };
+    assert_eq!(call(&["sh", "-c", "exit 6"], "0").output().unwrap().status.code(), Some(6));
+    assert!(!t.path().join("heavy.lock.d").exists(), "released");
+    assert!(!t.path().join("heavy.lock.owner").exists());
+
+    let queue = t.path().join("heavy.lock.queue");
+    let me = std::process::id();
+    fs::write(queue.join(me.to_string()), format!("1 {me} 1\n")).unwrap();
+    let behind = call(&["true"], "0").output().unwrap();
+    assert_eq!(behind.status.code(), Some(75), "an earlier live waiter goes first");
+    fs::remove_file(queue.join(me.to_string())).unwrap();
+
+    let dir = t.path().join("heavy.lock.d");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("pid"), format!("{me}\n")).unwrap();
+    assert_eq!(call(&["sh", "-c", "true"], "0").output().unwrap().status.code(), Some(75), "held");
+    let mut gone = Command::new("true").spawn().unwrap();
+    let gone_pid = gone.id();
+    gone.wait().unwrap();
+    fs::write(dir.join("pid"), format!("{gone_pid}\n")).unwrap();
+    assert_eq!(call(&["sh", "-c", "exit 0"], "10").output().unwrap().status.code(), Some(0), "a gone holder's lock is broken");
+    assert_eq!(log_codes(t.path()), ["6", "75", "75", "0"]);
+}
+
+#[test]
+fn run_heavy_warns_on_a_shell_chain_of_heavy_commands() {
+    let t = Tmp::new();
+    let warned = |script: &str| {
+        let out = isolated_heavy(t.path()).args(["bash", "-c", script]).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "warning only: {script}");
+        String::from_utf8_lossy(&out.stderr).contains("COST-23")
+    };
+    assert!(warned("true scripts/ci.sh > a.log 2>&1; true && true flutter test --no-pub"));
+    assert!(warned("true cargo build\ntrue cargo test"));
+    assert!(!warned("true; true flutter test --no-pub > test.log"));
+    assert!(!warned("true && echo done"));
+}
