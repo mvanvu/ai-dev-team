@@ -19,13 +19,25 @@ fn strip_marks(s: &str) -> &str {
     s.trim_matches(|c| c == '*' || c == '`' || c == ' ')
 }
 
-/// (finished, unfinished) task rows of a board, over its tables with ID and Status above the notes.
+/// (finished, unfinished) task rows of a board, wherever they stand on it.
 pub fn row_counts(text: &str) -> (usize, usize) {
-    let lines: Vec<&str> = text.lines().take_while(|l| l.trim() != "## Notes").collect();
-    let rows = board_rows(&lines).rows;
-    let finished = rows.iter().filter(|r| r.finished()).count();
-    (finished, rows.iter().filter(|r| r.status.is_some()).count() - finished)
+    let (finished, open, doubts) = row_states(text);
+    (finished, open + doubts.len())
 }
+
+/// The finished rows and the plainly open ones of a board, and each row that is neither, as `<ID> (<why>)`.
+pub fn row_states(text: &str) -> (usize, usize, Vec<String>) {
+    let lines: Vec<&str> = text.lines().collect();
+    let rows: Vec<Row> = board_rows(&lines).rows.into_iter().filter(|r| r.status.is_some()).collect();
+    let doubts: Vec<String> = rows.iter().filter_map(|r| Some(format!("{} ({})", r.id, r.doubt()?))).collect();
+    let finished = rows.iter().filter(|r| r.finished()).count();
+    (finished, rows.len() - finished - doubts.len(), doubts)
+}
+
+/// What to do with a row `Row::doubt` names.
+pub const DOUBT_FIX: &str = "set the Status cell of each to `done`, `cancelled`, `dropped` or `merged` when the task is \
+    over (a commit may follow, `done (3ba68cbe)`), else to one that opens with `todo`, `in progress`, `review`, `fix`, \
+    `blocked`, `waiting` or `held`; in a row whose cells do not fit, write a `|` inside a cell as `\\|`";
 
 /// A second board file of a workspace, by its name.
 pub fn is_second_board(name: &str) -> bool {
@@ -58,26 +70,60 @@ pub(super) struct Row {
     pub header: usize,
     /// Lower case, empty when the row's cells do not fit the header; None when the table has no Status column.
     pub status: Option<String>,
+    pub fits: bool,
 }
 
 fn over(word: &str) -> bool {
     ["done", "dropped", "merged"].contains(&word) || word.starts_with("cancel")
 }
 
+/// The first word of a status that says the task is open.
+const OPEN: [&str; 14] =
+    ["todo", "in", "review", "reviewed", "fix", "blocked", "waiting", "held", "pending", "qc", "open", "wip", "doing", "ready"];
+
+fn words(status: &str) -> impl Iterator<Item = &str> {
+    status.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty())
+}
+
+/// The commit a finished row names in brackets, a branch name before it at most: `3ba68cbe`, `master 3ba68cbe`.
+fn names_commit(bracket: &str) -> bool {
+    let hash = |w: &str| (7..=40).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_hexdigit());
+    // a word that says the work is not over is no branch name
+    let state = [
+        "pending", "held", "hold", "wip", "todo", "open", "blocked", "waiting", "unfinished", "partial", "failed", "reverted",
+        "not", "no",
+    ];
+    match bracket.split_whitespace().collect::<Vec<_>>()[..] {
+        [commit] => hash(commit),
+        [branch, commit] => hash(commit) && !state.contains(&branch),
+        _ => false,
+    }
+}
+
 impl Row {
-    fn words(&self) -> impl Iterator<Item = &str> {
-        self.status.as_deref().unwrap_or("").split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty())
-    }
-    /// The status says nothing but that the task is over: `done (push held)` and `merged unfinished` are open.
+    /// The status says nothing but that the task is over, a commit in brackets aside: `done (push held)` and
+    /// `merged unfinished` are open.
     pub fn finished(&self) -> bool {
-        self.words().next().is_some() && self.words().all(over)
+        let status = self.status.as_deref().unwrap_or("");
+        let said = match status.strip_suffix(')').and_then(|s| s.rsplit_once('(')) {
+            Some((said, bracket)) if names_commit(bracket) => said,
+            _ => status,
+        };
+        words(said).next().is_some() && words(said).all(over)
     }
-    /// Why the row counts as open though its status opens like a finished one, or its cells do not fit.
+    /// Why the row counts as open though it may be over: its cells do not fit, or its status opens like a finished one
+    /// and says more, or opens with no word of an open one.
     pub fn doubt(&self) -> Option<String> {
-        match self.status.as_deref() {
-            Some("") => Some("its cells do not fit the table header".into()),
-            Some(status) if !self.finished() && self.words().next().is_some_and(over) => {
-                Some(format!("its status `{status}` says more than done, cancelled, dropped or merged"))
+        let status = self.status.as_deref()?;
+        if !self.fits {
+            return Some("its cells do not fit the table header".into());
+        }
+        match words(status).next() {
+            Some(first) if over(first) && !self.finished() => {
+                Some(format!("its status `{status}` says more than that the task is over"))
+            }
+            Some(first) if !over(first) && !OPEN.contains(&first) => {
+                Some(format!("its status `{status}` does not say whether the task is over"))
             }
             _ => None,
         }
@@ -89,7 +135,7 @@ impl Row {
 pub(super) struct Rows {
     pub rows: Vec<Row>,
     pub has_status: bool,
-    pub unread: Vec<(usize, &'static str)>,
+    pub unread: Vec<(usize, String)>,
 }
 
 /// The cells of a table line, each with where it begins.
@@ -123,57 +169,114 @@ fn checklist_item(line: &str) -> bool {
     item.is_some_and(|rest| ["[ ]", "[x]", "[X]"].iter().any(|b| rest.starts_with(b)))
 }
 
+/// The lines of the `## Notes` section, where a table line is a task row only when it fits a table of tasks.
+fn notes_of(lines: &[&str]) -> std::ops::Range<usize> {
+    let Some(notes) = lines.iter().position(|l| l.trim() == "## Notes") else { return 0..0 };
+    notes + 1..(notes + 1..lines.len()).find(|&i| lines[i].starts_with("## ")).unwrap_or(lines.len())
+}
+
+fn table_line(line: &str) -> bool {
+    line.trim_start().starts_with('|')
+}
+
+fn ruler(cells: &[(usize, &str)]) -> bool {
+    cells.iter().all(|(_, c)| c.chars().all(|c| "-: ".contains(c)))
+}
+
+/// Reads every table line of a board. One with no header of its own above it (a row added after other text, or among
+/// the notes) is a row of the last table with ID and Status when its cells fit that header; outside the notes any
+/// other such line is unread.
 pub(super) fn board_rows(lines: &[&str]) -> Rows {
+    let notes = notes_of(lines);
     let mut header: Option<(usize, Vec<String>)> = None;
+    let mut tasks: Option<(usize, Vec<String>)> = None;
+    let mut cut_off = false;
     let mut out = Rows { rows: Vec::new(), has_status: false, unread: Vec::new() };
     for (line, l) in lines.iter().enumerate() {
-        if !l.trim_start().starts_with('|') {
-            header = None;
-            if checklist_item(l) {
-                out.unread.push((line, "a checklist item, not a table row"));
+        let noted = notes.contains(&line);
+        if !table_line(l) {
+            (header, cut_off) = (None, false);
+            if checklist_item(l) && !noted {
+                out.unread.push((line, "a checklist item, not a table row".into()));
             }
             continue;
         }
         // an escaped pipe is cell text, and masking it keeps every position
         let masked = l.replace("\\|", "\0\0");
         let cells = cells(&masked);
-        let Some((at, head)) = &header else {
+        if header.is_none() && !cut_off {
             let head: Vec<String> = cells.iter().map(|(_, c)| strip_marks(c).to_lowercase()).collect();
-            out.has_status |= ["id", "status"].iter().all(|n| head.iter().any(|c| c == n));
-            if !head.iter().any(|c| c == "id") {
-                out.unread.push((line, "a table without an ID column"));
+            let has = |name: &str| head.iter().any(|c| c == name);
+            let ruled = lines.get(line + 1).is_some_and(|next| table_line(next) && ruler(&self::cells(next)));
+            if has("id") || ruled || tasks.is_none() {
+                if has("id") && has("status") {
+                    out.has_status = true;
+                    tasks = Some((line, head.clone()));
+                } else if !has("id") && !noted {
+                    let rows = "table lines under no header; put the header of their table, with the columns ID and Status, above them";
+                    out.unread.push((line, if ruled { "a table without an ID column" } else { rows }.into()));
+                }
+                header = Some((line, head));
+                continue;
             }
-            header = Some((line, head));
-            continue;
-        };
+            cut_off = true;
+        }
+        let Some((at, head)) = header.as_ref().or(tasks.as_ref()) else { continue };
         let column = |name: &str| head.iter().position(|c| c == name);
-        let ruler = cells.iter().all(|(_, c)| c.chars().all(|c| "-: ".contains(c)));
-        let Some(id_column) = column("id").filter(|_| !ruler) else { continue };
-        let Some((id_at, id)) = cells.get(id_column).and_then(|(at, c)| Some((at, task_id(c)?))).map(|(at, (i, id))| (at + i, id)) else {
-            out.unread.push((line, "no single task ID in the ID column"));
+        let Some(id_column) = column("id").filter(|_| !ruler(&cells)) else { continue };
+        let id = cells.get(id_column).and_then(|(at, c)| task_id(c).map(|(i, id)| (at + i, id)));
+        let fits = cells.len() == head.len();
+        let Some((id_at, id)) = id.filter(|_| fits || !cut_off) else {
+            let (has, of, from) = (cells.len(), head.len(), at + 1);
+            let how = "or repeat the header it belongs to above it";
+            match (noted, cut_off, fits) {
+                (true, ..) => {}
+                (_, false, _) => out.unread.push((line, "no single task ID in the ID column".into())),
+                (_, _, false) => out.unread.push((
+                    line,
+                    format!(
+                        "a line cut off from its table, with {has} cells where the header of line {from} has {of}; fix its \
+                         cells (a `|` inside a cell is written `\\|`), {how}"
+                    ),
+                )),
+                _ => out.unread.push((
+                    line,
+                    format!(
+                        "a line cut off from its table, with no single task ID in the ID cell of the header of line {from}; \
+                         give it one, {how}"
+                    ),
+                )),
+            }
             continue;
         };
-        let fits = cells.len() == head.len();
         let cell = |name: &str| Some(if fits { strip_marks(cells[column(name)?].1) } else { "" });
         let task = cell("task").filter(|t| !t.is_empty()).unwrap_or(l).to_string();
         let status = cell("status").map(str::to_lowercase);
-        out.rows.push(Row { id: id.to_string(), task, line, id_at, header: *at, status });
+        if status.is_some() || !noted {
+            out.rows.push(Row { id: id.to_string(), task, line, id_at, header: *at, status, fits });
+        }
     }
     out
 }
 
-/// The task rows of a board, when every table line and checklist item outside its `## Notes` section is one for sure;
-/// else those that are not, as `line <n>: <why>: <the line>`.
+/// The task rows of a board, when every table line and checklist item outside its notes is one for sure and a board
+/// with other text has a row; else the lines that are not, as `line <n>: <why>: <the line>`.
 pub(super) fn task_rows(text: &str) -> Result<Vec<Row>, Vec<String>> {
-    let mut lines: Vec<&str> = text.lines().collect();
-    if let Some(notes) = lines.iter().position(|l| l.trim() == "## Notes") {
-        let end = (notes + 1..lines.len()).find(|&i| lines[i].starts_with("## ")).unwrap_or(lines.len());
-        lines[notes + 1..end].fill("");
-    }
+    let lines: Vec<&str> = text.lines().collect();
     let Rows { rows, mut unread, .. } = board_rows(&lines);
     let (tasks, beside): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|r| r.status.is_some());
     let stray = beside.iter().filter(|r| !tasks.iter().any(|t| t.id == r.id));
-    unread.extend(stray.map(|r| (r.line, "a table without a Status column, and no row with a status has this ID")));
+    unread.extend(stray.map(|r| (r.line, "a table without a Status column, and no row with a status has this ID".into())));
+    if tasks.is_empty() && unread.is_empty() {
+        let notes = notes_of(&lines);
+        let prose = |(n, l): &(usize, &&str)| !(notes.contains(n) || l.trim().is_empty() || l.starts_with('#') || table_line(l));
+        let why = "no task row can be read on this board, and this line may be a task; write each task as a row of a \
+                   table with the columns ID and Status whose lines open with `|` (a file that holds no task is no \
+                   board: give it a name that does not open with 02_tasks)";
+        let mut found = lines.iter().enumerate().filter(prose).take(8).map(|(n, _)| n);
+        unread.extend(found.next().map(|n| (n, why.to_string())));
+        unread.extend(found.map(|n| (n, "another line of that board".to_string())));
+    }
     if unread.is_empty() {
         return Ok(tasks);
     }
@@ -306,7 +409,7 @@ pub fn compact_board(args: &[String]) -> i32 {
     let end = (notes + 1..lines.len())
         .find(|&i| lines[i].starts_with("## "))
         .unwrap_or(lines.len());
-    let Rows { rows, has_status, .. } = board_rows(&lines[..notes]);
+    let Rows { rows, has_status, .. } = board_rows(&lines);
     let blocks = note_blocks(&lines[notes + 1..end]);
     let names_open = naming(rows.iter().filter(|r| !r.finished()).map(|r| r.id.as_str()));
     let names = |body: &[&str]| {

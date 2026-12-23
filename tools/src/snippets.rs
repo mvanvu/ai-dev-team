@@ -8,7 +8,7 @@ mod procs;
 pub(crate) mod py;
 mod sessions;
 
-pub use board::{in_use, is_second_board, row_counts};
+pub use board::{in_use, is_second_board, row_counts, row_states, DOUBT_FIX};
 pub use close::{close, close_with};
 pub use lint::{lines_of, restating, HISTORY_COMMENT};
 

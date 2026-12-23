@@ -6,11 +6,12 @@
 //! task which no board left there names. What stays is printed.
 //!
 //! It may be killed between any two changes, and the next run goes on from what `closing/` holds: `running.<board |
-//! all>` is what the first run closed, `next` the new board, the other boards copies. The rename of `next` onto
-//! `02_tasks.md` is the turning point: before it nothing has moved and a run starts over, after it no open row is only
-//! on an old board, so there is no moment without a board and none with a row missing from the workspace.
+//! all>` is what the first run closed, `next` the new board, `before` a link to the board the turn replaces, the other
+//! boards copies. The rename of `next` onto `02_tasks.md` is the turning point: before it nothing has moved and a run
+//! starts over, after it no open row is only on an old board, so there is no moment without a board and none with a
+//! row missing from the workspace.
 
-use super::board::{self, is_second_board, naming, note_blocks, task_rows, Kind, Row};
+use super::board::{self, board_rows, is_second_board, naming, note_blocks, task_rows, Kind, Row, DOUBT_FIX};
 use crate::guard::{py, stamp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -20,6 +21,10 @@ type Boards = BTreeMap<String, String>;
 
 const BOARD: &str = "02_tasks.md";
 const ALL: &str = "all";
+/// The link in `closing/` to the board the turn replaces.
+const BEFORE: &str = "before";
+/// How the note of a row that took a new ID goes on; it keeps the files of the old ID in the workspace.
+const EITHER: &str = ": a note or file that says";
 /// The code of a run that a test stopped as a kill would, `closing/` left as it is.
 const STOPPED: i32 = 75;
 
@@ -140,7 +145,7 @@ impl Close<'_> {
 
     /// Removes what a run left before its turning point: copies only.
     fn drop_copies(&mut self, left: &[String]) -> Res<()> {
-        if let Some(foreign) = left.iter().find(|n| !(is_board(n) || *n == "next" || n.starts_with("running."))) {
+        if let Some(foreign) = left.iter().find(|n| !(is_board(n) || [BEFORE, "next"].contains(&n.as_str()) || n.starts_with("running."))) {
             return Err((1, format!("nothing moved: closing/{foreign} is not from this command; move it out of closing/")));
         }
         // `next` last: boards without it are past the turning point
@@ -176,6 +181,10 @@ impl Close<'_> {
         if let Some(only) = alone.filter(|n| which != ALL || (unread.is_empty() && !over(n))) {
             if only == BOARD {
                 said.push("nothing to close: one board, and `all` was not asked or no row of it is finished".into());
+                let doubts = board::row_states(&boards[only]).2;
+                if which == ALL && !doubts.is_empty() {
+                    said.push(format!("these rows count as open, though they may be over: {}; {DOUBT_FIX}", doubts.join(", ")));
+                }
             } else {
                 let from = self.ws.join(only);
                 self.change(&self.ws.join(BOARD), |p| std::fs::rename(from, p))?;
@@ -184,20 +193,21 @@ impl Close<'_> {
             return Ok(None);
         }
         if !unread.is_empty() {
-            let how = "make each a row of a table with the columns ID and Status, or move it under `## Notes`";
+            let how = "make each a row of a table with the columns ID and Status";
             return Err((1, format!("nothing moved: these lines may be tasks that no row stands for; {how}:{unread}")));
         }
         Ok(Some(which.to_string()))
     }
 
     /// Stages the new board and the copies, then turns: `next` becomes the board unless a board changed meanwhile.
-    /// A failure before the turn leaves no `closing/`.
+    /// The board it replaces stays linked as `before`, which shows a write that came in up to the turn; that board is
+    /// then put back. A failure before the turn leaves no `closing/`.
     fn begin(&mut self, which: &str, boards: &Boards, said: &mut Vec<String>) -> Res<()> {
         let running = boards.get(which).map(String::as_str);
         let old: Vec<(&String, &String)> = boards.iter().filter(|(n, _)| *n != which).collect();
         let next = self.merged(which, running, &old, said)?;
         let (closing, ws) = (self.closing.clone(), self.ws.clone());
-        let staged = closing.join("next");
+        let (staged, before, board) = (closing.join("next"), closing.join(BEFORE), ws.join(BOARD));
         let mut stage = || {
             self.change(&closing.join(format!("running.{which}")), |p| {
                 std::fs::create_dir_all(&closing)?;
@@ -207,12 +217,17 @@ impl Close<'_> {
             for (name, text) in &old {
                 self.change(&closing.join(name), |p| std::fs::write(p, text))?;
             }
-            self.change(&ws.join(BOARD), |p| {
-                let same = read_boards(&ws, false).is_ok_and(|now| now == *boards);
-                if same {
-                    std::fs::rename(&staged, p)?;
+            if !read_boards(&ws, false).is_ok_and(|now| now == *boards) {
+                return Ok(false);
+            }
+            let linked = self.change(&before, |p| Ok(std::fs::hard_link(&board, p).is_ok()))?;
+            self.change(&board, |p| {
+                std::fs::rename(&staged, p)?;
+                let written = linked && std::fs::read(&before).ok().as_deref() != boards.get(BOARD).map(String::as_bytes);
+                if written {
+                    std::fs::rename(&before, p)?;
                 }
-                Ok(same)
+                Ok(!written)
             })
         };
         let why = match stage() {
@@ -241,6 +256,7 @@ impl Close<'_> {
             used.push_str(&names(&self.ws.join(dir)).join("\n"));
         }
         let (mut tables, mut notes) = (String::new(), String::new());
+        let mut doubted = false;
         for (name, text) in old {
             let lines: Vec<&str> = text.lines().collect();
             let rows = rows_of(name, text).map_err(unread)?;
@@ -250,6 +266,7 @@ impl Close<'_> {
                 let mut line = lines[row.line].to_string();
                 if let Some(why) = row.doubt() {
                     said.push(format!("{} of {name} goes on as an open row: {why}", row.id));
+                    doubted = true;
                 }
                 match taken.get(&row.id) {
                     Some(task) if *task == row.task => {
@@ -261,7 +278,7 @@ impl Close<'_> {
                         let (id, new) = (&row.id, free_id(&row.id, &used));
                         used.push_str(&format!("\n{new}"));
                         line.replace_range(row.id_at..row.id_at + id.len(), &new);
-                        notes.push_str(&format!("- {new} was {id} on {name}: a note or file that says {id} may be of either task\n"));
+                        notes.push_str(&format!("- {new} was {id} on {name}{EITHER} {id} may be of either task\n"));
                         said.push(format!("{id} of {name} is now {new} on {BOARD}"));
                         taken.insert(new, row.task.clone());
                     }
@@ -289,6 +306,9 @@ impl Close<'_> {
                 }
             }
         }
+        if doubted {
+            said.push(format!("for the rows that go on as open though they may be over: {DOUBT_FIX}"));
+        }
         if tables.is_empty() && notes.is_empty() {
             return Ok(base.to_string());
         }
@@ -314,7 +334,7 @@ impl Close<'_> {
             }
             self.change(&board, |p| std::fs::remove_file(p))?;
         }
-        let staying = read_boards(&self.ws, true)?.into_values().collect::<Vec<_>>().join("\n");
+        let staying = self.staying(&left)?;
         let named = |id: &str| naming([id]).is_some_and(|re| re.is_match(&staying).unwrap_or(true));
         let (mut finished, mut open) = (BTreeSet::new(), 0);
         for (name, text) in read_boards(&self.closing, true)? {
@@ -349,6 +369,7 @@ impl Close<'_> {
         for path in moves {
             self.take(&self.ws.join(&path), &self.closing.join(&path), begun, &path, &mut stay)?;
         }
+        self.late(&mut stay)?;
         let history = py::read_text_ignore(&state.join("memory/history.md").to_string_lossy()).unwrap_or_default();
         let mut at = py::now();
         let archive = loop {
@@ -376,6 +397,42 @@ impl Close<'_> {
             said.push(format!("{unnamed} entries stay whose names are not UTF-8"));
         }
         Ok(())
+    }
+
+    /// A write to the replaced board through a handle opened before the turn shows on its link: that version then stays
+    /// in the workspace under a name of its own and is named.
+    fn late(&mut self, stay: &mut Vec<String>) -> Res<()> {
+        let before = self.closing.join(BEFORE);
+        if !before.exists() {
+            return Ok(());
+        }
+        let copy = [BOARD.to_string(), format!("running.{BOARD}")].iter().map(|n| self.closing.join(n)).find(|p| p.exists());
+        if copy.is_some_and(|copy| std::fs::read(copy).ok() == std::fs::read(&before).ok()) {
+            return self.change(&before, |p| std::fs::remove_file(p));
+        }
+        let name = format!("board-before-close_{}.md", stamp(py::now()));
+        self.change(&self.ws.join(&name), |p| std::fs::rename(&before, p))?;
+        let how = format!("copy the lines {BOARD} lacks from it");
+        stay.push(format!("{name} (the board as it was written while the close replaced it: {how})"));
+        Ok(())
+    }
+
+    /// What the workspace still says of tasks: the board that went on as it was before the close, the rows of the
+    /// board now with the notes of IDs that changed, and any other board whole. Another note carried over keeps no task there.
+    fn staying(&self, left: &[String]) -> Res<String> {
+        let was = left.iter().filter(|n| n.starts_with("running.")).map(|n| self.closing.join(n));
+        let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+        let mut staying: Vec<String> = was.filter_map(|p| std::fs::read(p).ok()).map(text).collect();
+        for (name, text) in read_boards(&self.ws, true)? {
+            if name == BOARD && task_rows(&text).is_ok() {
+                let lines: Vec<&str> = text.lines().collect();
+                staying.extend(board_rows(&lines).rows.iter().map(|r| lines[r.line].to_string()));
+                staying.extend(lines.iter().filter(|l| l.starts_with("- ") && l.contains(EITHER)).map(|l| l.to_string()));
+            } else {
+                staying.push(text);
+            }
+        }
+        Ok(staying.join("\n"))
     }
 
     /// Moves `from` to `to`, but for the files changed after the close began, which are the new batch's, and for what

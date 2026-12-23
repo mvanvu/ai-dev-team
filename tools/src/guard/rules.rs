@@ -1742,21 +1742,29 @@ pub const DIGEST_REASON: &str = concat!(
     "Write tool (format: dev-team `references/team-paths.md` §6), then send the report."
 );
 
-/// True when every task row of the workspace's boards is finished and there is at least one.
-fn batch_finished(root: &str) -> R<bool> {
+pub const DOUBT_REASON: &str = concat!(
+    "ai-dev-team leader guard (COST-22, dev-team Phase 6): no row of the boards is plainly open, but these rows do not ",
+    "read as finished, so the batch's digest entry is not asked for and nothing of it is cleaned: {rows}. On the board, ",
+    "{fix}. Then send the report."
+);
+
+/// Whether every task row of the workspace's boards is finished, with at least one, and the rows that alone stand
+/// against that: no row is plainly open, but the status of these does not read as finished.
+fn batch_finished(root: &str) -> R<(bool, Vec<String>)> {
     let ws = py::join_all(&[root, ".ai-dev-team", "workspace"]);
-    let mut finished = 0;
+    let (mut finished, mut doubts) = (0, Vec::new());
     for name in py::listdir(&ws)? {
         if name == "02_tasks.md" || is_second_board(&name) {
             let text = py::read_text_ignore(&py::join(&ws, &name)).map_err(|_| Fail)?;
-            let (done, open) = crate::snippets::row_counts(&text);
+            let (done, open, doubt) = crate::snippets::row_states(&text);
             if open > 0 {
-                return Ok(false);
+                return Ok((false, Vec::new()));
             }
             finished += done;
+            doubts.extend(doubt);
         }
     }
-    Ok(finished > 0)
+    Ok((finished > 0 && doubts.is_empty(), doubts))
 }
 
 const DIGEST: &str = "memory/history.md";
@@ -1975,13 +1983,16 @@ fn final_checks(data: &Data, root: &str, transcript: &str, out: &mut Out) -> R<b
     let kept = py::read_text(&counted).unwrap_or_default();
     let cleaned = kept.contains("ok:clean\n") || end_clean_ran(transcript, root)?;
     let written = kept.contains("ok:digest\n") || digest_written(root, transcript)?;
+    let (finished, doubts) = if written { (false, Vec::new()) } else { batch_finished(root)? };
     let reason = if team_chrome_running(root)? && may_block(data, "chrome", FINAL_MAX_BLOCKS)? {
         TEAM_CHROME_REASON.to_string()
     } else if !cleaned && may_block(data, "clean", FINAL_MAX_BLOCKS)? {
         fill(END_CLEAN_REASON, &[("bin", &team_bin()), ("root", root)])
     } else if left.is_some() && may_block(data, "board", FINAL_MAX_BLOCKS)? {
         leftover_reason(root, &left.unwrap_or_default())
-    } else if !written && batch_finished(root)? && may_block(data, "digest", FINAL_MAX_BLOCKS)? {
+    } else if !doubts.is_empty() && may_block(data, "doubt", FINAL_MAX_BLOCKS)? {
+        fill(DOUBT_REASON, &[("rows", &doubts.join(", ")), ("fix", crate::snippets::DOUBT_FIX)])
+    } else if finished && may_block(data, "digest", FINAL_MAX_BLOCKS)? {
         let board = py::join_all(&[&state, "workspace", "02_tasks.md"]);
         fill(DIGEST_REASON, &[("board", &board), ("history", &py::join(&state, DIGEST))])
     } else {

@@ -19,9 +19,10 @@
 //! session its `🔄` message makes the guard ask the launcher for a fresh session, and the hang-up state moves along.
 //! Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed, a final report (`🏁`)
 //! sent without the end-of-run `rule-checks.sh end-clean --fix` since the previous one (COST-22), one sent with every
-//! board row finished and `memory/history.md` not written since the previous one or a second board left that it does
-//! not name (COST-22), and a final report (`🏁`) while this project's team Chrome still runs (COST-5); each of these
-//! checks sends a report back at most three times, whatever its wording. A leader spawns no team agent while an
+//! board row finished and `memory/history.md` not written since the previous one, with rows left whose status does not
+//! read as finished or open, or with a second board left that it does not name (COST-22), and a final report (`🏁`)
+//! while this project's team Chrome still runs (COST-5); each of these checks sends a report back at most three
+//! times, whatever its wording. A leader spawns no team agent while an
 //! archive stands that no `prune-archives` or `end-clean --fix` run of the session on this project followed, or while
 //! an unfinished close or a second board nothing else uses is left, and nobody creates a second board file beside
 //! `02_tasks.md` or sets a test switch of the clean-up (COST-22). An `rm` whose path is not known before the
