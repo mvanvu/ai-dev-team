@@ -86,15 +86,15 @@ fn words(status: &str) -> impl Iterator<Item = &str> {
     status.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty())
 }
 
-/// The commit a finished row names in brackets, a branch name before it at most: `3ba68cbe`, `master 3ba68cbe`. Any
+/// The commits a finished row names in brackets, a branch name before each at most: `3ba68cbe`, `master 3ba68cbe`. Any
 /// other word there may say the work is not over (`unpushed`), so only a main branch or a name with `/` is one.
 fn names_commit(bracket: &str) -> bool {
     let hash = |w: &str| (7..=40).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_hexdigit());
-    match bracket.split_whitespace().collect::<Vec<_>>()[..] {
+    bracket.split(',').all(|part| match part.split_whitespace().collect::<Vec<_>>()[..] {
         [commit] => hash(commit),
         [branch, commit] => hash(commit) && (["master", "main", "develop", "trunk"].contains(&branch) || branch.contains('/')),
         _ => false,
-    }
+    })
 }
 
 impl Row {
@@ -191,17 +191,93 @@ fn says_status(cell: &str) -> bool {
     over(first) || (OPEN.contains(&first) && (first != "in" || cell.starts_with("in progress") || cell.starts_with("in review")))
 }
 
-/// Reads every table line of a board. One with no header of its own above it (a row added after other text, or among
-/// the notes) is a row of the latest table with ID and Status whose header its cells fit. Any other such line is unread
-/// outside the notes, and among them when it reads as a task: one ID in its ID cell, with a digit or beside a status.
+/// How the heading of a section begins that a close put on the board for the rows of another one.
+pub(super) const CARRIED: &str = "## Carried over from ";
+
+/// Whether each line stands in such a section.
+fn carried(lines: &[&str]) -> Vec<bool> {
+    let mut inside = false;
+    let mut at = |l: &&str| {
+        if l.starts_with("## ") {
+            inside = l.starts_with(CARRIED);
+        }
+        inside
+    };
+    lines.iter().map(|l| at(l)).collect()
+}
+
+fn names_of(cells: &[(usize, &str)]) -> Vec<String> {
+    cells.iter().map(|(_, c)| strip_marks(c).to_lowercase()).collect()
+}
+
+/// Whether a line that is no row may be a task all the same: it opens with an ID, and a cell after that reads as a
+/// status or stands empty where a table of `heads` has its Status. In a table of its own (`own`) a cell counts only
+/// when it says an open status and nothing else, so that a pasted list of findings passes.
+fn reads_as_task(line: &str, own: bool, heads: &[&Vec<String>]) -> bool {
+    let masked = line.replace("\\|", "\0\0");
+    let piped = table_line(&masked);
+    let text = masked.trim_start_matches(|c: char| ">-+ \t".contains(c));
+    let text = text.strip_prefix("* ").unwrap_or(text);
+    let cells: Vec<&str> = cells(text, table_line(text)).into_iter().map(|(_, c)| c).skip_while(|c| c.trim().is_empty()).collect();
+    if masked.matches('|').count() < 2 || cells.len() < 2 {
+        return false;
+    }
+    let id = cells[0].trim_start_matches(|c: char| "*`~[( \t".contains(c));
+    let id = &id[..id.find(|c: char| !(c.is_ascii_alphanumeric() || "_.-".contains(c))).unwrap_or(id.len())];
+    let after = cells[0].split_once(id).map_or("", |(_, after)| after);
+    let time = after.starts_with(':') && after[1..].starts_with(|c: char| c.is_ascii_digit());
+    if !id.starts_with(|c: char| c.is_ascii_alphanumeric()) || time {
+        return false;
+    }
+    let rest = &cells[1..];
+    let digit = id.bytes().any(|b| b.is_ascii_digit());
+    if own {
+        let open = |c: &&str| {
+            let cell = strip_marks(c).to_lowercase();
+            let first = words(&cell).next().unwrap_or("");
+            let more = cell.split_once(first).map_or("", |(_, more)| more).trim_start();
+            says_status(&cell) && !over(first) && (first == "in" || !more.starts_with(char::is_alphanumeric))
+        };
+        return digit && rest.iter().any(open);
+    }
+    let says = rest.iter().any(|c| says_status(c));
+    let alone = task_id(cells[0]).is_some();
+    if digit && (says || (alone && piped)) {
+        return true;
+    }
+    let split = || rest.iter().any(|c| c.contains('→') || c.contains("->"));
+    let unsaid = || {
+        heads.iter().any(|head| {
+            let left = head.iter().position(|c| c == "status").unwrap_or(0);
+            let right = (cells.len() + left).checked_sub(head.len()).unwrap_or(0);
+            [left, right].iter().any(|&at| at > 0 && cells.get(at).is_some_and(|c| c.trim().is_empty()))
+        })
+    };
+    let capitals = id.contains(['-', '_']) && !id.contains(|c: char| c.is_ascii_lowercase());
+    alone && (piped || id.bytes().any(|b| b.is_ascii_alphabetic()) && digit) && (says || split() || unsaid() || capitals)
+}
+
+/// Every table line of a board is a row or unread. One with no header of its own above it is a row of the latest table
+/// with ID and Status that its cells fit; a carried table takes no line from outside of its section while the board has
+/// another table, so that a close changes no reading. A line that only reads as a task is unread wherever it stands.
 pub(super) fn board_rows(lines: &[&str]) -> Rows {
     let notes = notes_of(lines);
+    let carried = carried(lines);
+    let tracks = |l: &str| {
+        let head = names_of(&cells(l, true));
+        table_line(l) && ["id", "status"].iter().all(|name| head.iter().any(|c| c == name))
+    };
+    let apart = lines.iter().zip(&carried).any(|(l, carried)| !carried && tracks(l.trim_start()));
+    // the lines that are no row and that no refusal names yet, each with whether a table of its own holds it
+    let mut loose: Vec<(usize, bool)> = Vec::new();
+    let mut told = false;
     let mut header: Option<(usize, Vec<String>)> = None;
     let mut tables: Vec<(usize, Vec<String>)> = Vec::new();
-    let (mut cut_off, mut below) = (false, false);
+    let (mut cut_off, mut below, mut owned) = (false, false, false);
     let mut out = Rows { rows: Vec::new(), has_status: false, unread: Vec::new() };
     for (line, l) in lines.iter().enumerate() {
         let noted = notes.contains(&line);
+        let near = || tables.iter().rev().filter(|(at, _)| !apart || carried[*at] == carried[line]);
         // an escaped pipe is cell text, and masking it keeps every position
         let masked = l.replace("\\|", "\0\0");
         let piped = table_line(l);
@@ -213,38 +289,48 @@ pub(super) fn board_rows(lines: &[&str]) -> Rows {
         let digit = |id: &str| id.bytes().any(|b| b.is_ascii_digit());
         // a row that lost its first pipe, right below a line of its table
         let bare = !piped && below && cells.len() > 1 && {
-            let heads = || header.iter().chain(tables.iter().filter(|_| header.is_none()));
-            heads().any(|(_, head)| id_in(head).is_some_and(|(_, id)| digit(id) || head.len() == cells.len()))
+            let heads = header.iter().chain(near().filter(|_| header.is_none()));
+            heads.into_iter().any(|(_, head)| id_in(head).is_some_and(|(_, id)| digit(id) || head.len() == cells.len()))
         };
         below = piped || bare;
         if !below {
-            (header, cut_off) = (None, false);
+            (header, cut_off, told) = (None, false, false);
             if checklist_item(l) && !noted {
                 out.unread.push((line, "a checklist item, not a table row".into()));
+            } else {
+                loose.push((line, false));
             }
             continue;
         }
         if header.is_none() && !cut_off {
-            let head: Vec<String> = cells.iter().map(|(_, c)| strip_marks(c).to_lowercase()).collect();
+            let head = names_of(&cells);
             let has = |name: &str| head.iter().any(|c| c == name);
             let ruled = lines.get(line + 1).is_some_and(|next| table_line(next) && ruler(&self::cells(next, true)));
-            if has("id") || ruled || tables.is_empty() {
+            if has("id") || ruled || near().next().is_none() {
                 if has("id") && has("status") {
                     out.has_status = true;
                     tables.push((line, head.clone()));
                 } else if !has("id") && !noted {
                     let rows = "table lines under no header; put the header of their table, with the columns ID and Status, above them";
                     out.unread.push((line, if ruled { "a table without an ID column" } else { rows }.into()));
+                    told = true;
+                } else if !has("id") && !ruled {
+                    loose.push((line, false));
                 }
+                owned = has("id") || ruled;
                 header = Some((line, head));
                 continue;
             }
             cut_off = true;
         }
-        let fitting = || tables.iter().rev().find(|(_, head)| head.len() == cells.len() && id_in(head).is_some());
-        let Some((at, head)) = header.as_ref().or_else(fitting).or(tables.last()) else { continue };
+        let fitting = || near().find(|(_, head)| head.len() == cells.len() && id_in(head).is_some());
+        let Some((at, head)) = header.as_ref().or_else(fitting).or_else(|| near().next()) else { continue };
         let column = |name: &str| head.iter().position(|c| c == name);
-        if column("id").is_none() || ruler(&cells) {
+        if ruler(&cells) {
+            continue;
+        }
+        if column("id").is_none() {
+            loose.extend((!told).then_some((line, owned)));
             continue;
         }
         let id = id_in(head);
@@ -265,7 +351,7 @@ pub(super) fn board_rows(lines: &[&str]) -> Rows {
                          put the header and ruler of its own table above a line that is no task"
                     ),
                 )),
-                (true, ..) => {}
+                (true, ..) => loose.push((line, !cut_off)),
                 (_, false, _) => out.unread.push((line, "no single task ID in the ID column".into())),
                 (_, _, false) => out.unread.push((
                     line,
@@ -289,8 +375,17 @@ pub(super) fn board_rows(lines: &[&str]) -> Rows {
         let status = cell("status").map(str::to_lowercase);
         if status.is_some() || !noted {
             out.rows.push(Row { id: id.to_string(), task, line, id_at, header: *at, status, fits });
+        } else {
+            loose.push((line, true));
         }
     }
+    let heads: Vec<&Vec<String>> = tables.iter().map(|(_, head)| head).collect();
+    let known = naming(out.rows.iter().filter(|r| r.status.is_some()).map(|r| r.id.as_str()));
+    let elsewhere = |l: &str| known.as_ref().is_some_and(|re| matches(re, l));
+    let tasks = loose.into_iter().filter(|&(line, own)| reads_as_task(lines[line], own, &heads) && !(own && elsewhere(lines[line])));
+    let why = "a line that reads as a task and is no row of a table with the columns ID and Status; put it into one whose \
+               lines open with `|`, its ID alone in the ID cell and a `|` inside a cell written `\\|`, or delete it when it is no task";
+    out.unread.extend(tasks.map(|(line, _)| (line, why.to_string())));
     out
 }
 
@@ -383,7 +478,7 @@ pub(super) fn note_blocks<'a>(lines: &'a [&'a str]) -> Vec<(Kind, Option<String>
         r"^- (?:\d\d:\d\d )?(?:(resume add|eta|presence|hand-off|resume|running)(?: add)?:|(TEAM_BIN)=)",
     );
     let pinned_re =
-        re(r"(?i)^- (?:\d\d:\d\d )?(phase0:|Needs your decision|waiting on user|held for user)");
+        re(r"(?i)^- (?:\d\d:\d\d )?(phase0:|Needs your decision|waiting on user|held for (?:the )?user)");
     let mut blocks = Vec::new();
     let mut i = 0;
     while i < lines.len() {
