@@ -444,12 +444,14 @@ impl Close<'_> {
         let staying = self.staying(&left)?;
         let named = |id: &str| naming([id]).is_some_and(|re| re.is_match(&staying).unwrap_or(true));
         let (mut finished, mut open) = (BTreeSet::new(), 0);
+        let mut doubtful = Vec::new();
         let now = py::read_text_ignore(&self.ws.join(BOARD).to_string_lossy()).unwrap_or_default();
         for (name, text) in read_boards(&self.closing, true)? {
             let lines: Vec<&str> = text.lines().collect();
             for (at, line) in board_rows(&lines).maybe.iter().map(|&at| (at, lines[at].trim())).filter(|(_, l)| !now.contains(l)) {
                 let how = format!("not carried, as it is no task row for sure; put it on {BOARD} when it is an open task");
-                said.push(format!("{name} line {}: {how}: {line}", at + 1));
+                let cut = line.char_indices().nth(160).map_or(line.to_string(), |(end, _)| format!("{}…", &line[..end]));
+                doubtful.push(format!("{name} line {}: {how}: {cut}", at + 1));
             }
             let Ok(rows) = rows_of(&name, &text) else {
                 said.push(format!("nothing of closing/{name} moves: its rows cannot be read any more"));
@@ -459,6 +461,8 @@ impl Close<'_> {
             open += rows.iter().filter(|r| !r.finished()).count();
             finished.extend(rows.into_iter().filter(Row::finished).map(|r| r.id));
         }
+        // first, so that the lines the leader has to act on stand last
+        said.splice(0..0, doubtful);
         let everything = open == 0 && left.iter().any(|n| n == "running.all");
         let begun = left.iter().find(|n| n.starts_with("running.")).or(left.first());
         let begun = begun.and_then(|n| py::getmtime(&self.closing.join(n).to_string_lossy()).ok()).unwrap_or(0.0);

@@ -2684,9 +2684,17 @@ fn a_line_that_is_surely_an_open_task_is_refused_and_a_doubtful_one_printed() {
         "- [x] T5 shipped\nT1 | done\ncat log | grep E0308 | wc -l\n- 10:41 T1 gate | green\n",
         "- 10:42 T1-r2: review\n- 10:43 T7 review: two findings\n1. [x] T5: todo list shipped\n### T5 the door (done)\n- T1: todo\n",
         "the statuses are: todo, done\n[1] see the plan\n",
+        "(2) X-1 review, commit abc → review_X-1.md\n(4) QC (sonnet) with qa/flows.md\nX-2 checked (review by opus) → qc/X-2.md\n",
     );
     let (code, out, _) = close_beside_run("test-quiet-line", &noted_board(quiet));
     assert!(code == 0 && !out.contains("02_tasks-old.md line"), "finished work and pasted output are not named: {out}");
+
+    let long = format!("- T5 fix the door: todo. {}\n", "é".repeat(300));
+    let text = noted_board(&long).replace("| T1 | parser | be | done", "| R1 | mail | be | todo | 0 |\n| T1 | parser | be | done");
+    let (code, out, _) = close_beside_run("test-long-line", &text);
+    let (doubtful, renamed) = (out.find("- T5 fix the door"), out.find("R1 of 02_tasks-old.md is now"));
+    assert!(code == 0 && doubtful.is_some() && doubtful < renamed, "what the leader must act on stands last: {code}: {out}");
+    assert!(out.contains("éé…") && !out.contains(&"é".repeat(160)), "a long line is cut: {out}");
 
     let open = noted_board("- [ ] T6 waits for the key\n").replace("\n\n## Notes", "\n| T6 | door | be | todo | 0 |\n\n## Notes");
     let (code, out, _) = close_beside_run("test-carried-line", &open);

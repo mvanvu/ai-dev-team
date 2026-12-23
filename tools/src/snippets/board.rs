@@ -326,11 +326,11 @@ fn reading(line: &str, at: &Loose, heads: &[&Vec<String>], ids: &[&str], names_r
 }
 
 /// Whether a line without a `|` may be an open task: it opens with a box that is not ticked, or with a number or the ID
-/// of no row and gives an open status after a mark or at its end. An entry of the timeline gives it at its end alone.
+/// of no row and has an open status alone between two marks or at its end. A timeline entry has it at its end only.
 fn says_open(line: &str, ids: &[&str]) -> bool {
     static OPENS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
         let id = r"^[^\p{Alphabetic}\p{N}]*(?:([01]\d|2[0-3]):[0-5]\d[^\p{Alphabetic}\p{N}]+)?([A-Za-z0-9][\w.-]*)(.*)$";
-        [r"^[\s>#*+-]*(\d+[.)]\s+)?(?:\[([^\w\]]?)\]\s|\[[xX]\]\s)?", id, r"\b(todo|wip|in progress)\b", r"\b(todo|wip|in progress)\W*$"].map(re)
+        [r"^[\s>#*+-]*(\(?\d+[.)]\s+)?(?:\[([^\w\]]?)\]\s|\[[xX]\]\s)?", id, r"\b(todo|wip|in progress)\b", r"\b(todo|wip|in progress)\W*$"].map(re)
     });
     let [mark, id, named, ends] = &*OPENS;
     let Ok(Some(marks)) = mark.captures(line) else { return false };
@@ -349,7 +349,11 @@ fn says_open(line: &str, ids: &[&str]) -> bool {
     let rest = rest.replace(" - ", ":").replace("->", ":");
     let said: Vec<&str> = rest.split([':', '(', ')', '[', ']', ',', ';', '—', '–', '→']).skip(1).filter(|s| !s.trim().is_empty()).collect();
     let last = said.len().saturating_sub(1);
-    said.iter().enumerate().any(|(n, s)| (!timed || n == last) && only_open(&[s])) || matches(if timed { ends } else { named }, &rest)
+    let whole = |part: &str| {
+        let part = part.trim_matches(|c: char| "*`_~. \t".contains(c));
+        ["in progress", "in review"].contains(&part) || (part != "in" && OPEN.contains(&part))
+    };
+    said.iter().enumerate().any(|(n, s)| (!timed || n == last) && whole(s)) || matches(if timed { ends } else { named }, &rest)
 }
 
 /// Whether a line under no header, read as a row of a table of `heads` wherever that stands, is an open task: true for sure,
