@@ -61,6 +61,9 @@
 #                           entries (`- HH:MM` with their indented lines) but the newest [keep] (default 40) and those
 #                           naming a task whose row is not done, and all but the newest resume / eta / presence /
 #                           hand-off / running / TEAM_BIN note; clean-task runs it
+#   board-open <TEAM_WS>    not a check, changes nothing: prints what a session that takes the run over needs of the
+#                           board: rows not finished, lines that may be tasks and are no row, standing notes, and the
+#                           timeline notes newer than the last `resume:` note
 #   prune-caches [repo]     COST-22   not a check: runs the package managers' own prune of entries no project uses
 #                           (pnpm store prune, uv cache prune, npm cache verify), each only when installed; skips
 #                           all while a team heavy command runs (an install outside run-heavy.sh is not seen);
@@ -904,6 +907,11 @@ compact_board() {
   "$(dirname "$0")/tool" snippet compact-board "$ws/02_tasks.md" "$ws/02_tasks-log.md" "$keep"
 }
 
+board_open() {
+  if [ ! -f "${1:-}/02_tasks.md" ]; then echo "usage: $0 board-open <TEAM_WS>" >&2; return 64; fi
+  "$(dirname "$0")/tool" snippet board-open "$1/02_tasks.md"
+}
+
 # A Claude config folder may be a live session's (a test that pointed CLAUDE_CONFIG_DIR into qa-artifacts): never
 # delete one.
 holds_claude_config() {
@@ -1333,6 +1341,7 @@ case "$check" in
   clean-task) clean_task ${@+"$@"} ;;
   end-clean) end_clean ${@+"$@"} ;;
   compact-board) compact_board ${@+"$@"} ;;
+  board-open) board_open ${@+"$@"} ;;
   prune-caches) prune_caches ${@+"$@"} ;;
   prune-archives) prune_archives ${@+"$@"} ;;
   worktree-base) worktree_base ${@+"$@"} ;;

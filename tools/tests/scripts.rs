@@ -601,6 +601,94 @@ fn compact_board_keeps_the_newest_timeline_entries_when_fewer_than_keep() {
     assert!(text(&out).contains("none to move"), "{}", text(&out));
 }
 
+fn board_open(ws: &Path) -> String {
+    let out = script("rule-checks.sh").arg("board-open").arg(ws).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    text(&out)
+}
+
+#[test]
+fn board_open_prints_the_open_rows_and_the_notes_a_resume_acts_on() {
+    let t = Tmp::new();
+    let ws = t.path();
+    let board = "\
+# Task board
+Plan: 02_plan.md, commits approved
+
+| ID | Task | Files | Status | Rounds |
+|---|---|---|---|---|
+| T1 | one | a | done (3ba68cbe) | 0 |
+| T2 | two | done | in progress | 1 |
+| T3 | three | b | done (push held) | 0 |
+| T4 | four | c | done (unverified: SEC-2) | 0 |
+| T5 | five | d | merged | 0 |
+
+T9 | lost row | todo
+
+## Notes
+- phase0: paths ok
+- TEAM_BIN=/opt/old
+- TEAM_BIN=/opt/new
+- 10:00 resume: old plan
+  old detail
+- 10:05 spawn T2
+- 10:06 bug candidate: empty export
+- 10:07 T2 blocked: needs user
+- 10:08 T2 worktree route: ../wt-t2
+- 10:09 Held for User: logo
+- verdict gate T1: ok
+- approvals: local commits yes
+- 11:00 resume: new plan
+  T2: developer, sonnet
+- eta: ~14:40
+- 11:20 T5 merged after the note
+";
+    fs::write(ws.join("02_tasks.md"), board).unwrap();
+    let out = board_open(ws);
+    for want in [
+        "Plan: 02_plan.md, commits approved",
+        "| ID | Task | Files | Status | Rounds |",
+        "| T2 | two |",
+        "| T3 | three |",
+        "| T4 | four |",
+        "T9 | lost row | todo",
+        "- phase0: paths ok",
+        "- TEAM_BIN=/opt/new",
+        "- 10:06 bug candidate: empty export",
+        "- 10:07 T2 blocked: needs user",
+        "- 10:08 T2 worktree route: ../wt-t2",
+        "- 10:09 Held for User: logo",
+        "- approvals: local commits yes",
+        "- 11:00 resume: new plan\n  T2: developer, sonnet",
+        "- eta: ~14:40",
+        "- 11:20 T5 merged after the note",
+        "3 open rows, 2 finished rows and 4 notes left out",
+    ] {
+        assert!(out.contains(want), "{want:?} missing in\n{out}");
+    }
+    for gone in ["| T1 |", "| T5 |", "/opt/old", "old plan", "old detail", "10:05", "verdict gate T1"] {
+        assert!(!out.contains(gone), "{gone:?} in\n{out}");
+    }
+    let newer = out.find("newer than the `resume:` note").unwrap();
+    assert!(newer < out.find("- 11:20").unwrap() && newer > out.find("- eta:").unwrap(), "{out}");
+    assert_eq!(fs::read_to_string(ws.join("02_tasks.md")).unwrap(), board);
+    assert_eq!(fs::read_dir(ws).unwrap().count(), 1);
+}
+
+#[test]
+fn board_open_without_a_resume_note_says_so_and_prints_the_newest_timeline() {
+    let t = Tmp::new();
+    let ws = t.path();
+    let notes: String = (10..30).map(|m| format!("- 09:{m} step {m}\n")).collect();
+    let board = format!("| ID | Status |\n|---|---|\n| T1 | fix |\n\n## Notes\n{notes}");
+    fs::write(ws.join("02_tasks.md"), board).unwrap();
+    let out = board_open(ws);
+    assert!(out.contains("no `resume:` note") && out.contains("- 09:29 step 29") && out.contains("- 09:20 step 20"), "{out}");
+    assert!(!out.contains("- 09:19") && out.contains("10 notes left out"), "{out}");
+    let missing = script("rule-checks.sh").arg("board-open").arg(ws.join("none")).output().unwrap();
+    assert_eq!(missing.status.code(), Some(64));
+}
+
 #[test]
 fn agent_context_finds_a_project_path_with_underscore_and_space() {
     let t = Tmp::new();
