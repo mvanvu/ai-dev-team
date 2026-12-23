@@ -1882,3 +1882,212 @@ fn run_heavy_warns_on_a_shell_chain_of_heavy_commands() {
     assert!(!warned("true; true flutter test --no-pub > test.log"));
     assert!(!warned("true && echo done"));
 }
+
+#[test]
+fn agent_context_and_run_cost_count_workflow_agents() {
+    let t = Tmp::new();
+    let proj = t.path().join("app");
+    fs::create_dir_all(&proj).unwrap();
+    let slug: String = proj
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let session = t.path().join("cfg/projects").join(&slug);
+    let run = session.join("s1/subagents/workflows/wf_1");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(session.join("s1.jsonl"), "{}\n").unwrap();
+    fs::write(run.join("journal.jsonl"), "{\"type\":\"launched\"}\n").unwrap();
+    fs::write(
+        run.join("agent-r1.jsonl"),
+        "{\"message\": {\"role\": \"assistant\", \"usage\": {\"input_tokens\": 1, \"cache_read_input_tokens\": 260000}}}\n",
+    )
+    .unwrap();
+    fs::write(
+        run.join("agent-r1.meta.json"),
+        "{\"description\": \"review:security\", \"agentType\": \"ai-dev-team:reviewer\"}",
+    )
+    .unwrap();
+    let call = |check: &str| {
+        text(
+            &script("rule-checks.sh")
+                .arg(check)
+                .arg(&proj)
+                .env("CLAUDE_CONFIG_DIR", t.path().join("cfg"))
+                .output()
+                .unwrap(),
+        )
+    };
+    let so = call("agent-context");
+    assert!(
+        so.starts_with("agent-context r1 260k turns=1 idle=0m workflow review:security HANDOVER\n"),
+        "{so}"
+    );
+    let so = call("run-cost");
+    assert!(so.contains("run-cost agent reviewer - review:security"), "{so}");
+}
+
+#[test]
+fn review_groups_split_a_large_diff_by_module() {
+    let t = Tmp::new();
+    let repo = t.path().join("repo");
+    let put = |path: &str, kb: usize| {
+        let file = repo.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, format!("{}\n", "x".repeat(99)).repeat(kb * 10)).unwrap();
+    };
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    put("README.md", 1);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "base"]);
+    let run = |args: &[&str]| {
+        let out = script("rule-checks.sh")
+            .arg("review-groups")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        text(&out)
+    };
+    let groups = |so: &str| -> Vec<Vec<String>> {
+        let line = so.lines().find(|l| l.starts_with('[')).unwrap_or_else(|| panic!("{so}"));
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|g| {
+                g["paths"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect()
+            })
+            .collect()
+    };
+
+    put("server/orders/api.rs", 90);
+    put("server/orders/my model.rs", 60);
+    put("package-lock.json", 900);
+    put(".ai-dev-team/workspace/05_review_T1.md", 900);
+    let so = run(&["4", "HEAD"]);
+    assert!(so.starts_with("review-groups: 1 group") && !so.contains('['), "{so}");
+
+    put("server/users/api.rs", 120);
+    put("web/orders/list.ts", 100);
+    put("web/users/list.ts", 80);
+    let so = run(&["4", "HEAD"]);
+    let got = groups(&so);
+    assert_eq!(
+        got,
+        [vec!["package-lock.json", "server/orders"], vec!["server/users"], vec!["web"]],
+        "{so}"
+    );
+    assert!(so.contains("scope: git diff HEAD "), "{so}");
+    assert_eq!(groups(&run(&["2", "HEAD"])).len(), 2, "never more than the cap");
+    for i in 0..9 {
+        put(&format!("lib/m{i}/a.rs"), 150);
+    }
+    assert_eq!(groups(&run(&["6", "HEAD"])).len(), 4, "at most four");
+
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "work"]);
+    let so = run(&["4", "HEAD~1..HEAD"]);
+    assert!(so.contains("scope: git diff HEAD~1..HEAD -- . ':(exclude).ai-dev-team'\n") && so.contains("[{"), "{so}");
+    let bad = script("rule-checks.sh")
+        .args(["review-groups", "4", "no-such-ref..HEAD"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+}
+
+/// Runs the final-review Workflow script with fake agents: `answer(label, prompt)` is a JavaScript function body.
+fn final_review(args: &str, answer: &str) -> Option<serde_json::Value> {
+    let harness = r#"
+const fs = require('fs')
+const [file, args, answer] = process.argv.slice(1)
+const AsyncFunction = (async () => {}).constructor
+const src = fs.readFileSync(file, 'utf8').replace(/^export const meta/m, 'const meta')
+const reply = new Function('label', 'prompt', answer)
+const calls = [], logs = []
+let live = 0, peak = 0
+const agent = async (prompt, o) => {
+  calls.push({ label: o.label, prompt }); live++; peak = Math.max(peak, live)
+  await new Promise(r => setTimeout(r, 2)); live--
+  return reply(o.label, prompt)
+}
+const parallel = fs => Promise.all(fs.map(f => f().catch(() => null)))
+const pipeline = (items, ...stages) => Promise.all(items.map(async (item, i) => {
+  try { let v = item; for (const s of stages) v = await s(v, item, i); return v } catch { return null }
+}))
+new AsyncFunction('args', 'agent', 'pipeline', 'parallel', 'log', src)(JSON.parse(args), agent, pipeline, parallel, m => logs.push(m))
+  .then(result => console.log(JSON.stringify({ result, calls, logs, peak })))
+"#;
+    let file = refs().join("../../dev-team/references/final-review.workflow.js");
+    let out = match Command::new("node").arg("-e").arg(harness).arg(file).arg(args).arg(answer).output() {
+        Ok(out) => out,
+        Err(_) => return None,
+    };
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    Some(serde_json::from_slice(&out.stdout).unwrap())
+}
+
+#[test]
+fn final_review_never_drops_what_a_reviewer_left() {
+    let labels = |v: &serde_json::Value| -> Vec<String> {
+        v["calls"].as_array().unwrap().iter().map(|c| c["label"].as_str().unwrap().to_string()).collect()
+    };
+    let finding = r#"{ title: 't', file: 'a.rs', severity: 'major', scenario: 's', fix: 'f' }"#;
+
+    let Some(got) = final_review(
+        r#"{"dimensions": ["correctness", "ui"], "scope": "git diff a..b"}"#,
+        &format!("return label.startsWith('verify') ? {{ status: 'confirmed', reason: 'r' }} : {{ findings: label === 'review:ui' ? [] : [{finding}], notReviewed: [] }}"),
+    ) else {
+        return;
+    };
+    assert_eq!(labels(&got), ["review:correctness", "review:ui", "verify:a.rs"]);
+    assert_eq!(got["result"]["confirmed"].as_array().unwrap().len(), 1);
+    assert_eq!(got["result"]["notReviewed"], serde_json::json!([]));
+    assert_eq!(got["result"]["missingDimensions"], 0);
+
+    // the further agent covers one file and leaves one
+    let got = final_review(
+        r#"{"dimensions": ["correctness"], "scope": "git diff a..b"}"#,
+        &format!("if (label.startsWith('verify')) return {{ status: 'confirmed', reason: 'r' }}; \
+                  return label.endsWith(':rest') ? {{ findings: [{finding}], notReviewed: ['c.rs'] }} : {{ findings: [{finding}], notReviewed: ['b.rs', 'c.rs'] }}"),
+    )
+    .unwrap();
+    assert_eq!(labels(&got)[..2], ["review:correctness", "review:correctness:rest"]);
+    let rest = got["calls"][1]["prompt"].as_str().unwrap();
+    assert!(rest.contains("b.rs") && rest.contains("c.rs"), "{rest}");
+    assert_eq!(got["result"]["confirmed"].as_array().unwrap().len(), 2, "both agents' findings count");
+    assert_eq!(
+        got["result"]["notReviewed"],
+        serde_json::json!([{"dimension": "correctness", "files": ["c.rs"]}])
+    );
+
+    // groups: each agent gets its own paths, the other groups and the contracts; a failed group is reported
+    let got = final_review(
+        r#"{"dimensions": ["correctness", "security"], "scope": "git diff a..b", "maxAgents": 2,
+            "groups": [{"paths": ["server"]}, {"paths": ["web/a", "web/b"]}], "contracts": ["POST /orders: server/orders, web/a"]}"#,
+        "if (label === 'review:security:2') throw new Error('x'); return { findings: [], notReviewed: [] }",
+    )
+    .unwrap();
+    assert_eq!(
+        labels(&got),
+        ["review:correctness:1", "review:correctness:2", "review:security:1", "review:security:2"]
+    );
+    let first = got["calls"][0]["prompt"].as_str().unwrap();
+    assert!(
+        first.contains("\"server\"") && first.contains("web/a, web/b") && first.contains("POST /orders"),
+        "{first}"
+    );
+    assert_eq!(got["peak"], 2);
+    assert_eq!(got["result"]["missingDimensions"], 0);
+    assert_eq!(
+        got["result"]["notReviewed"],
+        serde_json::json!([{"dimension": "security", "files": ["web/a", "web/b"]}])
+    );
+
+    let got = final_review(r#"{"dimensions": ["ui"], "scope": "x"}"#, "return null").unwrap();
+    assert_eq!(got["result"]["missingDimensions"], 1);
+    assert_eq!(got["result"]["notReviewed"][0]["dimension"], "ui");
+}

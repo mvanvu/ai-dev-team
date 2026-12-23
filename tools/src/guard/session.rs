@@ -41,8 +41,8 @@ pub const HOTFIX_PREFIX: &str = "ai-dev-team-hotfix-";
 pub const CONTEXT_PREFIX: &str = "ai-dev-team-context-";
 const HOTFIX_TTL: f64 = 6.0 * 3600.0;
 pub const CONTEXT_LIMIT: i128 = 250_000;
-// past CONTEXT_LIMIT the leader hands off at the first turn end with no agent running; only past DRAIN_LIMIT do spawns
-// stop so the running agents drain before the automatic summary near ~365k
+// past CONTEXT_LIMIT the leader starts no new task and hands off at the first turn end with no agent running; past
+// DRAIN_LIMIT every spawn stops so the running agents drain before the automatic summary near ~365k
 pub const DRAIN_LIMIT: i128 = 320_000;
 
 fn json_state(path: Option<&str>) -> Option<Value> {
@@ -669,23 +669,43 @@ pub fn transcript_context(path: &str) -> R<i128> {
     Ok(0)
 }
 
-/// The context size (input + cache tokens) of the agent's last turn, read from the end of its transcript.
-pub fn agent_context(data: &Data) -> R<i128> {
-    let mut path = py::str_of_or_empty(data.get("transcript_path"));
-    if !path.contains("/subagents/") {
-        let leader = leader_transcript(data);
-        path = if leader.is_empty() {
-            String::new()
-        } else {
-            let agent = data
-                .get("agent_id")
-                .map(py::py_str)
-                .unwrap_or_else(|| "None".into());
-            let base = py::drop_tail_chars(&leader, 6);
-            py::join_all(&[base, "subagents", &format!("agent-{agent}.jsonl")])
-        };
+const WORKFLOW_LOGS: &str = "/subagents/workflows/";
+
+/// The calling agent's transcript. The hook input names only the leader's one; an agent of a Workflow run writes
+/// `subagents/workflows/<run>/agent-<id>.jsonl`, any other `subagents/agent-<id>.jsonl`.
+fn agent_log(data: &Data) -> R<String> {
+    let path = py::str_of_or_empty(data.get("transcript_path"));
+    if path.contains("/subagents/") {
+        return Ok(path);
     }
-    transcript_context(&path)
+    let leader = leader_transcript(data);
+    if leader.is_empty() {
+        return Ok(String::new());
+    }
+    let agent = data
+        .get("agent_id")
+        .map(py::py_str)
+        .unwrap_or_else(|| "None".into());
+    let file = format!("agent-{agent}.jsonl");
+    let base = py::drop_tail_chars(&leader, 6);
+    let own = py::join_all(&[base, "subagents", &file]);
+    let runs = format!("{base}{WORKFLOW_LOGS}");
+    if !py::exists(&own) && py::isdir(&runs) {
+        for run in py::listdir(&runs)? {
+            let log = format!("{runs}{run}/{file}");
+            if py::exists(&log) {
+                return Ok(log);
+            }
+        }
+    }
+    Ok(own)
+}
+
+/// The context size (input + cache tokens) of the agent's last turn, read from the end of its transcript, and
+/// whether the agent belongs to a Workflow run.
+pub fn agent_context(data: &Data) -> R<(i128, bool)> {
+    let log = agent_log(data)?;
+    Ok((transcript_context(&log)?, log.contains(WORKFLOW_LOGS)))
 }
 
 /// The text of the last assistant message of the main session in the transcript, or ''.
@@ -874,6 +894,25 @@ pub fn running_agents(transcript: &str) -> R<Vec<Running>> {
             out.push(Running {
                 name,
                 meta: meta.clone(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// What still runs when a turn ends: the background agents and the Workflow runs. Only a Stop event lists the
+/// latter (`background_tasks`); their agents' meta files read as foreground ones that never finish.
+pub fn running_work(data: &Data, transcript: &str) -> R<Vec<Running>> {
+    let mut out = running_agents(transcript)?;
+    let Some(Value::Array(tasks)) = data.get("background_tasks") else {
+        return Ok(out);
+    };
+    for task in tasks {
+        if py::is_str(task.get("type"), "workflow") && py::is_str(task.get("status"), "running") {
+            let name = py::str_of_or_empty(task.get("name"));
+            out.push(Running {
+                name: Value::String(format!("workflow {name}")),
+                meta: task.clone(),
             });
         }
     }
@@ -1201,6 +1240,11 @@ fn leader_context_marker(data: &Data) -> R<String> {
     ))
 }
 
+/// Whether the once-per-session Stop reminder to hand off was given.
+pub fn handoff_reminded(data: &Data) -> R<bool> {
+    Ok(py::exists(&leader_context_marker(data)?))
+}
+
 fn hangup_blocks_handoff(data: &Data) -> bool {
     launcher_switch().is_none() && hangup_state(data).is_some()
 }
@@ -1250,7 +1294,7 @@ pub fn drain_denied(data: &Data) -> R<Option<i128>> {
     if hangup_blocks_handoff(data) {
         return Ok(None);
     }
-    if py::exists(&leader_context_marker(data)?) {
+    if handoff_reminded(data)? {
         return Ok(None);
     }
     let size = transcript_context(&py::str_of_or_empty(data.get("transcript_path")))?;
@@ -1283,7 +1327,7 @@ pub fn launcher_handoff(data: &Data, out: &mut Out) -> R<bool> {
     if !py::py_lstrip(&text).starts_with('🔄') || !leading_run(data, true)? {
         return Ok(false);
     }
-    let running = running_agents(transcript)?;
+    let running = running_work(data, transcript)?;
     if !running.is_empty() {
         // the leader believes it handed off; say why no fresh session comes
         out.block(&HANDOFF_WAIT.replace("{names}", &join_names(&running, usize::MAX)?));

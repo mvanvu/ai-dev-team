@@ -37,13 +37,19 @@
 #   agent-context [project dir] [minutes]
 #                           COST-16   context size (input + cache tokens of the last turn) and turn count of every
 #                           agent of the newest leader session of the project (default: current dir) whose
-#                           transcript changed in the last <minutes> (default 30); `NOTES` past 200k, `HANDOVER` past 250k
+#                           transcript changed in the last <minutes> (default 30); `NOTES` past 200k, `HANDOVER` past 250k;
+#                           an agent of a Workflow run (`workflow …`) takes no message: the guard ends it itself
 #   run-cost [project dir] [since]
 #                           COST-40   not a check: tokens (fresh input, cache write, cache read, output), turns and
 #                           wall time of the leader and every agent, summed per agent, per task (T<n>, FR-<n>, C-<n> in
 #                           the spawn description), per model and in total; reads the newest leader session, or
 #                           every session of the project changed since <since> (ISO date-time, e.g.
 #                           2026-12-09T14:05) so a resumed run counts all its sittings
+#   review-groups <max_verifiers> <base> [head] | <max_verifiers> <a..b>
+#                           not a check: the size of the diff (without a head: to the tree as it is now, untracked
+#                           files included) and, above 200 KB, its split into at most 4 groups of neighbouring
+#                           modules as JSON for the `groups` of the final review, then the `scope:` to pass with it;
+#                           `.ai-dev-team/` is left out and lock files count as 0 KB
 #   clean-task <TEAM_WS> <id>
 #                           COST-22   not a check: deletes the task's build output under qa-artifacts/<id>,
 #                           <id>-r<n> and <id>-<role> (target/, target-<role>/, build/, and folders cargo marked with
@@ -441,6 +447,21 @@ agent_context() {
 run_cost() {
   local dir="${1:-$PWD}" since="${2:-}"
   "$(dirname "$0")/tool" snippet run-cost "$dir" "$since"
+}
+
+review_groups() {
+  local max="${1:-}" base="${2:-}" head="${3:-}" diff
+  [ -n "$base" ] || { echo "usage: $0 review-groups <max_verifiers> <base> [head] | <max_verifiers> <a..b>" >&2; return 64; }
+  case "$base" in *..*) set -- "$base" ;; *) [ -n "$head" ] || head=$(task_tree) || return 2; set -- "$base" "$head" ;; esac
+  diff=$(mktemp "${TMPDIR:-/tmp}/ai-dev-team-review.XXXXXX") || return 2
+  if git -c core.quotePath=false diff --no-color --no-ext-diff --no-renames --src-prefix=a/ --dst-prefix=b/ "$@" -- \
+      . ":(exclude).ai-dev-team" > "$diff" && "$(dirname "$0")/tool" snippet review-groups "$max" < "$diff"; then
+    echo "scope: git diff $* -- . ':(exclude).ai-dev-team'"
+  else
+    rm -f "$diff"
+    return 2
+  fi
+  rm -f "$diff"
 }
 
 task_diff() {
@@ -1148,6 +1169,7 @@ case "$check" in
   task-diff) task_diff ${@+"$@"} ;;
   agent-context) agent_context ${@+"$@"} ;;
   run-cost) run_cost ${@+"$@"} ;;
+  review-groups) review_groups ${@+"$@"} ;;
   disk) disk_check ${@+"$@"} ;;
   clean-task) clean_task ${@+"$@"} ;;
   end-clean) end_clean ${@+"$@"} ;;

@@ -14,8 +14,10 @@
 //! decisions whose leading time is ahead of the clock is denied (note times come from `date`).
 //! Agents may not add a third browser script to a task's `qa-artifacts/` folder within 90 minutes. A developer spawn for a task whose notes file exists must name it, so the task resumes
 //! where it stopped. A team agent whose context passed ~250k tokens has its next call refused once, so it writes its
-//! notes and hands over (COST-16); a leader past ~250k with no agent running has one turn end sent back, to hand
-//! off, and past ~320k spawns no new agent so the running ones drain (dev-team Phase 0 step 7): in a launcher
+//! notes and hands over, or in a Workflow run returns what it has (COST-16); a leader past ~250k with no agent and
+//! no Workflow run left has one turn end sent back, to hand off, and past ~320k spawns no new agent so the running
+//! ones drain (dev-team Phase 0 step 7); under the launcher it starts no Workflow run and no developer for a board
+//! task without notes from ~250k on, until that reminder. In a launcher
 //! session its `🔄` message makes the guard ask the launcher for a fresh session, and the hang-up state moves along.
 //! Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed, a final report (`🏁`)
 //! sent without the end-of-run `rule-checks.sh end-clean --fix` since the previous one (COST-22), and a final report

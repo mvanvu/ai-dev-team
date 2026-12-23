@@ -24,6 +24,17 @@ Expected behavior of the `ai-dev-team:dev-team` skill, used when changing or eva
 2. Workflow logs "1 review dimension(s) failed"; `missingDimensions: 1`.
 3. Leader reports the missing UI review and offers to resume it via `resumeFromRunId`.
 
+## Edge flow — large final review
+1. `review-groups 5 main HEAD` prints 3 groups for 540 KB of diff; the leader passes them as `groups` with the two endpoints that cross them as `contracts`.
+2. `correctness` and `security` run as 6 reviewers, 5 at a time. One passes ~250k tokens: the guard refuses one call, and it returns its findings with 4 files in `notReviewed`.
+3. The script sends the 4 files to one further reviewer. A file that one leaves too comes back in the result's `notReviewed`, and the leader has it reviewed or names it in the report.
+
+## Edge flow — leader past ~250k tokens
+1. Under the launcher, with T4 in review and T5 in a fix round, the context passes 250k; T6 is ready.
+2. The guard refuses the T6 developer and any `Workflow` call; T4's qc and T5's fix round still start.
+3. Both tasks reach `done`, no agent runs: board, `resume:` note, last message `🔄 …`; the fresh session starts T6.
+4. In a plain `claude` session T6 starts at once, and the hand-off waits for a turn end with no agent running.
+
 ## Error flow — missing compliance report
 1. Developer reports `DONE T3`; the notes have no `## Rule compliance` rows for `COMPACT`.
 2. Leader returns the task with the missing rule IDs (not a fix round); the developer finds `COMPACT-3` failing (two buttons stacked), fixes it, reports again.

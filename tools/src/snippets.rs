@@ -5,11 +5,12 @@ mod lint;
 mod plugin;
 mod procs;
 pub(crate) mod py;
+mod review;
 mod sessions;
 
 pub use lint::{lines_of, restating, HISTORY_COMMENT};
 
-const USAGE: &str = "usage: ai-dev-team-tool snippet <e2e-lint | comments | agent-context | run-cost | end-clean-procs | \
+const USAGE: &str = "usage: ai-dev-team-tool snippet <e2e-lint | comments | agent-context | run-cost | review-groups | end-clean-procs | \
 compact-board | marketplace | repo-url | installed-version | url-quote> [args...]";
 
 pub fn run(args: &[String]) -> i32 {
@@ -22,6 +23,7 @@ pub fn run(args: &[String]) -> i32 {
         "comments" => lint::comments(),
         "agent-context" => sessions::agent_context(rest),
         "run-cost" => sessions::run_cost(rest),
+        "review-groups" => review::review_groups(rest),
         "end-clean-procs" => procs::end_clean_procs(rest),
         "compact-board" => board::compact_board(rest),
         "marketplace" => plugin::marketplace(rest),

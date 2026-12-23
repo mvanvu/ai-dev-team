@@ -2634,3 +2634,140 @@ fn windows_style_paths() {
     assert_eq!(data["tool_input"]["file_path"], "C:/proj/src/a.rs");
     assert_eq!(data["tool_input"]["command"], r"echo a\b");
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// 16: context limits of Workflow agents and of the leader
+
+/// The scratch folder and hook input of a leader at `size` thousand tokens; of its board rows only one has notes.
+fn sized_run(sid: &str, size: i64) -> (PathBuf, Value) {
+    let tmp = scratch();
+    let root = tmp.join("repo");
+    write(
+        root.join(".ai-dev-team/workspace/02_tasks.md"),
+        "| ID | Task | Owner |\n|---|---|---|\n| T3 | Orders list | fe |\n| **T7** | Export | be |\n| POLISH-ui | x | fe |\n",
+    );
+    write(root.join(".ai-dev-team/workspace/04_dev_T3.md"), "## Steps\n- built\n");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let tr = tmp.join("lead.jsonl");
+    write(&tr, &(skill_load() + &usage(size)));
+    team_on(sid);
+    let lead = json!({"session_id": sid, "cwd": s(&root), "transcript_path": s(&tr)});
+    (tmp, lead)
+}
+
+fn in_process(event: &Value) -> String {
+    let mut out = Out::default();
+    let _ = guard::handle(&d(event.clone()), &mut out);
+    out.text()
+}
+
+#[test]
+fn a_workflow_agent_past_the_limit_returns_a_partial_result() {
+    let _l = lock();
+    let (tmp, lead) = sized_run("test-wf", 40);
+    let runs = tmp.join("lead/subagents/workflows");
+    write(runs.join("wf_1/journal.jsonl"), "{\"type\":\"launched\"}\n");
+    write(runs.join("wf_2/agent-big.jsonl"), &(usage(40) + &usage(286)));
+    write(runs.join("wf_2/agent-small.jsonl"), &usage(120));
+    write(tmp.join("lead/subagents/agent-plain.jsonl"), &usage(286));
+    let agent = |id: &str| {
+        bash(
+            &with(&lead, json!({"agent_id": id, "agent_type": "ai-dev-team:reviewer"})),
+            "git diff main",
+        )
+    };
+    let reason = hook_reason(&agent("big"));
+    assert!(
+        reason.contains("COST-16") && reason.contains("286k") && reason.contains("notReviewed"),
+        "{reason}"
+    );
+    assert!(!reason.contains("HANDOVER T"), "{reason}");
+    expect_hook(&agent("big"), false, "a workflow agent is refused once");
+    expect_hook(&agent("small"), false, "a workflow agent under the limit");
+    expect_hook(&agent("unknown"), false, "an agent without a transcript");
+    assert!(hook_reason(&agent("plain")).contains("HANDOVER T"));
+}
+
+#[test]
+fn a_running_workflow_holds_the_hand_off() {
+    let _l = lock();
+    let (tmp, lead) = sized_run("test-wf-stop", 270);
+    let switch_file = tmp.join("switch.json");
+    std::env::set_var("AI_DEV_TEAM_LAUNCHER", "1");
+    std::env::set_var("AI_DEV_TEAM_SWITCH", s(&switch_file));
+    let stop = |status: &str, text: &str| {
+        in_process(&with(
+            &lead,
+            json!({"hook_event_name": "Stop", "last_assistant_message": text, "background_tasks": [
+                {"id": "b1", "type": "shell", "status": "running", "description": "dev server"},
+                {"id": "w1", "type": "workflow", "status": status, "name": "dev-team-final-review"}]}),
+        ))
+    };
+    let held = stop("running", "🔄 handing off; next: T7");
+    assert!(held.contains("dev-team-final-review") && !switch_file.exists(), "{held}");
+    let waiting = stop("running", "the final review runs");
+    assert!(
+        waiting.contains("no checkpoint") && !waiting.contains("past ~250k"),
+        "{waiting}"
+    );
+    assert!(stop("completed", "the final review is in").contains("past ~250k"));
+    stop("completed", "🔄 handing off; next: T7");
+    assert!(switch_file.exists());
+    for key in ENV_KEYS {
+        std::env::remove_var(key);
+    }
+}
+
+#[test]
+fn a_leader_past_the_limit_starts_no_new_work() {
+    let _l = lock();
+    let spawn = |kind: &str, description: &str, prompt: &str| {
+        json!({"tool_name": "Agent", "tool_input": {"subagent_type": format!("ai-dev-team:{kind}"),
+            "model": "sonnet", "description": description, "prompt": prompt}})
+    };
+    let workflow = json!({"tool_name": "Workflow", "tool_input": {"script": "x"}});
+    let launcher = || {
+        std::env::set_var("AI_DEV_TEAM_LAUNCHER", "1");
+        std::env::set_var("AI_DEV_TEAM_SWITCH", "/tmp/none/switch.json");
+    };
+    let new_task = spawn("developer", "Build T7 export", "Implement T7; notes 04_dev_T7.md; reads 04_dev_T3.md");
+    let (_, lead) = sized_run("test-new-270", 270);
+    let call = |lead: &Value, tool: &Value| in_process(&with(lead, tool.clone()));
+
+    assert!(call(&lead, &new_task).is_empty(), "no launcher: nothing can hand off");
+    assert!(call(&lead, &workflow).is_empty(), "no launcher: nothing can hand off");
+    launcher();
+    let denied = call(&lead, &new_task);
+    assert!(denied.contains("T7") && denied.contains("270k") && denied.contains("deny"), "{denied}");
+    assert!(call(&lead, &spawn("developer", "T7-resume", "x")).contains("deny"));
+    assert!(call(&lead, &workflow).contains("deny"));
+    for (label, tool) in [
+        ("fix round", spawn("developer", "Fix T3 round 2", "go on from 04_dev_T3.md")),
+        ("fix round naming a new row later", spawn("developer", "Fix T3 before T7", "04_dev_T3.md")),
+        ("review", spawn("reviewer", "Review T3", "x")),
+        ("qc", spawn("qc", "QC T3", "x")),
+        ("an ID the board does not hold", spawn("developer", "HTTP2 probe for M9", "x")),
+        ("no ID", spawn("developer", "UI design", "x")),
+    ] {
+        let got = call(&lead, &tool);
+        assert!(got.is_empty(), "{label}: {got}");
+    }
+    let (_, small) = sized_run("test-new-240", 240);
+    assert!(call(&small, &new_task).is_empty() && call(&small, &workflow).is_empty());
+    let (_, drained) = sized_run("test-new-330", 330);
+    assert!(call(&drained, &spawn("qc", "QC T3", "x")).contains("~320k"));
+
+    let nudge = in_process(&with(&lead, json!({"hook_event_name": "Stop", "last_assistant_message": "T3 merged"})));
+    assert!(nudge.contains("past ~250k"), "{nudge}");
+    assert!(
+        call(&lead, &new_task).is_empty() && call(&lead, &workflow).is_empty(),
+        "after the reminder the leader may go on, so a session never stalls"
+    );
+    for key in ENV_KEYS {
+        std::env::remove_var(key);
+    }
+    let hooks = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../hooks/hooks.json")).unwrap();
+    let hooks: Value = serde_json::from_str(&hooks).unwrap();
+    let matcher = hooks["hooks"]["PreToolUse"][0]["matcher"].as_str().unwrap();
+    assert!(matcher.split('|').any(|m| m == "Workflow"), "{matcher}");
+}
