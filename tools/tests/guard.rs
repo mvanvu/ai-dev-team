@@ -2537,6 +2537,21 @@ fn a_line_that_reads_as_a_task_is_never_dropped_in_silence() {
         ("an empty first cell", below("| | T5 | fix it | be | todo | 0 |\n"), "| | T5"),
         ("no digit, split", below("| FU-PIPE | fix a|b switch | be | split → T9 | 0 |\n"), "FU-PIPE"),
         ("no digit, no status", below("| docs | fix a|b switch | be | | 0 |\n"), "| docs |"),
+        ("capitals, no first pipe", below("CI-COMMIT | fix | be | todo |\n"), "CI-COMMIT | fix"),
+        ("capitals, quoted", below("> | CI-COMMIT | fix | be | todo |\n"), "> | CI-COMMIT"),
+        ("capitals, a list item", below("- CI-COMMIT | fix | be | todo |\n"), "- CI-COMMIT"),
+        ("capitals, the task in the ID cell", below("| CI-COMMIT: fix | be | todo |\n"), "CI-COMMIT: fix"),
+        ("capitals in bold, the task in the ID cell", below("| **CI-COMMIT** fix | be | todo |\n"), "**CI-COMMIT** fix"),
+        (
+            "over under one table and open under another",
+            concat!(
+                "# Old\n\n| ID | Task | Owner | Status | Review |\n|---|---|---|---|---|\n| T1 | a | be | done | done |\n",
+                "\n| ID | Task | Owner | Review | Status |\n|---|---|---|---|---|\n| T2 | b | be | done | done |\n",
+                "\n## Notes\n- 10:00 one more\n| T3 | c | be | todo | done |\n",
+            )
+            .to_string(),
+            "| T3 | c | be | todo | done |",
+        ),
         ("a table of its own without an ID column", below("| Task | Owner | State |\n|---|---|---|\n| T5 fix it | be | todo |\n"), "T5 fix it"),
     ]
     .iter()

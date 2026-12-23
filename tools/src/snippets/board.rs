@@ -231,6 +231,7 @@ fn reads_as_task(line: &str, own: bool, heads: &[&Vec<String>]) -> bool {
     }
     let rest = &cells[1..];
     let digit = id.bytes().any(|b| b.is_ascii_digit());
+    let capitals = id.len() > 1 && id.bytes().any(|b| b.is_ascii_uppercase()) && !id.contains(|c: char| c.is_ascii_lowercase());
     if own {
         let open = |c: &&str| {
             let cell = strip_marks(c).to_lowercase();
@@ -238,11 +239,11 @@ fn reads_as_task(line: &str, own: bool, heads: &[&Vec<String>]) -> bool {
             let more = cell.split_once(first).map_or("", |(_, more)| more).trim_start();
             says_status(&cell) && !over(first) && (first == "in" || !more.starts_with(char::is_alphanumeric))
         };
-        return digit && rest.iter().any(open);
+        return (digit || capitals) && rest.iter().any(open);
     }
     let says = rest.iter().any(|c| says_status(c));
     let alone = task_id(cells[0]).is_some();
-    if digit && (says || (alone && piped)) {
+    if (digit && (says || (alone && piped))) || (capitals && says) {
         return true;
     }
     let split = || rest.iter().any(|c| c.contains('→') || c.contains("->"));
@@ -253,7 +254,7 @@ fn reads_as_task(line: &str, own: bool, heads: &[&Vec<String>]) -> bool {
             [left, right].iter().any(|&at| at > 0 && cells.get(at).is_some_and(|c| c.trim().is_empty()))
         })
     };
-    let capitals = id.contains(['-', '_']) && !id.contains(|c: char| c.is_ascii_lowercase());
+    let capitals = capitals && id.contains(['-', '_']);
     alone && (piped || id.bytes().any(|b| b.is_ascii_alphabetic()) && digit) && (says || split() || unsaid() || capitals)
 }
 
@@ -370,6 +371,17 @@ pub(super) fn board_rows(lines: &[&str]) -> Rows {
             }
             continue;
         };
+        let ends = |head: &[String]| {
+            let status = strip_marks(cells.get(head.iter().position(|c| c == "status")?)?.1).to_lowercase();
+            Some(Row { id: String::new(), task: String::new(), line, id_at, header: *at, status: Some(status), fits }.finished())
+        };
+        let mut others = near().filter(|(_, o)| header.is_none() && o.len() == cells.len() && id_in(o).is_some());
+        if others.any(|(_, o)| ends(o) != ends(head)) {
+            let why = "a line under no header that is finished under one table of this board and open under another; repeat the \
+                       header it belongs to above it";
+            out.unread.push((line, why.into()));
+            continue;
+        }
         let cell = |name: &str| Some(if fits { strip_marks(cells[column(name)?].1) } else { "" });
         let task = cell("task").or_else(|| cell("title")).filter(|t| !t.is_empty()).unwrap_or(l).to_string();
         let status = cell("status").map(str::to_lowercase);
