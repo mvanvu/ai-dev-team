@@ -115,11 +115,13 @@ export async function openCopy(browser, urls, { init = [], themes = [], storage 
   // An app may store its theme well after setTheme() returned: such an entry is told by its words.
   const isTestData = (e) => !e.httpOnly && (written.has(`${e.kind} ${e.name}`)
     || (themed && [...wordsOf(e.name), ...wordsOf(e.value)].some((word) => themeWords.has(word))))
+  // An entry that changed on both sides stays as the profile has it: a sign-in or sign-out made there meanwhile wins.
   const exchange = async (copied, kept, toProfile, toCopy) => {
     const isNew = (e) => known.get(idOf(e)) !== valueOf(e)
     const changed = copied.filter(isNew)
-    const ids = new Set(changed.map(idOf))
-    const back = changed.filter((e) => !isTestData(e))
+    const now = new Map(kept.map((e) => [idOf(e), valueOf(e)]))
+    const ids = new Set(changed.filter(isTestData).map(idOf))
+    const back = changed.filter((e) => !isTestData(e) && now.get(idOf(e)) === known.get(idOf(e)))
     const fresh = kept.filter((e) => isNew(e) && !ids.has(idOf(e)))
     if (back.length) await toProfile(back)
     if (fresh.length) await toCopy(fresh)
@@ -158,7 +160,7 @@ export async function openCopy(browser, urls, { init = [], themes = [], storage 
     }
     const close = async () => {
       try {
-        await sync()
+        await sync().catch(() => {})
         await page.close()
         await sync()
       } finally {
