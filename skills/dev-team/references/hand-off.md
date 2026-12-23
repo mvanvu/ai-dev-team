@@ -1,6 +1,6 @@
 # Hand-off note and light start
 
-Read §1 when handing off or pausing, and §2 at the start of a session on a board with a `resume:` note. New tasks stop at ~250k tokens, so everything a start reads is taken from the run's work.
+Read §1 when handing off or pausing, and §2 at the start of a session on a board with a `resume:` note. The guard refuses new tasks past ~250k tokens of context: what a start reads leaves less room for the work.
 
 ## 1. The `resume:` note
 One note under the board's `## Notes`, opening with `- HH:MM resume: hand-off on <hostname>` (or `pause on …`), its other lines indented, no blank line and no `|` in it, at most ~6,000 characters. The next leader must be able to act on it without opening another file:
@@ -12,7 +12,7 @@ One note under the board's `## Notes`, opening with `- HH:MM resume: hand-off on
 Write it as the last note, then run `$TEAM_BIN/rule-checks.sh board-open $TEAM_WS` and read its output as the next leader would: add the fact or the place for each next step that cannot be done from it.
 
 ## 2. Light start
-1. **Phase 0 steps**: after a hand-off on this machine, resolve the paths (`team-paths.md` §2), size the caps and run `upstream`, `plugin` and `stack`. After a pause or on another machine, run Phase 0 as written; items 2–4 still apply.
+1. **Phase 0 steps**: after a hand-off on this machine, resolve the paths (`team-paths.md` §2), size the caps and run `upstream`, `plugin` and `stack`. After a pause, on another machine, or when newer timeline notes follow the `resume:` note, run Phase 0 as written; items 2–4 still apply.
 2. **Read first**: the output of `$TEAM_BIN/rule-checks.sh board-open $TEAM_WS`, then `$TEAM_STATE/user-rules.md`.
 3. **Before each step, only its section** (`sed -n` or `grep` on the heading or item number): of `gates.md` the parts its opening line names; `COST-33`–`COST-35`; of `rule-packs.md` the §2 rows and check lines of the brief's rule IDs; of the plan, spec and UI spec the task's sections. Look up the brief's other inputs too — the profile's commands, ledger warnings, a `grep` of `decisions.md` and `history.md` for the task's area and files; `none` is never written unread. A reference this skill loads on a condition (`hang-up.md`, `plan-phases.md`, `worktrees.md`, `fable.md`, …) is still read when its condition holds.
 4. **Leave unread**: any other reference as a whole, finished rows, `02_tasks-log.md`, old notes and QC reports, logs, and the diff or notes that the briefed agent reads itself.
