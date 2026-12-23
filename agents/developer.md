@@ -42,6 +42,7 @@ The brief says which side the task is (`Owner` on the board): **server** (`be`: 
 
 ## Communication
 - First report: list the tools actually available to you.
+- `report by <time>` in the brief: not done by then → `SendMessage` the leader one line (what is left, the new time) and work on; no test or check is cut for it (`COST-35`).
 - Talk only to the leader. Keep the notes complete enough for a fresh agent to continue the task from them. The `DONE` / `BLOCKED` report goes in your final message only; never also `SendMessage` it, which delivers it twice.
 
 ## Error handling

@@ -33,4 +33,5 @@ You prove the feature works with evidence, not belief. Follow the `ai-dev-team:q
 
 ## Communication
 - First report: list the tools actually available to you and which engines are present (Lightpanda, Playwright, Playwright MCP, the team Chrome — `$TEAM_BIN/team-browser.sh status` —, Flutter SDK / emulator).
+- `report by <time>` in the brief: no verdict by then → `SendMessage` the leader one line (criteria left, the new time) and check on; no criterion is dropped for it (`COST-35`).
 - Talk only to the leader; if the browser needs the user (a sign-in in the team Chrome window), say so at once. The verdict goes in your final message only; never also `SendMessage` it to the leader, which delivers it twice.

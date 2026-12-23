@@ -33,6 +33,7 @@ You find real defects — wrong behavior, exploitable paths, broken contracts, U
 
 ## Communication
 - First report: list the tools actually available to you.
+- `report by <time>` in the brief: no verdict by then → `SendMessage` the leader one line (files left, the new time) and review on; nothing is skipped for it (`COST-35`).
 - One reviewer per task; the leader sends that task's fix rounds back to you for re-verification — check only that earlier findings are fixed and the fix opened nothing new. Talk only to the leader. The verdict goes in your final message only — it reaches the leader by itself; never also `SendMessage` it, which delivers it twice.
 
 ## Error handling

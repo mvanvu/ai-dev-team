@@ -32,8 +32,13 @@ Expected behavior of the `ai-dev-team:dev-team` skill, used when changing or eva
 ## Edge flow — leader past ~250k tokens
 1. Under the launcher, with T4 in review and T5 in a fix round, the context passes 250k; T6 is ready.
 2. The guard refuses the T6 developer and any new `Workflow` run; T4's qc and T5's fix round still start.
-3. Both tasks reach `done`, no agent runs: board, `resume:` note, last message `🔄 …`; the fresh session starts T6.
+3. Both tasks reach `done`, no agent runs: board, `resume:` note (T6: `todo`, sonnet developer, its packs, `Prove first`, where to look), last message `🔄 …`. The fresh session reads that note, the open rows and `user-rules.md`, then the sections T6's brief needs, and starts T6 within the target of `hand-off.md` §2.
 4. In a plain `claude` session T6 starts at once, and the hand-off waits for a turn end with no agent running.
+
+## Edge flow — a due time passes
+1. T4 is briefed at 13:20 with `report by 14:05` and `Prove first: the export library streams 100k rows`; the `eta:` line names T4 14:05, and the checkpoint is armed for 14:05 at the latest.
+2. The proof holds, so no message. At 14:05 T4 is not done: the developer sends one line (two criteria left, ~15 min) and works on.
+3. In that turn the leader applies `COST-34`, rewrites T4's due time and tells the user the new ETA with the reason; T4's review and qc still run in full.
 
 ## Error flow — missing compliance report
 1. Developer reports `DONE T3`; the notes have no `## Rule compliance` rows for `COMPACT`.
@@ -42,7 +47,7 @@ Expected behavior of the `ai-dev-team:dev-team` skill, used when changing or eva
 
 ## Error flow — interrupted run
 1. A usage limit hits while T4 is in fix round 1. Leader writes `$TEAM_WS/gaps.md`; the board shows T4 `fix`, Rounds 1.
-2. User: "continue". Phase 0 sees unfinished tasks, reads `04_dev_T4.md` and `git diff`, briefs a fresh developer "continue T4 from these notes"; the round cap stays at 3 with 2 rounds left.
+2. User: "continue". Phase 0 sees unfinished tasks and no `resume:` note, reads the last section of `04_dev_T4.md`, briefs a fresh developer "continue T4 from these notes"; the round cap stays at 3 with 2 rounds left.
 
 ## Error flow — QC blocked
 1. Qc returns `QC_BLOCKED T2`: the test database container is down.
