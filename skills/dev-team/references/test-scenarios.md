@@ -25,7 +25,7 @@ Expected behavior of the `ai-dev-team:dev-team` skill, used when changing or eva
 3. Leader reports the missing UI review and offers to resume it via `resumeFromRunId`.
 
 ## Edge flow — large final review
-1. `review-groups main HEAD` prints 3 groups for 540 KB of diff; the leader passes them as `groups` with the two endpoints that cross them as `contracts`.
+1. `review-groups main HEAD` prints 3 groups for 540 KB of diff and a `cost:` estimate of 1.4M per dimension; the leader notes 6 reviewers and 2.8M on the board and passes them as `groups` with the two endpoints that cross them as `contracts`.
 2. `correctness` and `security` run as 6 reviewers, `max_verifiers` at a time. One passes ~250k tokens: the guard refuses one call, and it returns its findings with 4 files in `notReviewed`.
 3. The script sends the 4 files to one further reviewer. A file that one leaves too comes back in the result's `notReviewed`, and the leader has it reviewed or names it in the report.
 

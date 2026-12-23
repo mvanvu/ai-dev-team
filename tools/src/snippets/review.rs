@@ -5,10 +5,15 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::io::Read;
 
-/// Bytes of diff one reviewer reads (~55k tokens), so callers and contracts still fit its context.
-const LIMIT: usize = 200_000;
-/// Groups of about LIMIT cost fewer tokens than fewer, larger ones: every turn of a reviewer re-reads all it has read.
+/// Bytes of diff in one group (~70k tokens): with callers and contracts, a much larger one takes its reviewer past
+/// the ~250k tokens of COST-16 before it is done.
+const LIMIT: usize = 250_000;
+const WARN_AT: usize = 300_000;
 const MAX_GROUPS: usize = 12;
+/// A rough model of a reviewer's input-equivalent tokens (a cache read counts a tenth) over ~65 turns: a share for
+/// the skill, brief and spec, and one per byte of diff (3.6 bytes a token, written once, then re-read).
+const COST_PER_REVIEWER: f64 = 230_000.0;
+const COST_PER_BYTE: f64 = 1.25;
 
 #[derive(Default)]
 struct Change {
@@ -207,13 +212,20 @@ pub fn review_groups() -> i32 {
         println!("{}", json!(rows));
     }
     let largest = kb.iter().max().copied().unwrap_or(0);
-    if largest > LIMIT {
+    if largest > WARN_AT {
         println!(
-            "review-groups: WARNING: up to {} KB for one reviewer, who reads {} KB well: name generated and data files in \
+            "review-groups: WARNING: up to {} KB for one reviewer, meant for about {} KB: name generated and data files in \
              the scope as not to be read, and expect files in `notReviewed`",
             largest / 1000,
             LIMIT / 1000
         );
     }
+    let cost = count as f64 * COST_PER_REVIEWER + total as f64 * COST_PER_BYTE;
+    println!(
+        "cost: an estimate of {:.1}M input-equivalent tokens per dimension ({count} reviewer{}), before follow-ups and \
+         verifiers",
+        cost / 1e6,
+        if count == 1 { "" } else { "s" }
+    );
     0
 }

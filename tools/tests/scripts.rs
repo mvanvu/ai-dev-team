@@ -1969,6 +1969,7 @@ fn review_groups_split_a_large_diff_by_module() {
     put(".ai-dev-team/workspace/05_review_T1.md", 900);
     let so = run(&["HEAD"]);
     assert!(so.starts_with("review-groups: 1 group") && !so.contains('['), "{so}");
+    assert!(so.contains("\ncost: an estimate of 0.4M input-equivalent tokens per dimension (1 reviewer)"), "{so}");
 
     put("server/users/api.rs", 120);
     put("web/orders/list.ts", 100);
@@ -1986,6 +1987,7 @@ fn review_groups_split_a_large_diff_by_module() {
     }
     let so = run(&["HEAD"]);
     assert!(groups(&so).len() == 12 && !so.contains("WARNING"), "{so}");
+    assert!(so.contains("\ncost: an estimate of 5.0M input-equivalent tokens per dimension (12 reviewers)"), "{so}");
     for i in 0..12 {
         put(&format!("lib/n{i}/a.rs"), 150);
     }
@@ -2002,6 +2004,33 @@ fn review_groups_split_a_large_diff_by_module() {
         .output()
         .unwrap();
     assert_eq!(bad.status.code(), Some(2));
+}
+
+#[test]
+fn review_groups_fill_a_group_before_the_next_one_starts() {
+    let t = Tmp::new();
+    let repo = t.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let run = |sizes: &[(&str, usize)]| {
+        let _ = fs::remove_dir_all(repo.join("src"));
+        for (name, kb) in sizes {
+            let file = repo.join("src").join(name).join("a.rs");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, format!("{}\n", "x".repeat(99)).repeat(kb * 10)).unwrap();
+        }
+        let out = script("rule-checks.sh").args(["review-groups", "HEAD"]).current_dir(&repo).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        text(&out)
+    };
+    let modules = ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9"].map(|name| (name, 110));
+    let so = run(&modules);
+    assert!(so.starts_with("review-groups: 5 groups"), "two modules of 110 KB share a reviewer: {so}");
+    for (kb, warns) in [(202, false), (285, false), (320, true)] {
+        let so = run(&[("big", kb)]);
+        assert_eq!(so.contains("WARNING"), warns, "{kb} KB: {so}");
+    }
 }
 
 #[test]

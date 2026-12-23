@@ -47,10 +47,10 @@
 #                           2026-12-09T14:05) so a resumed run counts all its sittings
 #   review-groups <base> [head] | <a..b>
 #                           not a check: the size of the diff (without a head: to the tree as it is now, untracked
-#                           files included) and, above 200 KB, its split into groups of about that size (at most 12) of
-#                           neighbouring modules as JSON for the `groups` of the final review, a WARNING when a group
-#                           is larger, then the `scope:` to pass with it; `.ai-dev-team/` is left out, lock files count
-#                           as 0 KB and a renamed file as its changed lines
+#                           files included) and, above 250 KB, its split into groups of up to that size (at most 12 groups)
+#                           of neighbouring modules as JSON for the `groups` of the final review, a WARNING when a
+#                           group passes 300 KB, a `cost:` estimate per dimension, then the `scope:` to pass with it;
+#                           `.ai-dev-team/` is left out, lock files count as 0 KB, a renamed file as its changed lines
 #   clean-task <TEAM_WS> <id>
 #                           COST-22   not a check: deletes the task's build output under qa-artifacts/<id>,
 #                           <id>-r<n> and <id>-<role> (target/, target-<role>/, build/, and folders cargo marked with
