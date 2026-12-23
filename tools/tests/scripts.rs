@@ -1967,36 +1967,114 @@ fn review_groups_split_a_large_diff_by_module() {
     put("server/orders/my model.rs", 60);
     put("package-lock.json", 900);
     put(".ai-dev-team/workspace/05_review_T1.md", 900);
-    let so = run(&["4", "HEAD"]);
+    let so = run(&["HEAD"]);
     assert!(so.starts_with("review-groups: 1 group") && !so.contains('['), "{so}");
 
     put("server/users/api.rs", 120);
     put("web/orders/list.ts", 100);
     put("web/users/list.ts", 80);
-    let so = run(&["4", "HEAD"]);
+    let so = run(&["HEAD"]);
     let got = groups(&so);
     assert_eq!(
         got,
         [vec!["package-lock.json", "server/orders"], vec!["server/users"], vec!["web"]],
         "{so}"
     );
-    assert!(so.contains("scope: git diff HEAD "), "{so}");
-    assert_eq!(groups(&run(&["2", "HEAD"])).len(), 2, "never more than the cap");
+    assert!(so.contains("scope: git diff -M HEAD ") && !so.contains("WARNING"), "{so}");
     for i in 0..9 {
         put(&format!("lib/m{i}/a.rs"), 150);
     }
-    assert_eq!(groups(&run(&["6", "HEAD"])).len(), 4, "at most four");
+    let so = run(&["HEAD"]);
+    assert!(groups(&so).len() == 12 && !so.contains("WARNING"), "{so}");
+    for i in 0..12 {
+        put(&format!("lib/n{i}/a.rs"), 150);
+    }
+    let so = run(&["HEAD"]);
+    assert!(groups(&so).len() <= 12 && so.contains("WARNING"), "{so}");
 
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-qm", "work"]);
-    let so = run(&["4", "HEAD~1..HEAD"]);
-    assert!(so.contains("scope: git diff HEAD~1..HEAD -- . ':(exclude).ai-dev-team'\n") && so.contains("[{"), "{so}");
+    let so = run(&["HEAD~1..HEAD"]);
+    assert!(so.contains("scope: git diff -M HEAD~1..HEAD -- . ':(exclude).ai-dev-team'\n") && so.contains("[{"), "{so}");
     let bad = script("rule-checks.sh")
-        .args(["review-groups", "4", "no-such-ref..HEAD"])
+        .args(["review-groups", "no-such-ref..HEAD"])
         .current_dir(&repo)
         .output()
         .unwrap();
     assert_eq!(bad.status.code(), Some(2));
+}
+
+#[test]
+fn review_groups_measure_what_the_reviewers_read() {
+    let t = Tmp::new();
+    let repo = t.path().join("repo");
+    let put = |path: &str, kb: usize| {
+        let file = repo.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let lines: String = (0..kb * 10).map(|i| format!("{path} {i} {:>1$}\n", "x", 90 - path.len())).collect();
+        fs::write(file, lines).unwrap();
+    };
+    let diff = |range: &str, paths: &[&str]| -> String {
+        let out = Command::new("git")
+            .args(["diff", "-M", range, "--"])
+            .args(paths)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        text(&out)
+    };
+    let run = || {
+        let out = script("rule-checks.sh")
+            .args(["review-groups", "HEAD~1..HEAD"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        text(&out)
+    };
+    let commit = || {
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "step"]);
+    };
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    // a user setting must not make the measured diff differ from the one reviewers read
+    git(&repo, &["config", "diff.renames", "false"]);
+    for i in 0..10 {
+        put(&format!("old/m{i}/a.rs"), 150);
+    }
+    commit();
+    git(&repo, &["mv", "old", "new"]);
+    commit();
+    let so = run();
+    assert!(so.starts_with("review-groups: 1 group, 1 KB") && !so.contains('['), "{so}");
+
+    // a file moved between modules of two groups, and names git quotes
+    git(&repo, &["mv", "new/m0/a.rs", "zeta.rs"]);
+    put("new/m0/b.rs", 150);
+    put("new/we\"ird/tab\there.rs", 60);
+    put("new/z\\back.rs", 60);
+    put("yard/a.rs", 150);
+    commit();
+    let so = run();
+    let line = so.lines().find(|l| l.starts_with('[')).unwrap_or_else(|| panic!("{so}"));
+    let groups: serde_json::Value = serde_json::from_str(line).unwrap();
+    let mut read = 0;
+    for group in groups.as_array().unwrap() {
+        let paths: Vec<&str> = group["paths"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
+        for path in &paths {
+            assert!(!diff("HEAD~1..HEAD", &[path]).is_empty(), "{path}: {so}");
+        }
+        let own = diff("HEAD~1..HEAD", &paths);
+        assert_eq!(group["kb"].as_u64().unwrap() as usize, own.len() / 1000, "{so}");
+        read += own.len();
+    }
+    assert_eq!(read, diff("HEAD~1..HEAD", &["."]).len(), "every file once, renames whole: {so}");
+
+    put("dump.sql", 900);
+    commit();
+    let so = run();
+    assert!(so.starts_with("review-groups: 1 group") && so.contains("WARNING"), "{so}");
 }
 
 /// Runs the final-review Workflow script with fake agents: `answer(label, prompt)` is a JavaScript function body.
@@ -2010,7 +2088,7 @@ const reply = new Function('label', 'prompt', answer)
 const calls = [], logs = []
 let live = 0, peak = 0
 const agent = async (prompt, o) => {
-  calls.push({ label: o.label, prompt }); live++; peak = Math.max(peak, live)
+  calls.push({ label: o.label, prompt, schema: o.schema }); live++; peak = Math.max(peak, live)
   await new Promise(r => setTimeout(r, 2)); live--
   return reply(o.label, prompt)
 }
@@ -2047,6 +2125,11 @@ fn final_review_never_drops_what_a_reviewer_left() {
     assert_eq!(got["result"]["confirmed"].as_array().unwrap().len(), 1);
     assert_eq!(got["result"]["notReviewed"], serde_json::json!([]));
     assert_eq!(got["result"]["missingDimensions"], 0);
+    // a complete review must be able to answer []: each entry costs a further reviewer
+    let left = got["calls"][0]["schema"]["properties"]["notReviewed"]["description"].as_str().unwrap();
+    for part in ["you were asked to review", "matter for your dimension", "did not get to", "lock files", "[]"] {
+        assert!(left.contains(part), "{part}: {left}");
+    }
 
     // the further agent covers one file and leaves one
     let got = final_review(

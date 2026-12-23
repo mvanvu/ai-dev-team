@@ -10,7 +10,7 @@ const FINDINGS = { type: 'object', required: ['findings', 'notReviewed'], proper
       title: { type: 'string' }, file: { type: 'string' }, line: { type: 'integer' },
       severity: { type: 'string', enum: ['critical', 'high', 'blocker', 'major', 'medium', 'minor', 'low'] },
       scenario: { type: 'string' }, fix: { type: 'string' } } } },
-  notReviewed: { type: 'array', items: { type: 'string' }, description: 'changed files or directories you did not review; [] when you reviewed all of them' } } }
+  notReviewed: { type: 'array', items: { type: 'string' }, description: 'files or directories that you were asked to review, that matter for your dimension and that you did not get to. Not what you left out on purpose or was not yours: generated and lock files, files without a concern for your dimension, paths of other reviewers, what an earlier reviewer covered. [] when you got through your part' } } }
 const VERDICT = { type: 'object', required: ['status', 'reason'], properties: {
   status: { type: 'string', enum: ['confirmed', 'refuted', 'uncertain'] },
   reason: { type: 'string' } } }

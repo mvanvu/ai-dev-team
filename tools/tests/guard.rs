@@ -2644,7 +2644,7 @@ fn sized_run(sid: &str, size: i64) -> (PathBuf, Value) {
     let root = tmp.join("repo");
     write(
         root.join(".ai-dev-team/workspace/02_tasks.md"),
-        "| ID | Task | Owner |\n|---|---|---|\n| T3 | Orders list | fe |\n| **T7** | Export | be |\n| POLISH-ui | x | fe |\n",
+        "| ID | Task | Owner |\n|---|---|---|\n| T3 | Orders list | fe |\n| **T7** | Export | be |\n| POLISH-ui | x | fe |\n\n## Sides\n| Side | Rows |\n|---|---|\n| server | 1 |\n",
     );
     write(root.join(".ai-dev-team/workspace/04_dev_T3.md"), "## Steps\n- built\n");
     std::fs::create_dir_all(root.join(".git")).unwrap();
@@ -2710,6 +2710,8 @@ fn a_running_workflow_holds_the_hand_off() {
         waiting.contains("no checkpoint") && !waiting.contains("past ~250k"),
         "{waiting}"
     );
+    let queued = stop("pending", "🔄 handing off; next: T7");
+    assert!(queued.contains("dev-team-final-review") && !switch_file.exists(), "{queued}");
     assert!(stop("completed", "the final review is in").contains("past ~250k"));
     stop("completed", "🔄 handing off; next: T7");
     assert!(switch_file.exists());
@@ -2725,7 +2727,8 @@ fn a_leader_past_the_limit_starts_no_new_work() {
         json!({"tool_name": "Agent", "tool_input": {"subagent_type": format!("ai-dev-team:{kind}"),
             "model": "sonnet", "description": description, "prompt": prompt}})
     };
-    let workflow = json!({"tool_name": "Workflow", "tool_input": {"script": "x"}});
+    let workflow = json!({"tool_name": "Workflow", "tool_input": {"script": "x", "resumeFromRunId": ""}});
+    let resumed = json!({"tool_name": "Workflow", "tool_input": {"script": "x", "resumeFromRunId": "wf_1"}});
     let launcher = || {
         std::env::set_var("AI_DEV_TEAM_LAUNCHER", "1");
         std::env::set_var("AI_DEV_TEAM_SWITCH", "/tmp/none/switch.json");
@@ -2748,6 +2751,9 @@ fn a_leader_past_the_limit_starts_no_new_work() {
         ("qc", spawn("qc", "QC T3", "x")),
         ("an ID the board does not hold", spawn("developer", "HTTP2 probe for M9", "x")),
         ("no ID", spawn("developer", "UI design", "x")),
+        ("the header of the ID column", spawn("developer", "ID column fix T3", "04_dev_T3.md")),
+        ("a cell of another table", spawn("developer", "server fix for T3", "04_dev_T3.md")),
+        ("a resumed Workflow run", resumed.clone()),
     ] {
         let got = call(&lead, &tool);
         assert!(got.is_empty(), "{label}: {got}");
@@ -2756,6 +2762,18 @@ fn a_leader_past_the_limit_starts_no_new_work() {
     assert!(call(&small, &new_task).is_empty() && call(&small, &workflow).is_empty());
     let (_, drained) = sized_run("test-new-330", 330);
     assert!(call(&drained, &spawn("qc", "QC T3", "x")).contains("~320k"));
+    assert!(call(&drained, &workflow).contains("~320k"));
+    assert!(call(&drained, &resumed).is_empty(), "only this session can resume its run");
+
+    let (_, hotfix) = sized_run("test-new-hotfix", 270);
+    let prompt = |text: &str| in_process(&with(&hotfix, json!({"hook_event_name": "UserPromptSubmit", "prompt": text})));
+    prompt("hotfix: the button label");
+    assert!(
+        call(&hotfix, &new_task).is_empty() && call(&hotfix, &workflow).is_empty(),
+        "no Stop reminder comes in a hotfix, so nothing would lift the refusal"
+    );
+    prompt("hotfix off");
+    assert!(call(&hotfix, &new_task).contains("deny"));
 
     let nudge = in_process(&with(&lead, json!({"hook_event_name": "Stop", "last_assistant_message": "T3 merged"})));
     assert!(nudge.contains("past ~250k"), "{nudge}");

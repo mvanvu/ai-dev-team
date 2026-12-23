@@ -908,7 +908,9 @@ pub fn running_work(data: &Data, transcript: &str) -> R<Vec<Running>> {
         return Ok(out);
     };
     for task in tasks {
-        if py::is_str(task.get("type"), "workflow") && py::is_str(task.get("status"), "running") {
+        let status = task.get("status");
+        let live = py::is_str(status, "running") || py::is_str(status, "pending");
+        if live && py::is_str(task.get("type"), "workflow") {
             let name = py::str_of_or_empty(task.get("name"));
             out.push(Running {
                 name: Value::String(format!("workflow {name}")),

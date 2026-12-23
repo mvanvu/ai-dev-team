@@ -16,7 +16,7 @@
 //! where it stopped. A team agent whose context passed ~250k tokens has its next call refused once, so it writes its
 //! notes and hands over, or in a Workflow run returns what it has (COST-16); a leader past ~250k with no agent and
 //! no Workflow run left has one turn end sent back, to hand off, and past ~320k spawns no new agent so the running
-//! ones drain (dev-team Phase 0 step 7); under the launcher it starts no Workflow run and no developer for a board
+//! ones drain (dev-team Phase 0 step 7); under the launcher it starts no new Workflow run and no developer for a board
 //! task without notes from ~250k on, until that reminder. In a launcher
 //! session its `🔄` message makes the guard ask the launcher for a fresh session, and the hang-up state moves along.
 //! Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed, a final report (`🏁`)

@@ -23,7 +23,7 @@ pub fn run(args: &[String]) -> i32 {
         "comments" => lint::comments(),
         "agent-context" => sessions::agent_context(rest),
         "run-cost" => sessions::run_cost(rest),
-        "review-groups" => review::review_groups(rest),
+        "review-groups" => review::review_groups(),
         "end-clean-procs" => procs::end_clean_procs(rest),
         "compact-board" => board::compact_board(rest),
         "marketplace" => plugin::marketplace(rest),

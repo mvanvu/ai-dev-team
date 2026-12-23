@@ -1,17 +1,24 @@
-//! `review-groups <max>` (dev-team Phase 5): reads a `git diff` on stdin and splits one too large for a single
-//! reviewer into groups of paths, each a run of neighbouring modules.
+//! `review-groups` (dev-team Phase 5): reads a `git diff -M` on stdin and splits one too large for a single reviewer
+//! into groups of paths, each a run of neighbouring modules.
 
-use super::arg;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::io::Read;
 
 /// Bytes of diff one reviewer reads (~55k tokens), so callers and contracts still fit its context.
 const LIMIT: usize = 200_000;
-const MAX_GROUPS: usize = 4;
+/// Groups of about LIMIT cost fewer tokens than fewer, larger ones: every turn of a reviewer re-reads all it has read.
+const MAX_GROUPS: usize = 12;
 
-struct Unit {
+#[derive(Default)]
+struct Change {
     path: String,
+    old: Option<String>,
+    bytes: usize,
+}
+
+/// Neighbouring files that stay in one group.
+struct Unit {
     files: usize,
     bytes: usize,
 }
@@ -23,122 +30,190 @@ fn is_lock(path: &str) -> bool {
         .any(|end| name.ends_with(end))
 }
 
-/// Bytes of diff per file. The header repeats one path (`a/<path> b/<path>`), as the diff is taken without renames;
-/// a lock file counts as nothing, since nobody reads it line by line.
-fn sizes(diff: &str) -> BTreeMap<String, usize> {
-    let mut out = BTreeMap::new();
-    let mut path = String::new();
+/// A path as git prints it: one with a quote, backslash or control character is quoted with C escapes.
+fn unquote(name: &str) -> String {
+    let Some(inner) = name.strip_prefix('"').and_then(|n| n.strip_suffix('"')) else {
+        return name.to_string();
+    };
+    let mut out = Vec::new();
+    let mut rest = inner.bytes().peekable();
+    while let Some(byte) = rest.next() {
+        if byte != b'\\' {
+            out.push(byte);
+            continue;
+        }
+        out.push(match rest.next().unwrap_or(b'\\') {
+            b'a' => 7,
+            b'b' => 8,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => b'\r',
+            first @ b'0'..=b'7' => (0..2).fold(first - b'0', |value, _| {
+                match rest.next_if(|b| (b'0'..=b'7').contains(b)) {
+                    Some(digit) => value.wrapping_mul(8).wrapping_add(digit - b'0'),
+                    None => value,
+                }
+            }),
+            other => other,
+        });
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The changed files with their bytes of diff; a lock file counts as nothing, since nobody reads it line by line.
+fn changes(diff: &str) -> Vec<Change> {
+    let mut out: Vec<Change> = Vec::new();
     for line in diff.split_inclusive('\n') {
-        if let Some(names) = line.strip_prefix("diff --git ") {
-            let names = names.trim_end_matches(['\n', '\r']);
-            let half = names.get(..names.len() / 2).unwrap_or(names);
-            path = match half.strip_prefix('"') {
-                Some(quoted) => quoted.trim_end_matches('"').to_string(),
-                None => half.to_string(),
-            };
-            path = path.strip_prefix("a/").unwrap_or(&path).to_string();
-            out.insert(path.clone(), 0);
+        let text = line.trim_end_matches('\n');
+        if let Some(names) = text.strip_prefix("diff --git ") {
+            // `a/<path> b/<path>`; the two differ only in a rename, whose own lines follow
+            let half = unquote(names.get(..names.len() / 2).unwrap_or(names));
+            out.push(Change {
+                path: half.strip_prefix("a/").unwrap_or(&half).to_string(),
+                ..Change::default()
+            });
         }
-        if let Some(bytes) = out.get_mut(&path) {
-            if !is_lock(&path) {
-                *bytes += line.len();
-            }
+        let Some(change) = out.last_mut() else {
+            continue;
+        };
+        if let Some(old) = text.strip_prefix("rename from ") {
+            change.old = Some(unquote(old));
+        } else if let Some(new) = text.strip_prefix("rename to ") {
+            change.path = unquote(new);
         }
+        change.bytes += line.len();
+    }
+    for change in out.iter_mut().filter(|c| is_lock(&c.path)) {
+        change.bytes = 0;
     }
     out
 }
 
-/// The whole directory `dir` when it fits one reviewer, else its parts.
-fn units(dir: &str, files: &[(&String, &usize)], out: &mut Vec<Unit>) {
-    let prefix = if dir.is_empty() {
-        String::new()
-    } else {
-        format!("{dir}/")
-    };
-    let mut rest = files;
-    while let Some((first, _)) = rest.first() {
-        let inner = &first[prefix.len()..];
-        let (path, take) = match inner.split_once('/') {
-            Some((child, _)) => {
-                let path = format!("{prefix}{child}");
-                let inside = format!("{path}/");
-                let take = rest.iter().take_while(|(f, _)| f.starts_with(&inside)).count();
-                (path, take)
-            }
-            None => (first.to_string(), 1),
-        };
-        let (own, after) = rest.split_at(take);
-        let bytes = own.iter().map(|(_, b)| **b).sum();
-        if bytes > LIMIT && path != **first {
-            units(&path, own, out);
+/// The entry of `dir` that holds the first of `files` (sorted, all inside `dir`), and how many of them it holds.
+fn first_entry<T>(dir: &str, files: &[(&str, T)]) -> (String, usize) {
+    let path = files[0].0;
+    let skip = if dir.is_empty() { 0 } else { dir.len() + 1 };
+    match path[skip..].find('/') {
+        Some(end) => {
+            let inside = &path[..=skip + end];
+            let count = files
+                .iter()
+                .take_while(|(f, _)| f.starts_with(inside))
+                .count();
+            (path[..skip + end].to_string(), count)
+        }
+        None => (path.to_string(), 1),
+    }
+}
+
+/// Each directory whole when it fits one reviewer, else its parts.
+fn units(dir: &str, mut files: &[(&str, usize)], out: &mut Vec<Unit>) {
+    while !files.is_empty() {
+        let (entry, count) = first_entry(dir, files);
+        let (own, after) = files.split_at(count);
+        let bytes = own.iter().map(|(_, b)| b).sum();
+        if bytes > LIMIT && entry != own[0].0 {
+            units(&entry, own, out);
         } else {
             out.push(Unit {
-                path,
-                files: take,
+                files: count,
                 bytes,
             });
         }
-        rest = after;
+        files = after;
     }
 }
 
-fn pack(units: &[Unit], cap: usize) -> Vec<Vec<&Unit>> {
-    let mut groups: Vec<Vec<&Unit>> = Vec::new();
-    let mut used = 0;
-    for unit in units {
-        match groups.last_mut() {
-            Some(group) if used + unit.bytes <= cap => group.push(unit),
-            _ => {
-                groups.push(vec![unit]);
+/// The group number of each unit.
+fn pack(units: &[Unit], cap: usize) -> Vec<usize> {
+    let (mut group, mut used) = (0, 0);
+    units
+        .iter()
+        .map(|unit| {
+            if used > 0 && used + unit.bytes > cap {
+                group += 1;
                 used = 0;
             }
-        }
-        used += unit.bytes;
-    }
-    groups
+            used += unit.bytes;
+            group
+        })
+        .collect()
 }
 
-pub fn review_groups(args: &[String]) -> i32 {
-    let usage = "review-groups <max>";
-    let max = match arg(args, 0, usage) {
-        Ok(m) => m,
-        Err(c) => return c,
-    };
-    let Ok(max) = max.parse::<usize>() else {
-        eprintln!("review-groups: <max> must be a number, got {max}");
-        return 64;
-    };
+/// The shortest paths that hold every changed file of a group and none of another group.
+fn cover(dir: &str, mut files: &[(&str, usize)], out: &mut [Vec<String>]) {
+    while !files.is_empty() {
+        let (entry, count) = first_entry(dir, files);
+        let (own, after) = files.split_at(count);
+        if own.iter().all(|(_, group)| *group == own[0].1) {
+            out[own[0].1].push(entry);
+        } else {
+            cover(&entry, own, out);
+        }
+        files = after;
+    }
+}
+
+pub fn review_groups() -> i32 {
     let mut raw = Vec::new();
     if std::io::stdin().read_to_end(&mut raw).is_err() {
         return 2;
     }
-    let sizes = sizes(&String::from_utf8_lossy(&raw));
-    let total: usize = sizes.values().sum();
-    let files: Vec<(&String, &usize)> = sizes.iter().collect();
+    let changes = changes(&String::from_utf8_lossy(&raw));
+    let mut sizes: BTreeMap<&str, usize> = BTreeMap::new();
+    for change in &changes {
+        *sizes.entry(&change.path).or_default() += change.bytes;
+    }
+    let files: Vec<(&str, usize)> = sizes.into_iter().collect();
+    let total: usize = files.iter().map(|(_, b)| b).sum();
     let mut parts = Vec::new();
     units("", &files, &mut parts);
-    let mut cap = LIMIT.max(total.div_ceil(max.clamp(1, MAX_GROUPS)));
-    let mut groups = pack(&parts, cap);
-    while groups.len() > max.clamp(1, MAX_GROUPS) {
+    let mut cap = LIMIT;
+    let mut numbers = pack(&parts, cap);
+    while numbers.last().is_some_and(|last| *last >= MAX_GROUPS) {
         cap += cap / 20;
-        groups = pack(&parts, cap);
+        numbers = pack(&parts, cap);
+    }
+    let count = numbers.last().map_or(1, |last| last + 1);
+    let mut kb = vec![0; count];
+    let mut held = vec![0; count];
+    let mut owner: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut names = files.iter().map(|(name, _)| *name);
+    for (unit, group) in parts.iter().zip(&numbers) {
+        kb[*group] += unit.bytes;
+        held[*group] += unit.files;
+        owner.extend(names.by_ref().take(unit.files).map(|name| (name, *group)));
     }
     let about = format!("{} KB of diff in {} file(s)", total / 1000, files.len());
-    if total <= LIMIT || groups.len() < 2 {
+    if count < 2 {
         println!("review-groups: 1 group, {about}: pass no `groups`");
-        return 0;
+    } else {
+        // git shows a rename as one only to a reader whose paths hold both names
+        for change in &changes {
+            if let Some(old) = &change.old {
+                let group = owner[change.path.as_str()];
+                owner.entry(old).or_insert(group);
+            }
+        }
+        let owned: Vec<(&str, usize)> = owner.into_iter().collect();
+        let mut paths = vec![Vec::new(); count];
+        cover("", &owned, &mut paths);
+        let rows: Vec<_> = (0..count)
+            .map(|i| json!({"paths": paths[i], "files": held[i], "kb": kb[i] / 1000}))
+            .collect();
+        println!("review-groups: {count} groups, {about}");
+        println!("{}", json!(rows));
     }
-    println!("review-groups: {} groups, {about}", groups.len());
-    let rows: Vec<_> = groups
-        .iter()
-        .map(|group| {
-            json!({
-                "paths": group.iter().map(|u| u.path.as_str()).collect::<Vec<_>>(),
-                "files": group.iter().map(|u| u.files).sum::<usize>(),
-                "kb": group.iter().map(|u| u.bytes).sum::<usize>() / 1000,
-            })
-        })
-        .collect();
-    println!("{}", json!(rows));
+    let largest = kb.iter().max().copied().unwrap_or(0);
+    if largest > LIMIT {
+        println!(
+            "review-groups: WARNING: up to {} KB for one reviewer, who reads {} KB well: name generated and data files in \
+             the scope as not to be read, and expect files in `notReviewed`",
+            largest / 1000,
+            LIMIT / 1000
+        );
+    }
     0
 }
