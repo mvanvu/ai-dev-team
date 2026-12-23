@@ -35,8 +35,10 @@
 //   --sheet            with --shots: also write <dir>/<url>-sheet.png, every width x theme of that url on one image
 //   --storage <file>   Playwright storage state (logged-in session)
 //   --cdp <endpoint>   connect to the team Chrome (`team-browser.sh status` prints the endpoint) instead of
-//                      launching a browser; each width still gets a context of its own, closed after it, and the
-//                      browser keeps running
+//                      launching a browser: a tab in its profile, signed in as the profile is, sized for each
+//                      width. With --init, --theme-set or --storage, which can change what the app stores, each
+//                      width gets a context of its own instead, started from the profile's sign-ins (--storage:
+//                      from that file). Only what this script opened is closed
 //   --init <file>      script run in every page before the app loads (Playwright addInitScript), e.g. to seed
 //                      localStorage with worst-case content; the profile's ui_seed names it (repeatable)
 //   --verbose          one line per offender per cell; by default offenders are grouped across cells
@@ -60,6 +62,7 @@ import { accessSync, constants, mkdirSync, readFileSync, realpathSync, writeFile
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { openTab, profileState } from './team-tab.mjs'
 
 const PHONE_MAX = 767
 
@@ -571,17 +574,28 @@ async function main() {
   }
   let clean = 0
   let touchSkipped = 0
+  const ownContext = !options.cdp || options.init.length || options.themeSet || options.storage
+  const openPage = async ({ mobile, scale, ...viewport }, state, init = []) => {
+    if (!ownContext) return openTab(browser, { ...viewport, mobile, scale })
+    const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile, deviceScaleFactor: scale, ...(state ? { storageState: state } : {}) })
+    const close = () => context.close()
+    try {
+      for (const file of init) await context.addInitScript({ path: file })
+      const page = await context.newPage()
+      return { page, close, shot: (file) => page.screenshot({ path: file, fullPage: true }) }
+    } catch (error) {
+      await close().catch(() => {})
+      throw error
+    }
+  }
   try {
+    const state = options.storage || (options.cdp && ownContext ? await profileState(browser, options.urls) : null)
     for (const width of options.widths) {
       const phone = width <= PHONE_MAX
-      const context = await browser.newContext({
-        viewport: viewportFor(width), isMobile: phone, hasTouch: phone, deviceScaleFactor: phone ? 2 : 1,
-        ...(options.storage ? { storageState: options.storage } : {}),
-      })
+      const tab = await openPage({ ...viewportFor(width), mobile: phone, scale: phone ? 2 : 1 }, state, options.init)
       // closed even when a cell fails: over CDP the team Chrome outlives this script
       try {
-        for (const file of options.init) await context.addInitScript({ path: file })
-        const page = await context.newPage()
+        const { page } = tab
         for (const url of options.urls) {
           for (const theme of options.themes) {
             await page.emulateMedia({ colorScheme: theme === 'dark' ? 'dark' : 'light' })
@@ -618,7 +632,7 @@ async function main() {
                     document.head.append(style)
                   })
                 }
-                await page.screenshot({ path: file, fullPage: true })
+                await tab.shot(file)
                 if (outline) await page.evaluate(() => document.getElementById('__oc_contrast_outline')?.remove())
                 if (scale === 1) {
                   if (!sheetCells.has(url)) sheetCells.set(url, [])
@@ -643,23 +657,22 @@ async function main() {
           }
         }
       } finally {
-        await context.close().catch(() => {})
+        await tab.close().catch(() => {})
       }
     }
     if (options.sheet) {
       // One image per url, one block per theme: phone widths at 1:1 CSS pixels so text stays
       // readable, wider ones at half size; a red frame marks a cell with offenders.
-      const sheetContext = await browser.newContext({ viewport: { width: 2000, height: 1000 } })
+      const sheet = await openPage({ width: 2000, height: 1000, mobile: false, scale: 1 })
       try {
-        const sheetPage = await sheetContext.newPage()
         for (const [url, cells] of sheetCells) {
           const blocks = options.themes.map((theme) => `<h2>${theme}</h2><div class="row">${cells.filter((c) => c.theme === theme).map((c) =>
             `<figure class="${c.ok ? '' : 'bad'}"><figcaption>${c.width}px${c.ok ? '' : ' — offenders'}</figcaption><img style="width:${c.width <= PHONE_MAX ? c.width : Math.round(c.width / 2)}px" src="data:image/png;base64,${readFileSync(c.file).toString('base64')}"></figure>`).join('')}</div>`).join('')
-          await sheetPage.setContent(`<style>body{margin:8px;font:14px sans-serif;background:#888}h2{margin:8px 0 4px;font-size:16px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start}figure{margin:0;background:#fff;padding:4px}figure.bad{outline:4px solid red}img{display:block}</style><p>${url}</p>${blocks}`)
-          await sheetPage.screenshot({ path: path.join(options.shots, `${shotName(url)}-sheet.png`), fullPage: true })
+          await sheet.page.setContent(`<style>body{margin:8px;font:14px sans-serif;background:#888}h2{margin:8px 0 4px;font-size:16px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start}figure{margin:0;background:#fff;padding:4px}figure.bad{outline:4px solid red}img{display:block}</style><p>${url}</p>${blocks}`)
+          await sheet.shot(path.join(options.shots, `${shotName(url)}-sheet.png`))
         }
       } finally {
-        await sheetContext.close().catch(() => {})
+        await sheet.close().catch(() => {})
       }
     }
   } finally {

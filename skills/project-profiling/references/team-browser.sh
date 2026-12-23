@@ -3,8 +3,8 @@
 # its own profile under $TEAM_TOOLS/chrome-profiles/ and its own DevTools (CDP) port on 127.0.0.1, detached
 # from Claude Code, so it keeps running and keeps its sign-ins across an account switch, a restart or a new
 # session, and one project's run never stops or signs in another project's browser. Agents connect to it with
-# Playwright `chromium.connectOverCDP(<endpoint>)` and open each scenario in a context of its own. It starts with no
-# window; each context opens one.
+# Playwright `chromium.connectOverCDP(<endpoint>)` and open a tab in its profile (team-tab.mjs). It starts with no
+# window; the first tab opens one. Sign-ins outlive a stop, session cookies included; the tabs do not come back.
 # A watcher started with it stops it after AI_DEV_TEAM_BROWSER_IDLE_MIN minutes (default 30) with no use (a status,
 # start or open call, or a tab opened or closed), and kills it when its DevTools port stops answering for about
 # four minutes (hung); it only ever stops the browser of this profile.
@@ -38,10 +38,12 @@ tools="${TEAM_TOOLS:-${XDG_STATE_HOME:-$HOME/.local/state}/ai-dev-team/qa-tools}
 if [ -n "${AI_DEV_TEAM_BROWSER_KEY:-}" ]; then
   key="$AI_DEV_TEAM_BROWSER_KEY"
 else
-  if [ -n "${TEAM_STATE:-}" ]; then root=$(dirname "$TEAM_STATE")
-  else  # the main worktree, so every worktree of the repository shares one browser
-    common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
-    if [ -n "$common" ]; then root=$(dirname "$common"); else root=$(pwd); fi
+  # the main worktree, so every worktree of the repository shares one browser; a TEAM_STATE in a folder that is no
+  # worktree's top keeps that folder
+  root=$(cd "$(dirname "${TEAM_STATE:-./x}")" 2>/dev/null && pwd -P) || root=$(dirname "$TEAM_STATE")
+  if [ -z "${TEAM_STATE:-}" ] || [ "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" = "$root" ]; then
+    common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+    [ -z "$common" ] || root=$(dirname "$common")
   fi
   hash=$(printf '%s' "$root" | cksum | cut -d' ' -f1)
   key="$(basename "$root" | tr -c 'A-Za-z0-9._\n-' '_')-$hash"
@@ -61,12 +63,13 @@ port() {
   head -n 1 "$profile/DevToolsActivePort" 2>/dev/null
 }
 
-answers() {  # this project's browser answers on its port (on a fixed port, only when it runs this profile); $1: seconds
+answers() {  # this project's browser runs and answers on its port, which another browser may have taken; $1: seconds
   local p; p=$(port)
   [ -n "$p" ] && curl -fsS --max-time "${1:-2}" "http://127.0.0.1:$p/json/version" >/dev/null 2>&1 || return 1
-  [ -z "${AI_DEV_TEAM_CDP_PORT:-}" ] || [ -n "$(browser_pid)" ] || {
-    echo "team-browser: port $p is held by another browser, not this project's; set another AI_DEV_TEAM_CDP_PORT" >&2
-    return 1; }
+  [ -z "$(browser_pid)" ] || return 0
+  [ -z "${AI_DEV_TEAM_CDP_PORT:-}" ] \
+    || echo "team-browser: port $p is held by another browser, not this project's; set another AI_DEV_TEAM_CDP_PORT" >&2
+  return 1
 }
 
 browser_pid() {  # the main browser process started with this profile (not a renderer or helper)
@@ -218,15 +221,20 @@ case "${1:-}" in
     fi
     bin=$(find_binary) || {
       echo "team-browser: no Chrome or Chromium found; install one or set AI_DEV_TEAM_CHROME" >&2; exit 2; }
-    mkdir -p "$profile"
+    mkdir -p "$profile/Default"
     rm -f "$profile/DevToolsActivePort"
+    # Without this setting Chrome drops session cookies when the last tab closes, also while it runs on. The setting
+    # would open the old tabs again too, so their list goes.
+    "$(dirname "$0")/tool" snippet keep-session "$profile/Default/Preferences" >/dev/null 2>&1 \
+      || echo "team-browser: could not set the profile to keep session cookies; some sign-ins end with the last tab" >&2
+    rm -rf "$profile/Default/Sessions"
     flags=(--user-data-dir="$profile" --remote-debugging-port="${AI_DEV_TEAM_CDP_PORT:-0}"
            --remote-debugging-address=127.0.0.1 --no-first-run --no-default-browser-check
            --disable-background-networking
            # a window behind the user's work keeps full-speed timers and rendering, so checks do not flake
            --disable-backgrounding-occluded-windows --disable-renderer-backgrounding
            --disable-background-timer-throttling)
-    # no window at start: each context a check opens brings its own (urls given open one now)
+    # no window at start: the first tab a check opens brings it (urls given open one now)
     [ $# -gt 0 ] || flags+=(--no-startup-window)
     if [ "${AI_DEV_TEAM_HEADLESS:-0}" = "1" ] \
        || { [ "$(uname)" != "Darwin" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; }; then
