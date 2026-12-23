@@ -642,8 +642,8 @@ pub(super) fn note_blocks<'a>(lines: &'a [&'a str]) -> Vec<(Kind, Option<String>
     let mut i = 0;
     while i < lines.len() {
         let mut j = i + 1;
-        // a blank line ends a note only when no indented line follows
-        while !lines[i].trim().is_empty() {
+        // a blank line ends a note only when no indented line follows; the pointer, thrown away below, is one line
+        while !lines[i].trim().is_empty() && !matches(pointer_re, lines[i]) {
             let Some(next) = (j..lines.len()).find(|&n| !lines[n].trim().is_empty()) else { break };
             if !lines[next].starts_with([' ', '\t']) {
                 break;
@@ -946,7 +946,7 @@ pub fn board_open(args: &[String]) -> i32 {
         .collect();
     let latest: BTreeSet<usize> = past.iter().filter_map(|(_, of)| of.last().copied()).collect();
     let hold = re(r"(?i)\b(held for (the )?user|blocked: needs user|waiting on user|needs your decision)\b");
-    let decision = re(r"\b(?:USER|REQ)-\d+|\bD\d+\b|\b[Uu]ser (?:has )?(?:chose|decided|approved|wants)\b");
+    let decision = re(r"\b(?:USER|REQ)-\d+|\bD\d+\b|\b[Uu]ser (?:has )?(?:chose|decided|approved|wants|said)\b");
     let marker = re(r"(?i)\bbug candidate\b|\bworktree route\b|\bmerged unfinished\b");
     let (mut held, mut decided, mut standing, mut newer) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut superseded, mut finished, mut older, mut settled) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -996,7 +996,8 @@ pub fn board_open(args: &[String]) -> i32 {
     section("older notes with a decision of the user", decided, 15);
     match resume {
         Some(_) => println!("\nthe `resume:` note:\n{}", plan.join("\n")),
-        None => println!("\nno `resume:` note"),
+        None if plan.is_empty() => println!("\nno `resume:` note"),
+        None => println!("\nno `resume:` note, only an addition to one:\n{}", plan.join("\n")),
     }
     let title = if resume.is_some() { "newer than the `resume:` note, which may be stale" } else { "the newest timeline notes" };
     section(title, newer, 12);

@@ -866,6 +866,31 @@ fn compact_board_reads_dated_notes_and_keeps_a_note_in_one_piece() {
 }
 
 #[test]
+fn compact_board_keeps_indented_lines_behind_the_log_pointer() {
+    let t = Tmp::new();
+    let ws = t.path();
+    let timeline: String = (10..20).map(|m| format!("- 09:{m} step {m}\n")).collect();
+    for gap in ["", "\n"] {
+        let pointer = "- log: 3 earlier notes in 02_tasks-log.md";
+        let board = format!("| ID | Status |\n|---|---|\n| T1 | fix |\n\n## Notes\n{pointer}\n{gap}  detail kept\n{timeline}");
+        fs::write(ws.join("02_tasks.md"), board).unwrap();
+        let _ = fs::remove_file(ws.join("02_tasks-log.md"));
+        script("rule-checks.sh").arg("compact-board").arg(ws).arg("1").output().unwrap();
+        let read = |name: &str| fs::read_to_string(ws.join(name)).unwrap();
+        assert!((read("02_tasks.md") + &read("02_tasks-log.md")).contains("detail kept"), "gap {gap:?}");
+        assert!(board_open(ws).contains("detail kept"), "gap {gap:?}");
+    }
+}
+
+#[test]
+fn board_open_names_an_addition_without_its_resume_note_and_what_the_user_said() {
+    let out = board_open_of("| ID | Status |\n|---|---|\n| T1 | done |\n| T2 | fix |\n\n## Notes\n- resume add: next do Z\n- 09:00 the user said no push before Friday\n- 09:01 a\n- 09:02 resume: go\n");
+    assert!(out.contains("no push before Friday"), "{out}");
+    let out = board_open_of("| ID | Status |\n|---|---|\n| T2 | fix |\n\n## Notes\n- resume add: next do Z\n");
+    assert!(out.contains("next do Z"), "{out}");
+}
+
+#[test]
 fn agent_context_finds_a_project_path_with_underscore_and_space() {
     let t = Tmp::new();
     let proj = t.path().join("my_app v2");
