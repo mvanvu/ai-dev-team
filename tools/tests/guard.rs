@@ -1681,7 +1681,9 @@ fn closing_an_old_board_moves_nothing_of_the_running_batch() {
     assert!(out.contains("workspace_") && out.contains("history.md") && out.contains("04_dev_T2.md"), "{out}");
     assert!(out.contains("04_dev_T4.md (a board there names T4)") && out.contains("01_spec-fix.md") == false, "{out}");
     let board = std::fs::read_to_string(ws.join("02_tasks.md")).unwrap();
-    assert!(board.starts_with(&format!("{BOARD}| T2 | sync | in progress | 1 |\n| T5 | search | done | 0 |\n")), "{board}");
+    let (title, table) = BOARD.split_once('|').unwrap();
+    let batch = format!("\n## This batch\n\n|{table}| T2 | sync | in progress | 1 |\n| T5 | search | done | 0 |\n");
+    assert!(board.starts_with(title) && board.contains(&batch), "the running rows stay together, below the carried ones: {board}");
     for line in [
         "| T3 | import after T4 | blocked: needs user | 0 |",
         "| T13 | mail | todo | 0 |",
@@ -1765,7 +1767,7 @@ fn a_close_that_cannot_be_sure_moves_nothing() {
     ago(&state.join("workspace/02_tasks-b.md"), 60);
     assert_eq!(close(&state, "02_tasks-b.md").0, 0, "the leader names it");
     let board = std::fs::read_to_string(state.join("workspace/02_tasks.md")).unwrap();
-    assert!(board.find("| two |").unwrap() < board.find("| one |").unwrap(), "{board}");
+    assert!(board.contains("## Carried over from 02_tasks.md\n") && board.find("| one |").unwrap() < board.find("| two |").unwrap(), "{board}");
 
     let (odd, other) = (format!("{two}| B2 | odd one |\n"), "| C1 | x | done | 0 |\n| B2 | odd two |\n");
     let state = case("test-sure-2", &[("02_tasks.md", one, 60), ("02_tasks-b.md", &odd, 50), ("02_tasks-c.md", other, 5)]);
@@ -1775,7 +1777,7 @@ fn a_close_that_cannot_be_sure_moves_nothing() {
     let board = std::fs::read_to_string(state.join("workspace/02_tasks.md")).unwrap();
     assert!(board.contains("| B2 | odd one |") && board.contains("| B3 | odd two |"), "rows with a missing cell: {board}");
     let board = std::fs::read_to_string(state.join("workspace/02_tasks.md")).unwrap();
-    assert!(board.find("| two |").unwrap() < board.find("| one |").unwrap(), "{board}");
+    assert!(board.contains("## Carried over from 02_tasks.md\n") && board.find("| one |").unwrap() < board.find("| two |").unwrap(), "{board}");
 
     let state = case("test-sure-3", &[("02_tasks.md", one, 60)]);
     write(state.join("workspace/02_tasks-b.md"), "| Task | State |\n|---|---|\n| B1 | open |\n");
@@ -2065,7 +2067,7 @@ fn a_row_is_read_wherever_it_stands() {
     for (n, (label, text, parts)) in [
         ("a cut-off row with a cell missing", format!("{head}\nLater:\n\n| B2 | todo |\n"), ["| B2 | todo |", "repeat"]),
         ("a cut-off line with no ID", format!("{head}\nLater:\n\n| see B2 | b | todo |\n"), ["| see B2 | b | todo |", "repeat"]),
-        ("no outer pipes", "# Batch\n\nID | Task | Status\n---|---|---\nB1 | a | done\nB2 | b | todo\n".to_string(), ["no task row", "B2 | b | todo"]),
+        ("no outer pipes", "# Batch\n\nID | Task | Status\n---|---|---\nB1 | a | done\nB2 | b | todo\n".to_string(), ["open with `|`", "B2 | b | todo"]),
         ("prose only", "# Batch\n\nB1 login: done\nB2 export: still open\n".to_string(), ["no task row", "B2 export"]),
     ]
     .iter()
@@ -2106,6 +2108,9 @@ fn a_commit_after_done_ends_a_row_and_a_doubtful_status_is_named() {
         ("done (main 3ba68cbe)", true),
         ("done (develop 3ba68cbe)", true),
         ("done (trunk 3ba68cbe)", true),
+        ("done (c2e75506, 7e27a318)", true),
+        ("done (c2e75506, unpushed 7e27a318)", false),
+        ("done (c2e75506, tests)", false),
         ("done (unpushed 3ba68cbe)", false),
         ("done (unmerged 3ba68cbe)", false),
         ("done (untested 3ba68cbe)", false),
@@ -2355,7 +2360,7 @@ fn the_last_resume_and_hand_off_of_a_closed_board_go_on_with_its_open_rows() {
     let old = format!(
         "{BOARD}| T7 | mail digest | blocked: needs user | 1 |\n| T8 | icons | done | 0 |\n\n## Notes\n{}{}{}",
         "- resume: first plan, T7 after T8\n- eta: ~10:00\n- presence: lead at 09:00\n",
-        "- 09:30 hand-off: the tag is held for user\n  the user pushes it\n",
+        "- 09:30 hand-off: the tag is held for the user\n  the user pushes it\n",
         "- resume: next is T7, it waits for the sender address\n  ask again on Monday\n- 09:40 T8 done\n",
     );
     let quiet = format!("{BOARD}| Q1 | fonts | done | 0 |\n\n## Notes\n- resume: all of it is done\n- hand-off: nothing is left\n");
@@ -2366,12 +2371,15 @@ fn the_last_resume_and_hand_off_of_a_closed_board_go_on_with_its_open_rows() {
     let board = std::fs::read_to_string(ws.join("02_tasks.md")).unwrap();
     for note in [
         "- from 02_tasks-old.md, resume: next is T7, it waits for the sender address\n  ask again on Monday\n",
-        "- from 02_tasks-old.md, 09:30 hand-off: the tag is held for user\n  the user pushes it\n",
+        "- from 02_tasks-old.md, 09:30 hand-off: the tag is held for the user\n  the user pushes it\n",
     ] {
         assert_eq!(board.matches(note).count(), 1, "{note}: {board}");
     }
     for gone in ["first plan", "eta:", "presence:", "all of it is done", "nothing is left", "09:40"] {
         assert!(!board.contains(gone), "{gone}: {board}");
+    }
+    for note in ["resume: all of it is done", "hand-off: nothing is left"] {
+        assert!(out.lines().any(|l| l.contains("02_tasks-quiet.md") && l.contains(note)), "a dropped one is printed, {note}: {out}");
     }
     assert_eq!(snippets::row_counts(&board), (0, 2), "{board}");
     let (code, out) = sh(&rule_checks(&format!("compact-board \"{}\"", s(&ws))));
@@ -2509,6 +2517,94 @@ fn an_older_board_written_back_after_the_turn_stops_the_close_and_the_prune() {
     assert!(code == 0 && archived(&state).is_empty() && out.contains("1 archives, 0 left"), "{code}: {out}");
     let text = std::fs::read_to_string(&board).unwrap();
     assert!(text.contains(LATE) && text.contains(CARRIED), "{text}");
+}
+
+/// Closes a board with a row of its own notes that no table holds; the row is printed and nothing moves.
+#[cfg(unix)]
+#[test]
+fn a_line_that_reads_as_a_task_is_never_dropped_in_silence() {
+    let _l = lock();
+    let table = "| ID | Task | Owner | Status | Rounds |\n|---|---|---|---|---|\n| T1 | parser | be | done | 0 |\n";
+    let below = |notes: &str| format!("# Old\n\n{table}\n## Notes\n- 10:00 T1 done\n{notes}");
+    for (n, (label, text, part)) in [
+        ("no first pipe, after a note", below("T5 | fix it | be | todo | 0 |\n"), "T5 | fix it"),
+        ("no first pipe, after a blank line", below("\nT5 | fix it | be | todo | 0 |\n"), "T5 | fix it"),
+        ("no first pipe, outside the notes", format!("# Old\n\n{table}\nT5 | fix it | be | todo | 0 |\n"), "T5 | fix it"),
+        ("the task in the ID cell", below("| T5: fix it | be | todo | 0 |\n"), "T5: fix it"),
+        ("the task in the ID cell, in bold", below("| **T5** fix it | be | todo |\n"), "**T5** fix it"),
+        ("notes above the table", format!("# Old\n\n## Notes\n- 10:00 T1 done\n| T5 | fix it | be | todo | 0 |\n\n## Tasks\n{table}"), "T5 | fix it"),
+        ("quoted", below("> | T5 | fix it | be | todo | 0 |\n"), "> | T5"),
+        ("an empty first cell", below("| | T5 | fix it | be | todo | 0 |\n"), "| | T5"),
+        ("no digit, split", below("| FU-PIPE | fix a|b switch | be | split → T9 | 0 |\n"), "FU-PIPE"),
+        ("no digit, no status", below("| docs | fix a|b switch | be | | 0 |\n"), "| docs |"),
+        ("a table of its own without an ID column", below("| Task | Owner | State |\n|---|---|---|\n| T5 fix it | be | todo |\n"), "T5 fix it"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let boards = [("02_tasks.md", RUN, 5), ("02_tasks-old.md", text.as_str(), 900)];
+        let (state, _, _) = real_ws(&format!("test-net-{n}"), &boards, &["T1", "R1"], &[]);
+        let before = tree(&state);
+        let (code, out) = close_cmd(&state, "02_tasks.md");
+        assert!(code == 1 && out.contains("nothing moved") && out.contains(part), "{label}: {code}: {out}");
+        assert_eq!(tree(&state), before, "{label}: {out}");
+    }
+    let pasted = concat!(
+        "- 10:40 the call returns\n             | Error::BadPath\n| a | b |\n| name | value | more | cells |\n",
+        "cat log | grep E0308 | wc -l\n12 | let x = a | b;\n",
+        "| Finding | What | Count |\n|---|---|---|\n| F1 | fix the crash | 3 |\n\n| Task | State |\n|---|---|\n| T1 parser | review |\n",
+    );
+    let text = below(pasted);
+    let boards = [("02_tasks.md", RUN, 5), ("02_tasks-old.md", text.as_str(), 900)];
+    let (state, _, _) = real_ws("test-net-pasted", &boards, &["T1", "R1"], &[]);
+    let (code, out) = close_cmd(&state, "02_tasks.md");
+    assert!(code == 0 && !stays(&state, "T1"), "pasted text without a task is no refusal: {out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_close_changes_no_reading_of_the_running_boards_rows() {
+    let _l = lock();
+    let rule = format!("|{}\n", "---|".repeat(10));
+    let run_table = format!("| ID | Task | Goal | Files | Size | After | Model | Status | Rounds | Tests |\n{rule}");
+    let old_table = format!("| ID | Task | Goal | Files | Size | After | Model | Effort | Status | Rounds |\n{rule}");
+    let turned = format!("| Status | ID | Task | Goal | Files | Size | After | Model | Rounds | Tests |\n{rule}");
+    let row = |id: &str| format!("| {id} | a | b | c | S | - | opus | done | 0 | 0 |\n");
+    let old = format!("# Old\n\n{old_table}| V1 | a | b | c | S | - | opus | high | todo | 0 |\n| V2 | a | b | c | S | - | opus | high | done | 0 |\n");
+    let more = old.replace("| V", "| W");
+    let run_row = "| R1 | a | b | c | S | - | opus | in progress | 0 | 0 |\n";
+    let flipped = "| in progress | R1 | a | b | c | S | - | opus | 0 | 0 |\n";
+    for (n, (label, run, late, before_notes)) in [
+        ("below the notes", format!("# Run\n\n{run_table}{run_row}\n## Notes\n- 11:00 R1 started\n"), row("FX9"), false),
+        ("before the notes", format!("# Run\n\n{run_table}{run_row}\n## Notes\n- 11:00 R1 started\n"), row("FX9"), true),
+        ("no notes", format!("# Run\n\nOur rows:\n\n{run_table}{run_row}"), row("FX9"), false),
+        ("under a heading", format!("# Run\n\n## Tasks\n\n{run_table}{run_row}\n## Notes\n"), row("FX9"), false),
+        ("the status first", format!("# Run\n\n{turned}{flipped}\n## Notes\n- 11:00 R1 started\n"), "| done | FX9 | a | b | c | S | - | opus | 0 | 0 |\n".into(), false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let boards = [("02_tasks.md", run.as_str(), 5), ("02_tasks-old.md", old.as_str(), 900)];
+        let (state, ws, _) = real_ws(&format!("test-reading-{n}"), &boards, &["FX9", "V2", "R1"], &[]);
+        let board = ws.join("02_tasks.md");
+        let add = |text: &str| match before_notes {
+            true => text.replace("## Notes", &format!("{late}\n## Notes")),
+            false => format!("{text}{late}"),
+        };
+        let (code, out) = close_cmd(&state, "02_tasks.md");
+        assert_eq!(code, 0, "{label}: {out}");
+        assert_eq!(snippets::row_states(&add(run)), (1, 1, vec![]), "{label}");
+        let text = add(&std::fs::read_to_string(&board).unwrap());
+        assert_eq!(snippets::row_states(&text), (1, 2, vec![]), "{label}: the row is read as before the close: {text}");
+        write(&board, &text);
+        write(ws.join("02_tasks-more.md"), &more);
+        let (code, out) = close_cmd(&state, "02_tasks.md");
+        let text = std::fs::read_to_string(&board).unwrap();
+        assert_eq!((code, snippets::row_states(&text)), (0, (1, 3, vec![])), "{label}, a second close: {out}: {text}");
+        let (code, out) = close_cmd(&state, "all");
+        assert!(code == 0 && !stays(&state, "FX9"), "{label}: {out}");
+        assert_eq!(snippets::row_states(&std::fs::read_to_string(&board).unwrap()), (0, 3, vec![]), "{label}: {out}");
+    }
 }
 
 /// A fixed sequence of numbers for the random runs.

@@ -16,7 +16,7 @@
 //! over the new board takes the carried rows off it: the close then stops with `closing/` kept and prints the rows,
 //! and `lost-rows` keeps the archive from a prune for as long as such a row is on no board.
 
-use super::board::{self, board_rows, is_second_board, naming, note_blocks, task_rows, Kind, Row, DOUBT_FIX};
+use super::board::{self, board_rows, is_second_board, naming, note_blocks, task_rows, Kind, Row, CARRIED, DOUBT_FIX};
 use super::swap;
 use crate::guard::{py, stamp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -284,8 +284,8 @@ impl Close<'_> {
         Err((1, format!("{} {why}; {how}:{missing}", board.display())))
     }
 
-    /// The running board's text with the open rows of each old board in a section before its notes, and the notes of
-    /// those rows at the top of its notes.
+    /// The running board's text with the open rows of each old board in a section above its first table, so that a row
+    /// added below a table or at the end is read as before, and the notes of those rows at the top of its notes.
     fn merged(&self, which: &str, running: Option<&str>, old: &[(&String, &String)], said: &mut Vec<String>) -> Res<String> {
         let base = running.unwrap_or("# Task board\n");
         let unread = |lines: String| (1, format!("nothing moved:{lines}"));
@@ -355,7 +355,7 @@ impl Close<'_> {
                 let body = body.join("\n");
                 let passing = key.as_ref().is_some_and(|k| board::LATEST.contains(&k.as_str())) || body.contains("phase0:");
                 let named = theirs.as_ref().is_some_and(|re| re.is_match(&body).unwrap_or(false));
-                let held = body.to_lowercase().contains("held for user");
+                let held = ["held for user", "held for the user"].iter().any(|h| body.to_lowercase().contains(h));
                 let Some(text) = body.strip_prefix("- ") else { continue };
                 // a newer note of the running board would pass for the one that replaces it, so the key is not at its head
                 let last = newest.contains(&Some(n)) && (named || held);
@@ -364,6 +364,9 @@ impl Close<'_> {
                 } else if !passing && (*kind == Kind::Pinned || named || (held && text.starts_with("from 02_tasks"))) {
                     body.clone()
                 } else {
+                    if newest.contains(&Some(n)) {
+                        said.push(format!("not carried, as it names no open row and holds nothing for the user: {name}: {text}"));
+                    }
                     continue;
                 };
                 if !base.contains(&note) {
@@ -379,10 +382,23 @@ impl Close<'_> {
         if tables.is_empty() && notes.is_empty() {
             return Ok(base.to_string());
         }
-        let at = base.lines().position(|l| l.trim() == "## Notes").unwrap_or(usize::MAX);
-        let (rows, rest) = base.split_at(base.split_inclusive('\n').take(at).map(str::len).sum());
-        let rest = rest.split_once('\n').map_or("", |(_, after)| after);
-        Ok(format!("{}\n{tables}\n## Notes\n{notes}{rest}", rows.trim_end()))
+        let lines: Vec<&str> = base.split_inclusive('\n').collect();
+        let noted = lines.iter().position(|l| l.trim() == "## Notes");
+        if let Some(at) = noted {
+            notes = format!("{}\n{notes}{}", lines[at].trim_end(), lines[at + 1..].concat());
+        }
+        let first = lines.iter().position(|l| l.trim_start().starts_with('|') || l.trim() == "## Notes").unwrap_or(lines.len());
+        let heading = lines.iter().take(first + 1).rposition(|l| l.starts_with("## "));
+        let at = heading.unwrap_or(first);
+        let (above, below) = (lines[..at].concat(), lines[at..noted.unwrap_or(lines.len())].concat());
+        // a heading ends the carried sections, or the notes that stand above a board's rows when it had none
+        let batch = if below.is_empty() || heading.is_some() { "" } else { "\n## This batch\n\n" };
+        let above = above.trim_end();
+        Ok(match noted {
+            Some(_) if tables.is_empty() => format!("{}{notes}", lines[..noted.unwrap_or(0)].concat()),
+            Some(_) => format!("{above}\n{tables}{}{below}{notes}", if batch.is_empty() { "\n" } else { batch }),
+            None => format!("{above}\n{tables}\n## Notes\n{notes}{batch}{below}"),
+        })
     }
 
     /// After the turning point: the boards `closing/` holds leave the workspace, then the entries named after their
@@ -575,7 +591,7 @@ impl Section {
         if self.text.is_empty() {
             return String::new();
         }
-        format!("\n## Carried over from {name}\n{}", self.text)
+        format!("\n{CARRIED}{name}\n{}", self.text)
     }
 }
 
