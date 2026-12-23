@@ -36,16 +36,20 @@
 //   --storage <file>   Playwright storage state (logged-in session)
 //   --cdp <endpoint>   connect to the team Chrome (`team-browser.sh status` prints the endpoint) instead of
 //                      launching a browser: a tab in its profile, signed in as the profile is, sized for each
-//                      width. With --init, --theme-set or --storage, which can change what the app stores, each
-//                      width gets a context of its own instead, started from the profile's sign-ins (--storage:
-//                      from that file). Only what this script opened is closed
+//                      width. With --init, --theme-set or --storage, which can change what the app stores, the
+//                      tab is in a context of its own, started from the profile's sign-ins; cookies and
+//                      localStorage the app renews go back to the profile, what --init and --theme-set wrote does
+//                      not (--storage: started from that file, nothing goes back). Only what this script opened
+//                      is closed
 //   --init <file>      script run in every page before the app loads (Playwright addInitScript), e.g. to seed
 //                      localStorage with worst-case content; the profile's ui_seed names it (repeatable)
 //   --verbose          one line per offender per cell; by default offenders are grouped across cells
 //   --wait <ms>        extra wait after the load event (default 300)
 //   --ready <selector> after load, wait up to 15 s for this selector (apps that render after fetching);
 //                      on timeout a warning line is printed and the check continues
-// Exit: 0 clean, 1 offenders found, 2 Playwright is not installed, 64 usage error.
+// A page that ends on another address than the one asked for (a sign-in, a redirect) is named in a `moved` line and
+// is no clean cell; pass that address itself when it is the page to check.
+// Exit: 0 no offenders (read the `moved` lines), 1 offenders found, 2 Playwright is not installed, 64 usage error.
 //
 // Playwright is resolved from $PLAYWRIGHT_DIR (a directory containing node_modules), then the
 // project in the current directory, then the shared QA tools folder (${XDG_STATE_HOME:-~/.local/state}/ai-dev-team/qa-tools).
@@ -62,7 +66,7 @@ import { accessSync, constants, mkdirSync, readFileSync, realpathSync, writeFile
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { openTab, profileState } from './team-tab.mjs'
+import { openCopy, openTab } from './team-tab.mjs'
 
 const PHONE_MAX = 767
 
@@ -535,6 +539,20 @@ function shotNames(urls) {
   return names
 }
 
+// The part of an address that names a page: hash routes count; the query, a plain anchor and a last slash do not.
+function pageOf(href) {
+  const url = new URL(href)
+  const route = /^#!?\//.test(url.hash) ? url.hash.split('?')[0] : ''
+  return { site: url.protocol + url.host, name: `${url.pathname}${route}`.replace(/[/#!]+$/, '') || '/' }
+}
+
+// Where the page ended when that is not the page asked for, else ''.
+function movedTo(asked, now) {
+  const [from, to] = [pageOf(asked), pageOf(now)]
+  if (from.site !== to.site) return `${to.site.replace(':', '://')}${to.name}`
+  return from.name === to.name ? '' : to.name
+}
+
 // Records which build the screenshots show, so later agents can tell whether a sweep is stale.
 function writeBuildId(dir) {
   const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'rule-checks.sh')
@@ -574,9 +592,9 @@ async function main() {
   }
   let clean = 0
   let touchSkipped = 0
-  const ownContext = !options.cdp || options.init.length || options.themeSet || options.storage
+  const moved = new Map()
+  let movedCells = 0
   const openPage = async ({ mobile, scale, ...viewport }, state, init = []) => {
-    if (!ownContext) return openTab(browser, { ...viewport, mobile, scale })
     const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile, deviceScaleFactor: scale, ...(state ? { storageState: state } : {}) })
     const close = () => context.close()
     try {
@@ -588,14 +606,22 @@ async function main() {
       throw error
     }
   }
+  let shared = null
   try {
-    const state = options.storage || (options.cdp && ownContext ? await profileState(browser, options.urls) : null)
+    // over CDP one tab for every width, so a sign-in the app renews on each load is never used twice
+    if (options.cdp) shared = await (options.init.length || options.themeSet || options.storage ? openCopy(browser, options.urls, options) : openTab(browser))
     for (const width of options.widths) {
       const phone = width <= PHONE_MAX
-      const tab = await openPage({ ...viewportFor(width), mobile: phone, scale: phone ? 2 : 1 }, state, options.init)
+      const size = { ...viewportFor(width), mobile: phone, scale: phone ? 2 : 1 }
+      const tab = shared || await openPage(size, options.storage, options.init)
       // closed even when a cell fails: over CDP the team Chrome outlives this script
       try {
         const { page } = tab
+        if (shared) {
+          // a hash route opened again in the same tab would not load anew at the new width
+          await page.goto('about:blank')
+          await shared.resize(size)
+        }
         for (const url of options.urls) {
           for (const theme of options.themes) {
             await page.emulateMedia({ colorScheme: theme === 'dark' ? 'dark' : 'light' })
@@ -608,7 +634,8 @@ async function main() {
                 console.log(`warning ${url} @ ${width}px ${theme}: --ready ${options.ready} not found after 15 s, checking anyway`)
               }
             }
-            if (options.themeSet) {
+            if (options.themeSet && shared) await shared.setTheme(options.themeSet, theme)
+            else if (options.themeSet) {
               await page.evaluate(({ body, theme }) => new Function('theme', body)(theme), { body: options.themeSet, theme })
             }
             for (const scale of phone ? fontScales : [1]) {
@@ -617,6 +644,7 @@ async function main() {
               await page.waitForTimeout(options.wait)
               const result = await page.evaluate(findOverflow, { allow: options.allow, touch: phone ? options.touch : 0, empty: options.empty, scrollbars: options.scrollbars, contrast: options.contrast })
               const label = `${url} @ ${width}px ${theme} scale ${scale}`
+              const elsewhere = movedTo(url, page.url())
               touchSkipped += result.touchSkipped || 0
               if (options.verbose && result.touchSkipped) console.log(`COMPACT-9 ${label}: ${result.touchSkipped} control(s) not probed (could not be scrolled fully on screen)`)
               const cell = `${width} ${theme}${scale === 1 ? '' : ` x${scale}`}`
@@ -636,7 +664,7 @@ async function main() {
                 if (outline) await page.evaluate(() => document.getElementById('__oc_contrast_outline')?.remove())
                 if (scale === 1) {
                   if (!sheetCells.has(url)) sheetCells.set(url, [])
-                  sheetCells.get(url).push({ width, theme, file, ok: !result.pageScroll && !result.offenders.length })
+                  sheetCells.get(url).push({ width, theme, file, elsewhere, ok: !elsewhere && !result.pageScroll && !result.offenders.length })
                 }
               }
               if (result.pageScroll) {
@@ -649,25 +677,33 @@ async function main() {
                 if (options.verbose) console.log(`${offender.rule} ${label}: ${offender.kind} ${offender.el}`)
                 else report(`${offender.rule} ${url}: ${offender.kind} ${offender.el}`, cell)
               }
-              if (!result.pageScroll && !result.offenders.length) {
+              if (elsewhere) {
+                movedCells++
+                const line = `moved ${url}: ended on ${elsewhere}, not counted as clean`
+                if (options.verbose) console.log(`${line} @ ${cell}`)
+                else moved.set(line, [...(moved.get(line) || []), cell])
+              } else if (!result.pageScroll && !result.offenders.length) {
                 clean++
                 if (options.verbose) console.log(`COMPACT-1 COMPACT-2 COMPACT-7 ok ${label}`)
               }
             }
+            // a page that navigates right now is read again after the next cell and at the end
+            if (shared?.sync) await shared.sync().catch(() => {})
           }
         }
       } finally {
-        await tab.close().catch(() => {})
+        if (!shared) await tab.close().catch(() => {})
       }
     }
     if (options.sheet) {
       // One image per url, one block per theme: phone widths at 1:1 CSS pixels so text stays
       // readable, wider ones at half size; a red frame marks a cell with offenders.
-      const sheet = await openPage({ width: 2000, height: 1000, mobile: false, scale: 1 })
+      const sheetSize = { width: 2000, height: 1000, mobile: false, scale: 1 }
+      const sheet = await (shared ? openTab(browser, sheetSize) : openPage(sheetSize))
       try {
         for (const [url, cells] of sheetCells) {
           const blocks = options.themes.map((theme) => `<h2>${theme}</h2><div class="row">${cells.filter((c) => c.theme === theme).map((c) =>
-            `<figure class="${c.ok ? '' : 'bad'}"><figcaption>${c.width}px${c.ok ? '' : ' — offenders'}</figcaption><img style="width:${c.width <= PHONE_MAX ? c.width : Math.round(c.width / 2)}px" src="data:image/png;base64,${readFileSync(c.file).toString('base64')}"></figure>`).join('')}</div>`).join('')
+            `<figure class="${c.ok ? '' : 'bad'}"><figcaption>${c.width}px${c.elsewhere ? ` — ended on ${c.elsewhere}` : c.ok ? '' : ' — offenders'}</figcaption><img style="width:${c.width <= PHONE_MAX ? c.width : Math.round(c.width / 2)}px" src="data:image/png;base64,${readFileSync(c.file).toString('base64')}"></figure>`).join('')}</div>`).join('')
           await sheet.page.setContent(`<style>body{margin:8px;font:14px sans-serif;background:#888}h2{margin:8px 0 4px;font-size:16px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start}figure{margin:0;background:#fff;padding:4px}figure.bad{outline:4px solid red}img{display:block}</style><p>${url}</p>${blocks}`)
           await sheet.shot(path.join(options.shots, `${shotName(url)}-sheet.png`))
         }
@@ -676,11 +712,14 @@ async function main() {
       }
     }
   } finally {
+    await shared?.close().catch((error) => console.error(`warning: a sign-in the app renewed may not be back in the profile: ${error.message}`))
     await browser.close()
   }
   if (!options.verbose) {
     for (const [key, cells] of groups) console.log(`${key} — ${cells.length} cell(s): ${cells.join(', ')}`)
+    for (const [line, cells] of moved) console.log(`${line} — ${cells.length} cell(s): ${cells.join(', ')}`)
     console.log(`summary: ${clean} clean cell(s), ${groups.size} distinct offender(s), ${failures} occurrence(s)`
+      + (movedCells ? `, ${movedCells} cell(s) ended on another page` : '')
       + (options.touch ? `, ${touchSkipped} touch probe(s) skipped (control not fully on screen after scrolling)` : ''))
   }
   if (options.shots) writeBuildId(options.shots)

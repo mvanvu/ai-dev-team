@@ -4,7 +4,8 @@
 # from Claude Code, so it keeps running and keeps its sign-ins across an account switch, a restart or a new
 # session, and one project's run never stops or signs in another project's browser. Agents connect to it with
 # Playwright `chromium.connectOverCDP(<endpoint>)` and open a tab in its profile (team-tab.mjs). It starts with no
-# window; the first tab opens one. Sign-ins outlive a stop, session cookies included; the tabs do not come back.
+# window; the first tab opens one. Sign-ins outlive a stop, session cookies included (checked on Linux only: elsewhere
+# Chrome may refuse the setting that keeps those); the tabs do not come back.
 # A watcher started with it stops it after AI_DEV_TEAM_BROWSER_IDLE_MIN minutes (default 30) with no use (a status,
 # start or open call, or a tab opened or closed), and kills it when its DevTools port stops answering for about
 # four minutes (hung); it only ever stops the browser of this profile.
@@ -39,11 +40,12 @@ if [ -n "${AI_DEV_TEAM_BROWSER_KEY:-}" ]; then
   key="$AI_DEV_TEAM_BROWSER_KEY"
 else
   # the main worktree, so every worktree of the repository shares one browser; a TEAM_STATE in a folder that is no
-  # worktree's top keeps that folder
+  # worktree's top keeps that folder, and so does a git folder not named .git, whose parent may hold several
   root=$(cd "$(dirname "${TEAM_STATE:-./x}")" 2>/dev/null && pwd -P) || root=$(dirname "$TEAM_STATE")
-  if [ -z "${TEAM_STATE:-}" ] || [ "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" = "$root" ]; then
+  top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)
+  if [ -z "${TEAM_STATE:-}" ] || [ "$top" = "$root" ]; then
     common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
-    [ -z "$common" ] || root=$(dirname "$common")
+    if [ "${common##*/}" = .git ]; then root=$(dirname "$common"); else root="${top:-$root}"; fi
   fi
   hash=$(printf '%s' "$root" | cksum | cut -d' ' -f1)
   key="$(basename "$root" | tr -c 'A-Za-z0-9._\n-' '_')-$hash"
