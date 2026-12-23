@@ -1135,6 +1135,7 @@ fn run_heavy_sizes_slots_and_jobs_from_the_machine_not_from_local_md() {
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
     };
     stub("nproc", "echo 16");
+    stub("cat", ONLINE_CAT);
     stub(
         "awk",
         concat!(
@@ -1157,6 +1158,7 @@ fn run_heavy_sizes_slots_and_jobs_from_the_machine_not_from_local_md() {
             .current_dir(t.path())
             .env("PATH", format!("{}:{real_path}", bin.display()))
             .env("REAL_PATH", &real_path)
+            .env("ONLINE", "0-15")
             .env("AI_DEV_TEAM_LOCK", t.path().join("heavy.lock"))
             .env("AI_DEV_TEAM_LOCK_WAIT", "2")
             .env("AI_DEV_TEAM_KEEP_CHILDREN", "1")
@@ -1176,6 +1178,10 @@ fn run_heavy_sizes_slots_and_jobs_from_the_machine_not_from_local_md() {
     assert!(status.contains("slot 4/4: free"), "16 threads / 4: {status}");
     assert_eq!(run(&["sh", "-c", "echo $CARGO_BUILD_JOBS"]).trim(), "4");
 }
+
+/// Stub `cat`: $ONLINE for the kernel's list of online CPUs, else the real one from $REAL_PATH.
+const ONLINE_CAT: &str = "case \"$*\" in /sys/devices/system/cpu/online) [ -n \"$ONLINE\" ] && echo \"$ONLINE\"; exit ;; esac
+PATH=\"$REAL_PATH\" exec cat \"$@\"";
 
 fn isolated_heavy(dir: &Path) -> Command {
     let mut c = script("run-heavy.sh");
@@ -1477,6 +1483,217 @@ fn run_heavy_gives_every_caller_a_turn_whatever_its_slot_count() {
         assert!(streams.iter().all(|c| *c == Some(0)), "{streams:?}");
     });
 }
+#[test]
+fn run_heavy_slot_count_ignores_the_callers_cpu_affinity() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new();
+    let bin = t.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    for name in [
+        "bash", "sh", "awk", "sed", "grep", "date", "mkdir", "mv", "rm", "ls", "sleep", "stat", "tr", "cut", "head",
+        "sort", "dirname", "df", "timeout", "nice", "tail", "wc", "touch", "cksum", "git", "true", "flock",
+    ] {
+        let real = path.split(':').map(|d| Path::new(d).join(name)).find(|p| p.exists());
+        std::os::unix::fs::symlink(real.unwrap_or_else(|| panic!("no {name}")), bin.join(name)).unwrap();
+    }
+    let stub = |name: &str, body: &str| {
+        fs::write(bin.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    fs::create_dir_all(t.path().join(".ai-dev-team")).unwrap();
+    fs::write(t.path().join(".ai-dev-team/local.md"), "build_gb: 0.1\n").unwrap();
+    // Slots shown by --status, then the jobs a command gets.
+    let sized = |online: &str, allowed: &str| {
+        let call = |args: &[&str]| {
+            let out = isolated_heavy(t.path())
+                .args(args)
+                .env("PATH", &bin)
+                .env("REAL_PATH", &path)
+                .env("ONLINE", online)
+                .env("ALLOWED", allowed)
+                .env("AI_DEV_TEAM_MAX_GB", "0")
+                .env_remove("AI_DEV_TEAM_SLOTS")
+                .env_remove("AI_DEV_TEAM_JOBS")
+                .env_remove("CARGO_BUILD_JOBS")
+                .output()
+                .unwrap();
+            text(&out)
+        };
+        let slots = call(&["--status"]).lines().filter(|l| l.starts_with("slot ")).count();
+        (slots, call(&["sh", "-c", "echo $CARGO_BUILD_JOBS"]).trim().to_owned())
+    };
+    let is = |slots: usize, jobs: &str| (slots, jobs.to_owned());
+    stub("cat", ONLINE_CAT);
+    // 64 possible CPUs, 32 of them online.
+    stub("nproc", "[ \"$1\" = --all ] && echo 64 || echo \"$ALLOWED\"");
+    assert_eq!(sized("0-31", "32"), is(8, "4"), "the whole machine");
+    assert_eq!(sized("0-7,16-38,40", "3"), is(8, "3"), "pinned to 3 CPUs");
+    assert_eq!(sized("0-31", "1"), is(8, "2"), "pinned to 1 CPU");
+    assert_eq!(sized("0", "1"), is(1, "2"), "one CPU");
+    stub("getconf", "[ \"$1\" = _NPROCESSORS_ONLN ] && echo 24");
+    assert_eq!(sized("", "24"), is(6, "4"), "no list of online CPUs");
+    fs::remove_file(bin.join("getconf")).unwrap();
+    assert_eq!(sized("", "64"), is(16, "4"), "nproc alone");
+    fs::remove_file(bin.join("nproc")).unwrap();
+    stub("sysctl", "[ \"$2\" = hw.ncpu ] && echo 12");
+    assert_eq!(sized("", "1"), is(3, "4"), "without nproc");
+    fs::remove_file(bin.join("sysctl")).unwrap();
+    assert_eq!(sized("", "1"), is(2, "4"), "no tool");
+}
+
+#[test]
+fn run_heavy_status_names_the_waiter_that_holds_a_free_slot_back() {
+    let t = Tmp::new();
+    let _holder = hold_slot(t.path());
+    let queue = t.path().join("heavy.lock.queue");
+    fs::create_dir_all(&queue).unwrap();
+    let mut other = Command::new("sleep").arg("60").spawn().unwrap();
+    let me = std::process::id();
+    let line = |age: u64, count: u32, command: &str, behind: bool| {
+        let now = epoch();
+        fs::write(queue.join(me.to_string()), format!("{} {me} {count}\n{now}\n{command}", now - age)).unwrap();
+        let next = queue.join(other.id().to_string());
+        if behind {
+            fs::write(next, format!("{now} {} 4\n{now}\n", other.id())).unwrap();
+        } else {
+            let _ = fs::remove_file(next);
+        }
+        let out = isolated_heavy(t.path())
+            .arg("--status")
+            .env("AI_DEV_TEAM_SLOTS", "4")
+            .env("AI_DEV_TEAM_AGED", "20")
+            .output()
+            .unwrap();
+        text(&out).lines().find(|l| l.starts_with("queue: ")).unwrap_or_default().to_owned()
+    };
+    let named = "build all  [/p/one, since 01:00:00]\n";
+    let who = "queue: build all  [/p/one, since 01:00:00] holds 1 later caller(s) back from a free slot: ";
+    let gate = "it waits at its memory or I/O gate, or starts within seconds";
+    let got = [
+        line(25, 1, named, true),
+        line(100, 1, named, true),
+        line(100, 4, named, true),
+        line(100, 1, "", true),
+        line(1, 1, named, true),
+        line(1, 4, named, true),
+        line(100, 1, named, false),
+    ];
+    other.kill().unwrap();
+    other.wait().unwrap();
+    let want = [
+        format!("{who}it counts 1 slot(s), 1 in use"),
+        format!("{who}it counts 1 slot(s), 1 in use; {gate}"),
+        format!("{who}{gate}"),
+        format!("queue: pid {me} holds 1 later caller(s) back from a free slot: it counts 1 slot(s), 1 in use"),
+        String::new(),
+        String::new(),
+        String::new(),
+    ];
+    assert_eq!(got, want);
+}
+
+#[test]
+fn run_heavy_queue_files_are_private_short_and_printable() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new();
+    let dir = t.path().join("d\u{1b}[2J");
+    fs::create_dir(&dir).unwrap();
+    let long = format!("a\u{1b}]0;x\u{7}\r{}", "z".repeat(100));
+    let heavy = |last: &str, wait: &str| {
+        let mut c = isolated_heavy(t.path());
+        c.args(["echo", &long, last]).current_dir(&dir).env("AI_DEV_TEAM_LOCK_WAIT", wait);
+        c
+    };
+    let owner = t.path().join("heavy.lock.owner");
+    fs::write(&owner, "left by a crash\n").unwrap();
+    fs::set_permissions(&owner, fs::Permissions::from_mode(0o644)).unwrap();
+    let seen = isolated_heavy(t.path())
+        .args(["sh", "-c", "ls -l \"$1\"; cat \"$1\"", "sh", owner.to_str().unwrap(), &long])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let seen = text(&seen);
+    assert!(seen.starts_with("-rw-------"), "{seen:?}");
+
+    let holder = hold_slot(t.path());
+    for last in ["one", "two"] {
+        assert_eq!(heavy(last, "0").output().unwrap().status.code(), Some(75));
+    }
+    let keys: std::collections::HashSet<_> = fs::read_dir(t.path().join("heavy.lock.rejoin"))
+        .unwrap()
+        .map(|e| e.unwrap().path().file_stem().unwrap().to_owned())
+        .collect();
+    assert_eq!(keys.len(), 2, "commands that differ past the stored part keep their own places");
+    let mut waiter = heavy("three", "60").spawn().unwrap();
+    let ticket = t.path().join("heavy.lock.queue").join(waiter.id().to_string());
+    wait_until("the waiter queues", || fs::read_to_string(&ticket).is_ok_and(|s| s.lines().count() == 3));
+    let stored = fs::read_to_string(&ticket).unwrap();
+    let mode = fs::metadata(&ticket).unwrap().permissions().mode() & 0o777;
+    let status = text(&isolated_heavy(t.path()).arg("--status").output().unwrap());
+    term(&waiter);
+    waiter.wait().unwrap();
+    drop(holder);
+    assert_eq!(mode, 0o600);
+    assert!(stored.contains("echo a ]0;x") && !stored.contains(&"z".repeat(80)), "{stored:?}");
+    assert!(seen.contains(&"z".repeat(100)), "the clean-up finds a worktree's path in the holder's whole command: {seen:?}");
+    let log = fs::read_to_string(t.path().join("heavy.lock.log")).unwrap().replace('\t', "");
+    for (what, shown) in [("owner", &seen), ("ticket", &stored), ("log", &log), ("status", &status)] {
+        assert!(!shown.chars().any(|c| c.is_control() && c != '\n'), "{what}: {shown:?}");
+    }
+}
+
+#[test]
+fn run_heavy_low_slot_count_holds_free_slots_only_for_a_while() {
+    let t = Tmp::new();
+    let queue = t.path().join("heavy.lock.queue");
+    let call = |slots: &str, args: &[&str]| {
+        let mut c = isolated_heavy(t.path());
+        c.args(args)
+            .env("AI_DEV_TEAM_SLOTS", slots)
+            .env("AI_DEV_TEAM_AGED", "6")
+            .env("AI_DEV_TEAM_LOCK_WAIT", "25");
+        c
+    };
+    let status = || text(&call("4", &["--status"]).output().unwrap());
+    let holder = hold_slot(t.path());
+    let mut low = call("1", &["sh", "-c", "echo low >> order"]).spawn().unwrap();
+    let ticket = queue.join(low.id().to_string());
+    wait_until("the low caller queues", || ticket.exists());
+    assert!(!status().contains("queue: "), "nobody waits behind it: {}", status());
+    let arrived: u64 = fs::read_to_string(&ticket).unwrap().split(' ').next().unwrap().parse().unwrap();
+    wait_until("the low caller ages", || epoch() >= arrived + 6);
+    let mut later: Vec<_> = (0..2).map(|_| call("4", &["sh", "-c", "echo later >> order"]).spawn().unwrap()).collect();
+    wait_until("both later callers queue", || {
+        later.iter().all(|c| fs::read_to_string(queue.join(c.id().to_string())).is_ok_and(|s| s.lines().count() == 3))
+    });
+    let held = status();
+    let codes: Vec<_> = std::iter::once(&mut low).chain(&mut later).map(|c| c.wait().unwrap().code()).collect();
+    assert_eq!(codes, [Some(0); 3], "all start while slot 1 stays held");
+    drop(holder);
+    assert_eq!(fs::read_to_string(t.path().join("order")).unwrap(), "low\nlater\nlater\n");
+    let line = held.lines().find(|l| l.starts_with("queue: ")).unwrap_or_else(|| panic!("{held}"));
+    assert!(line.contains("sh -c echo low >> order  [") && line.contains("holds 2 later caller(s) back"), "{line}");
+}
+
+#[test]
+fn run_heavy_never_runs_more_than_any_waiting_caller_allows() {
+    let t = Tmp::new();
+    let _holder = hold_slot(t.path());
+    let callers: Vec<_> = (0..2)
+        .map(|_| {
+            isolated_heavy(t.path())
+                .arg("true")
+                .env("AI_DEV_TEAM_AGED", "0")
+                .env("AI_DEV_TEAM_LOCK_WAIT", "4")
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for mut c in callers {
+        assert_eq!(c.wait().unwrap().code(), Some(75), "every caller counts one slot");
+    }
+}
 
 fn wait_until(what: &str, ready: impl Fn() -> bool) {
     let t0 = std::time::Instant::now();
@@ -1572,7 +1789,7 @@ fn run_heavy_bounds_live_fast_runs() {
     let t = Tmp::new();
     let bin = t.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
-    for (name, body) in [("nproc", "echo 4"), ("pytest", "touch \"up.$$\"; n=0; while [ ! -e stop ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done")] {
+    for (name, body) in [("nproc", "echo 4"), ("cat", ONLINE_CAT), ("pytest", "touch \"up.$$\"; n=0; while [ ! -e stop ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done")] {
         fs::write(bin.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
         fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -1581,7 +1798,9 @@ fn run_heavy_bounds_live_fast_runs() {
     let fast = || {
         let mut c = isolated_heavy(t.path());
         c.args(["pytest", "test_a.py"])
-            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
+            .env("REAL_PATH", std::env::var("PATH").unwrap())
+            .env("ONLINE", "0-3");
         c
     };
     let up = || {
