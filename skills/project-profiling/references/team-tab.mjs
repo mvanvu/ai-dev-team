@@ -8,12 +8,76 @@
 //   await tab.page.goto(url); await tab.shot('file.png'); await tab.resize({ width: 1280, height: 800 }); await tab.close()
 //   const copy = await openCopy(browser, [url])   // a context of its own, signed in; same calls, plus sync()
 //   const context = await browser.newContext({ storageState: await profileState(browser, [url]) })
+import { spawn, spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { constants } from 'node:os'
+import path from 'node:path'
 
+const ports = new WeakMap()
+const closeUrls = new Set()
+
+// The DevTools port, which the browser object does not tell: Chrome's own command line names it, or, when Chrome
+// picked it (0), the profile whose file holds it. '' for a browser that answers neither.
+async function devToolsPort(browser) {
+  if (!ports.has(browser)) {
+    ports.set(browser, (async () => {
+      const session = await browser.newBrowserCDPSession()
+      const { commandLine } = await session.send('SystemInfo.getInfo').finally(() => session.detach())
+      const flag = (name) => commandLine.match(new RegExp(` --${name}=(.*?)(?= --|$)`))?.[1]
+      const port = flag('remote-debugging-port')
+      return port === '0' ? readFileSync(path.join(flag('user-data-dir'), 'DevToolsActivePort'), 'utf8').split('\n')[0] : port || ''
+    })().catch(() => '').then((port) => {
+      if (!port) console.warn('team-tab: no DevTools port found for this browser, so its tabs close with close() only')
+      return port
+    }))
+  }
+  return ports.get(browser)
+}
+
+// Nothing asynchronous runs any more here, a CDP call included, hence the separate process.
+function closeLeftTabs() {
+  spawnSync('curl', ['-fsS', '--noproxy', '*', '--max-time', '2', ...closeUrls], { stdio: 'ignore', timeout: 3000 })
+}
+
+// A signal ends a script without its exit handlers. Other handlers of that signal decide instead of this one: it runs
+// first, or a `once` handler would be gone from the list, and leaves it, since some end the process only when no
+// listener but theirs is left. They may do so by the signal itself, so a process of its own waits for that end.
+const signals = ['SIGTERM', 'SIGINT', 'SIGHUP']
+function exitOnSignal(signal) {
+  if (process.listeners(signal).every((l) => l.name === 'exitOnSignal')) process.exit(128 + constants.signals[signal])
+  process.off(signal, exitOnSignal)
+  const wait = 'while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; exec curl -fsS --noproxy "*" --max-time 2 "$@"'
+  spawn('sh', ['-c', wait, String(process.pid), ...closeUrls], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref()
+}
+
+function closeAtExit(url) {
+  if (!closeUrls.size) {
+    process.on('exit', closeLeftTabs)
+    for (const signal of signals) process.prependListener(signal, exitOnSignal)
+  }
+  closeUrls.add(url)
+  return () => {
+    closeUrls.delete(url)
+    if (closeUrls.size) return
+    process.off('exit', closeLeftTabs)
+    for (const signal of signals) process.off(signal, exitOnSignal)
+  }
+}
+
+// `size`: { width, height, mobile, scale, theme }, plus `keep`, or none. The tab closes with close(), or when the script
+// ends without it (process.exit(), an error nobody caught, a signal other than SIGKILL). `keep: true` leaves it open
+// then, for a tab whose sessionStorage holds a sign-in later checks need.
 export async function openTab(browser, size, context = browser.contexts()[0]) {
+  const { keep, ...device } = size || {}
+  const port = keep || context !== browser.contexts()[0] ? '' : await devToolsPort(browser)
   const page = await context.newPage()
+  let closed = () => {}
   try {
     const cdp = await context.newCDPSession(page)
+    if (port) {
+      const { targetInfo } = await cdp.send('Target.getTargetInfo')
+      closed = closeAtExit(`http://127.0.0.1:${port}/json/close/${targetInfo.targetId}`)
+    }
     // Not page.setViewportSize: it resets the pixel ratio and the phone layout set here.
     const resize = async ({ width, height, mobile = false, scale = 1, theme }) => {
       await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, mobile, deviceScaleFactor: scale })
@@ -33,10 +97,10 @@ export async function openTab(browser, size, context = browser.contexts()[0]) {
         await cdp.send('Page.stopScreencast')
       }
     }
-    if (size) await resize(size)
-    return { page, cdp, resize, shot, close: () => page.close() }
+    if (Object.keys(device).length) await resize(device)
+    return { page, cdp, resize, shot, close: () => page.close().then(closed) }
   } catch (error) {
-    await page.close().catch(() => {})
+    await page.close().then(closed, () => {})
     throw error
   }
 }

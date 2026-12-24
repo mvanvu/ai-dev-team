@@ -3,33 +3,37 @@
 # its own profile under $TEAM_TOOLS/chrome-profiles/ and its own DevTools (CDP) port on 127.0.0.1, detached
 # from Claude Code, so it keeps running and keeps its sign-ins across an account switch, a restart or a new
 # session, and one project's run never stops or signs in another project's browser. Agents connect to it with
-# Playwright `chromium.connectOverCDP(<endpoint>)` and open a tab in its profile (team-tab.mjs). It starts with no
-# window; the first tab opens one. Sign-ins outlive a stop, session cookies included (checked on Linux only: elsewhere
-# Chrome may refuse the setting that keeps those); the tabs do not come back.
+# Playwright `chromium.connectOverCDP(<endpoint>)` and open a tab in its profile (team-tab.mjs). It runs hidden
+# (headless), so it takes no desktop focus; only `open` shows a window, for a page the user must sign in on. Sign-ins
+# outlive a stop, session cookies included (checked on Linux only: elsewhere Chrome may refuse the setting that keeps
+# those), so after a sign-in `stop` and the next `start` go on hidden; the tabs and their sessionStorage do not come
+# back.
 # A watcher started with it stops it after AI_DEV_TEAM_BROWSER_IDLE_MIN minutes (default 30) with no use (a status,
 # start or open call, or a tab opened or closed), and kills it when its DevTools port stops answering for about
 # four minutes (hung); it only ever stops the browser of this profile.
 #
-# Usage: $TEAM_BIN/team-browser.sh start [url...]   start this project's browser (or reuse it), open the urls in
-#                                                     new tabs, print `endpoint: http://127.0.0.1:<port>`
+# Usage: $TEAM_BIN/team-browser.sh start [url...]   start this project's browser hidden (or reuse it as it runs,
+#                                                     hidden or in a window), open the urls in new tabs, print
+#                                                     `endpoint: http://127.0.0.1:<port>`
 #        $TEAM_BIN/team-browser.sh status            print the endpoint and mode (window | headless), or
 #                                                     `not running` (exit 1)
-#        $TEAM_BIN/team-browser.sh open <url...>     open urls in new tabs, for a page the user signs in on;
-#                                                     exit 4 when the browser has no window to sign in on
+#        $TEAM_BIN/team-browser.sh open <url...>     open urls in a window, for a page the user signs in on:
+#                                                     starts the browser with a window when it does not run; exit 4
+#                                                     when it runs hidden (stop it while no agent uses it, then run
+#                                                     open again) or when there is no display
 #        $TEAM_BIN/team-browser.sh running           exit 0 when this project's browser runs, 1 otherwise; counts as no
 #                                                     use (the idle watcher is not reset)
 #        $TEAM_BIN/team-browser.sh stop              close this project's browser; its profile and sign-ins stay
 # Env:   AI_DEV_TEAM_CHROME     browser binary (default: the first of google-chrome, google-chrome-stable,
 #                               chromium, chromium-browser on the PATH, or Google Chrome.app on macOS)
 #        AI_DEV_TEAM_CDP_PORT   fixed DevTools port (default: a free port Chrome picks, recorded in the profile)
-#        AI_DEV_TEAM_HEADLESS=1 start headless (default: windowed when a display is present)
 #        AI_DEV_TEAM_BROWSER_IDLE_MIN  minutes without use before the watcher stops it (default 30)
 #        AI_DEV_TEAM_BROWSER_KEY  the project key (default: from $TEAM_STATE's repository, else the git top
 #                               level of the working directory, else the working directory)
 #        TEAM_TOOLS             shared QA tools folder (default ~/.local/state/ai-dev-team/qa-tools)
 # Exit:  0 ok, 1 not running, 2 no browser binary or no curl, 3 it did not answer in time (a process this call
-#        started is stopped; a running one is left as it is), 4 headless browser for `open`, 75 another start of the
-#        same project holds the lock.
+#        started is stopped; a running one is left as it is), 4 no window for `open` (it runs hidden, or no display),
+#        64 wrong usage, 75 another start of the same project holds the lock.
 # The port listens on 127.0.0.1 only, without authentication: any process of any user on this machine can drive
 # the signed-in profile through it. Sign it in only to test accounts and systems the user approved for the run.
 set -u
@@ -112,7 +116,14 @@ stop_pid() {
   kill -9 "$pid" 2>/dev/null
 }
 
+has_display() { [ "$(uname)" = "Darwin" ] || [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }
+
 mode() { if headless; then echo headless; else echo window; fi; }
+
+window_note() {
+  headless || echo "note: the window can take the user's focus; after the sign-in the leader runs stop, unless this" \
+                   "system keeps the window (browser-testing.md §1 A item 2)"
+}
 
 touch_used() { : >>"$used" 2>/dev/null && touch "$used" 2>/dev/null; }
 
@@ -158,20 +169,12 @@ case "${1:-}" in
     [ -n "$(browser_pid)" ] && exit 0
     exit 1 ;;
   status)
-    if answers; then touch_used; echo "endpoint: http://127.0.0.1:$(port)"; echo "mode: $(mode)"; exit 0; fi
+    if answers; then touch_used; echo "endpoint: http://127.0.0.1:$(port)"; echo "mode: $(mode)"; window_note; exit 0; fi
     echo "not running"; exit 1 ;;
-  open)
+  start|open)
+    action=$1
     shift
-    answers || { echo "not running: run start first" >&2; exit 1; }
-    touch_used
-    if headless; then
-      echo "team-browser: this project's browser runs headless, so there is no window to sign in on; stop it and" \
-           "start it again from a session with a display (or report the check as needing the user)" >&2
-      exit 4
-    fi
-    open_tabs "$@"; echo "endpoint: http://127.0.0.1:$(port)" ;;
-  start)
-    shift
+    if [ "$action" = open ] && [ $# -eq 0 ]; then echo "usage: team-browser.sh open <url...>" >&2; exit 64; fi
     mkdir -p "$tools/chrome-profiles"
     got=0
     # the lock holds its owner's pid: it is ours only while the pid in it is
@@ -200,13 +203,25 @@ case "${1:-}" in
       for _ in $(seq 1 30); do answers && break; sleep 0.5; done
       answers || { echo "team-browser: another start of this project's browser did not finish; run status" >&2; exit 75; }
     fi
+    pid=$(browser_pid)
+    if [ "$action" = open ] && { [ -z "$pid" ] || headless; }; then
+      if ! has_display; then
+        echo "team-browser: this session has no display, so no window can be shown to sign in on; run open from a" \
+             "session with a display (or report the check as needing the user)" >&2
+        exit 4
+      elif [ -n "$pid" ]; then
+        echo "team-browser: this project's browser runs hidden (headless); stop it while no agent uses it, then run" \
+             "open again" >&2
+        exit 4
+      fi
+    fi
     if answers; then
       touch_used; record_profile; start_watcher
       open_tabs "$@"
       echo "endpoint: http://127.0.0.1:$(port) (already running, $(mode))"
+      [ "$action" = open ] || window_note
       exit 0
     fi
-    pid=$(browser_pid)
     if [ -n "$pid" ]; then
       # This profile's browser runs but did not answer in 2 s (a loaded machine): never launch a second one over it
       # or remove its port file; give it longer, and leave it running when it still does not answer.
@@ -214,6 +229,7 @@ case "${1:-}" in
         if answers 10; then
           open_tabs "$@"
           echo "endpoint: http://127.0.0.1:$(port) (already running, slow to answer, $(mode))"
+          [ "$action" = open ] || window_note
           exit 0
         fi
       done
@@ -236,12 +252,8 @@ case "${1:-}" in
            # a window behind the user's work keeps full-speed timers and rendering, so checks do not flake
            --disable-backgrounding-occluded-windows --disable-renderer-backgrounding
            --disable-background-timer-throttling)
-    # no window at start: the first tab a check opens brings it (urls given open one now)
     [ $# -gt 0 ] || flags+=(--no-startup-window)
-    if [ "${AI_DEV_TEAM_HEADLESS:-0}" = "1" ] \
-       || { [ "$(uname)" != "Darwin" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; }; then
-      flags+=(--headless=new)
-    fi
+    [ "$action" = open ] || flags+=(--headless=new --window-size=1280,800)
     # Its own session, so the browser outlives the Claude Code process that started it.
     if command -v setsid >/dev/null 2>&1; then
       setsid "$bin" "${flags[@]}" "$@" </dev/null >"$log" 2>&1 &

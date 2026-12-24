@@ -26,6 +26,10 @@
 #   build-id                not a check: prints one id of the working tree (HEAD + uncommitted changes +
 #                           untracked files), equal for every agent on the same tree; screenshots record it
 #   team-chrome             COST-5: fails while this project's team Chrome runs (close it before the final report)
+#   raw-tabs [dir...]       COST-5    tabs opened in the team Chrome's profile without openTab that the guard does not
+#                           see (a context from a function, a loop, a property or page.context(), Python), in the
+#                           scripts under $TEAM_WS/qa-artifacts (or the folders given) that connect over CDP or,
+#                           beside one, import a module of the run: candidates, confirm each
 #   stray-team-files        not a check: team or third-party skill files left outside .ai-dev-team/ (.superpowers/,
 #                           _workspace*/, .claude/team/, design drafts in the source tree); move them to $TEAM_WS
 #   task-base <id>          not a check: records the tree as it is now (tracked + untracked, ignored files and
@@ -410,6 +414,62 @@ team_chrome() {
     return 1
   fi
   echo "COST-5 team-chrome ok"
+}
+
+raw_tabs() {
+  local dirs=() d hits files
+  local near="(from|import|import *\\(|require *\\() *['\"]\\.\\.?/"
+  [ $# -gt 0 ] || set -- "${TEAM_WS:-.ai-dev-team/workspace}/qa-artifacts"
+  for d in "$@"; do [ ! -d "$d" ] || dirs+=("$d"); done
+  if [ "${#dirs[@]}" -eq 0 ]; then echo "COST-5 raw-tabs n-a: no $*"; return 0; fi
+  files=$(find "${dirs[@]}" -name node_modules -prune -o -type f \
+    \( -name '*.mjs' -o -name '*.cjs' -o -name '*.js' -o -name '*.ts' -o -name '*.py' \) -print | sort)
+  # no script connects, so none can get the context from a module either
+  [ -n "$(printf '%s\n' "$files" | tr '\n' '\0' | xargs -0 grep -lE 'connectOverCDP|connect_over_cdp' 2>/dev/null)" ] || files=""
+  # In a script that uses the profile's context as a value or imports such a module, every newPage() counts but those
+  # on a browser or on a name set from newContext(). `contexts()[0].cookies()` and the like use no context as a value.
+  hits=$(printf '%s\n' "$files" | while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    shared=0
+    if [ "${file##*.}" != py ]; then
+      grep -qE "$near" "$file" && shared=1
+    elif grep -qE '^ *from +\.' "$file"; then
+      shared=1
+    else
+      for d in $(sed -nE 's/^ *(from|import) +([A-Za-z_][A-Za-z0-9_]*).*/\2/p' "$file"); do
+        [ ! -f "$(dirname "$file")/$d.py" ] || shared=1
+      done
+    fi
+    [ "$shared" = 1 ] || grep -qE 'connectOverCDP|connect_over_cdp' "$file" || continue
+    grep -qiE 'lightpanda|(connectOverCDP|connect_over_cdp)\(.wss?:' "$file" && continue
+    awk -v profile="$shared" '
+      BEGIN { own["browser"] = 1 }
+      { raw[NR] = $0; line = $0
+        if (FILENAME ~ /\.py$/) sub(/(^|[ \t])#.*/, "", line); else sub(/(^|[ \t])\/\/.*/, "", line)
+        gsub(/new_page/, "newPage", line); gsub(/new_context/, "newContext", line); gsub(/[?!]\./, ".", line)
+        code[NR] = line
+        value = line; gsub(/contexts(\(\))?(\[0\]|\.at\(0\))\.[a-mo-zA-Z]/, "", value)
+        if (value ~ /contexts(\(\)|\[| *$|:)/) profile = 1
+        rest = line
+        while (match(rest, /[A-Za-z0-9_$.]+ *=[^=>]/)) {
+          name = substr(rest, RSTART, RLENGTH); sub(/ *=.$/, "", name); rest = substr(rest, RSTART + RLENGTH - 1)
+          set = rest; sub(/;.*/, "", set)
+          if (set ~ /contexts/ && set !~ /newContext/) taken[name] = 1
+          else if (set ~ /newContext|connectOverCDP|connect_over_cdp|launch/) own[name] = 1
+        } }
+      END { for (n = 1; n <= NR; n++) {
+          rest = code[n]; hit = 0
+          while (match(rest, /\.newPage *\(/)) {
+            before = substr(rest, 1, RSTART - 1); rest = substr(rest, RSTART + RLENGTH)
+            if (before ~ /\.context(\(\))?$/) { hit = 1; continue }
+            if (!profile || before ~ /newContext\(.*\)$/) continue
+            name = before; sub(/.*[^A-Za-z0-9_$.]/, "", name)
+            if (name == "" || !(name in own) || (name in taken)) hit = 1
+          }
+          if (hit) { text = raw[n]; sub(/^[ \t]+/, "", text); print FILENAME ":" n ": " substr(text, 1, 160) } } }
+    ' "$file"
+  done)
+  report COST-5 "$hits"
 }
 
 stray_team_files() {
@@ -1335,6 +1395,7 @@ case "$check" in
   build-id) build_id ;;
   stray-team-files) stray_team_files ;;
   team-chrome) team_chrome ;;
+  raw-tabs) raw_tabs ${@+"$@"} ;;
   task-base) task_base ${@+"$@"} ;;
   task-diff) task_diff ${@+"$@"} ;;
   agent-context) agent_context ${@+"$@"} ;;

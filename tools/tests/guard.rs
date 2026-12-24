@@ -360,6 +360,70 @@ fn hotfix_prompts() {
 // ---------------------------------------------------------------------------------------------------------------
 // 9b: hang-up mode
 
+#[test]
+fn hang_up_note_beside_a_typed_team_command() {
+    let _l = lock();
+    let root = s(&scratch());
+    let submit = |sid: &str, prompt: &str| {
+        hook_out(
+            &json!({"hook_event_name": "UserPromptSubmit", "session_id": sid, "cwd": root, "prompt": prompt}),
+        )
+    };
+    let data = |sid: &str| d(json!({"session_id": sid, "cwd": root}));
+    let note = |out: &str| -> String {
+        let value: Value = serde_json::from_str(out).unwrap();
+        value["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    // a launcher session that replaced one in hang-up mode
+    for (old, new, prompt, state, team, hang) in [
+        (
+            "test-carry-old1",
+            "test-carry-new1",
+            "/ai-dev-team:on continue",
+            "active",
+            guard::TEAM_NOTE_ON,
+            guard::HANGUP_NOTE_STILL,
+        ),
+        (
+            "test-carry-old2",
+            "test-carry-new2",
+            "/ai-dev-team:continue",
+            "handoff",
+            guard::TEAM_NOTE_CONTINUE,
+            guard::HANGUP_NOTE_HANDOFF_OPEN,
+        ),
+    ] {
+        guard::write_hangup(&data(old), state).unwrap();
+        std::env::set_var("AI_DEV_TEAM_FROM_SESSION", old);
+        assert_eq!(
+            note(&submit(new, prompt)),
+            format!("{team}\n\n{hang}"),
+            "{prompt}"
+        );
+        std::env::remove_var("AI_DEV_TEAM_FROM_SESSION");
+    }
+    assert_eq!(
+        note(&submit("test-nomark-1", "/ai-dev-team:on continue")),
+        guard::TEAM_NOTE_ON
+    );
+    assert_eq!(
+        note(&submit("test-nomark-2", "/ai-dev-team:continue")),
+        guard::TEAM_NOTE_CONTINUE
+    );
+    guard::write_hangup(&data("test-off-away"), "active").unwrap();
+    assert_eq!(
+        note(&submit("test-off-away", "/ai-dev-team:off")),
+        guard::TEAM_NOTE_OFF
+    );
+    assert_eq!(
+        guard::hangup_state(&data("test-off-away")).as_deref(),
+        Some("active")
+    );
+}
+
 fn hang_stop(hang: &Value, text: &str, extra: Value) -> String {
     let tmp = scratch();
     let tr = tmp.join("t.jsonl");
@@ -4945,6 +5009,157 @@ fn history_comments_and_e2e_specs() {
         "await save.click({ force: true });\n"
     ))
     .contains("E2E-7"));
+}
+
+#[test]
+fn a_script_opens_tabs_of_the_team_chrome_only_through_open_tab() {
+    let _l = lock();
+    let tmp = scratch();
+    let root = s(&tmp.join("repo"));
+    write(format!("{root}/.ai-dev-team/workspace/02_tasks.md"), "# board\n");
+    std::fs::create_dir_all(format!("{root}/.git")).unwrap();
+    let (lead_tx, plain_tx) = (s(&tmp.join("lead.jsonl")), s(&tmp.join("plain.jsonl")));
+    write(&lead_tx, &skill_load());
+    write(&plain_tx, "{}\n");
+    let who = |sid: &str, tx: &str, agent: bool| {
+        let mut w = json!({"session_id": sid, "cwd": root, "transcript_path": tx, "hook_event_name": "PreToolUse"});
+        if agent {
+            w["agent_id"] = json!("a1");
+            w["agent_type"] = json!("ai-dev-team:qc");
+        }
+        w
+    };
+    team_on("lead");
+    let (qc, plain) = (who("lead", &lead_tx, true), who("plain", &plain_tx, false));
+    let call = |who: &Value, tool: &str, input: Value| {
+        let mut e = who.clone();
+        e["tool_name"] = json!(tool);
+        e["tool_input"] = input;
+        e
+    };
+    let ws = format!("{root}/.ai-dev-team/workspace/qa-artifacts/T1");
+    let file = format!("{ws}/check.mjs");
+    let wr = |text: &str| call(&qc, "Write", json!({"file_path": file, "content": text}));
+    let on_cdp = "const browser = await chromium.connectOverCDP(endpoint)\n";
+    let launched = "const browser = await chromium.launch({ headless: true })\n";
+    let cdp = |rest: &str| format!("import {{ chromium }} from 'playwright'\n{on_cdp}{rest}");
+    let own = "const own = await browser.newContext({ ...devices['Pixel 7'] })\nconst p = await own.newPage()\n";
+    let raw = "const page = await browser.contexts()[0].newPage()\n";
+
+    for (text, label) in [
+        (cdp(raw), "direct"),
+        (cdp("const ctx = browser.contexts()[0]\nconst url = 'x'\nconst page = await ctx.newPage()\n"), "alias"),
+        (cdp("const ctx = browser.contexts()[0]; const page = await ctx.newPage(); await page.goto(u)"), "alias on one line"),
+        ("const client = await chromium.connectOverCDP(CDP);\nconst page = await client.contexts()[0].newPage();\n".into(), "other name"),
+        ("const page = await (await chromium.connectOverCDP(e)).contexts()[0].newPage()".into(), "no browser name"),
+        (cdp("const [ctx] = browser.contexts()\nawait ctx.newPage()"), "destructured"),
+        (cdp("const p = await browser.contexts().at(0).newPage()"), "at(0)"),
+        (cdp("const a = browser.contexts()[0]\nconst b = a\nawait b.newPage()"), "alias of an alias"),
+        (cdp("const ctx = browser.contexts()[0] ?? await browser.newContext()\nawait ctx.newPage()"), "fallback"),
+        (cdp("const p = await (browser.contexts()[0] || await browser.newContext()).newPage()"), "fallback, direct"),
+        (cdp("const ctx = browser\n  .contexts()[0]\nconst p = await ctx\n  .newPage()"), "over two lines"),
+        ("let browser, ctx\ntry {\n  browser = await chromium.connectOverCDP(e)\n  ctx = browser.contexts()[0]\n  const p = await ctx.newPage()\n} finally { await browser?.close() }".into(), "assigned later"),
+        ("let ctx\nconst tab = async () => { return ctx.newPage() }\nconst b = await chromium.connectOverCDP(e)\nctx = b.contexts()[0]\n".into(), "used above its value"),
+        (cdp("const run = async () => {\n  const ctx = browser.contexts()[0]\n  return await ctx.newPage()\n}\n"), "in a function"),
+        ("import { connect } from './lib.mjs'\nconst browser = await connect()\nconst p = await browser.contexts()[0].newPage()".into(), "connected by a helper"),
+        ("const browser = cdp ? await chromium.connectOverCDP(cdp) : await chromium.launch()\nconst p = await browser.contexts()[0].newPage()".into(), "either browser"),
+        (cdp(&format!("{own}{raw}")), "beside an own context"),
+        (cdp(&format!("{{ const ctx = await browser.newContext(); await ctx.newPage() }}\nconst ctx = browser.contexts()[0]\n{}", "await ctx.newPage()")), "own context of the same name in a block"),
+        (cdp(&format!("import {{ openTab }} from './team-tab.mjs'\nconst t = await openTab(browser)\n{raw}")), "beside openTab"),
+        // the profile's context reached on one path only
+        (cdp("const ctx = own ? await browser.newContext({ x: f(1) }) : browser.contexts()[0]\nawait ctx.newPage()"), "either context"),
+        (cdp("let ctx = browser.contexts()[0]; if (!ctx) ctx = await browser.newContext(); await ctx.newPage()"), "own when missing"),
+        (cdp("let ctx = browser.contexts()[0]\nif (!ctx) {\n  ctx = await browser.newContext()\n}\nawait ctx.newPage()"), "own when missing, in a block"),
+        (cdp("let ctx = browser.contexts()[0]\nctx ??= await browser.newContext()\nawait ctx.newPage()"), "own when nullish"),
+        // a name the profile's context held is not reused, as the deny text says
+        (cdp("{ const ctx = browser.contexts()[0]; await ctx.cookies() }\n{ const ctx = await browser.newContext(); await ctx.newPage() }"), "same name in two blocks"),
+        (cdp("const ctx = browser.contexts()[0]\nawait ctx.cookies()\nasync function flow(ctx) { return ctx.newPage() }\nawait flow(await browser.newContext())"), "a parameter of the same name"),
+        (cdp("const ctx = browser.contexts()[0]\nconst flow = (ctx) => ctx.newPage()\nconst two = async ctx => { await ctx.newPage() }"), "an arrow parameter"),
+        (cdp("let ctx = browser.contexts()[0]\nawait ctx.cookies()\nctx = await browser.newContext()\nawait ctx.newPage()"), "assigned an own context"),
+        (format!("const team = await chromium.connectOverCDP(e)\n{launched}{raw}"), "both, the launched one used"),
+        (cdp("const re = /['\"]/; const ctx = browser.contexts()[0]\nconst p = await ctx.newPage()"), "after a pattern with a quote"),
+    ] {
+        let reason = hook_reason(&wr(&text));
+        assert!(reason.contains("COST-5") && reason.contains("openTab") && reason.contains("newPage") && reason.contains("under a name"), "{label}: {reason}");
+        let name = format!(".ai-dev-team/workspace/{}.mjs", label.replace([' ', ','], "-"));
+        expect_hook(&bash(&qc, &format!("mkdir -p x && cat > {name} <<'EOF'\n{text}\nEOF\nnode {name}")), true, label);
+    }
+    for (text, label) in [
+        (cdp("import { openTab, openCopy } from 'x/team-tab.mjs'\nconst tab = await openTab(browser, { width: 390 })\nconst c = await openCopy(browser, [u])"), "openTab"),
+        (cdp(own), "own context"),
+        (cdp("const p = await (await browser.newContext()).newPage()"), "own context, direct"),
+        (cdp("const p = await browser.newPage()"), "a page with a context of its own"),
+        (cdp("const ctx = browser.contexts()[0]\nconst c = await ctx.cookies()\nfor (const p of ctx.pages()) console.log(p.url())"), "profile read only"),
+        (cdp("const main = browser.contexts()[0]\nconst ctx = await browser.newContext({ storageState: await main.storageState() })\nawait ctx.newPage()"), "own context from the profile's state"),
+        (cdp("const ctx = await browser.newContext({ storageState: await browser.contexts()[0].storageState() })\nawait ctx.newPage()"), "the same in one line"),
+        (cdp("const own = await browser.newContext({ storageState: await st(browser.contexts()[0]) }); own.newPage()"), "own context from a helper given the profile's"),
+        (format!("{launched}await db.connect()\nawait browser.newContext()\nawait browser.contexts()[0].newPage()"), "engine P beside another connect()"),
+        (cdp("// never browser.contexts()[0].newPage()\nconsole.log('browser.contexts()[0].newPage()')"), "comment and string"),
+        (cdp("const page = browser.contexts()[0].pages()[0]\nawait page.bringToFront()"), "bringToFront"),
+        (cdp("const second = browser.contexts()[1]\nawait second.newPage()"), "another context"),
+        (format!("{launched}const ctx = await browser.newContext()\nawait ctx.newPage()"), "engine P"),
+        (format!("{launched}await browser.newContext()\nconst p = await browser.contexts()[0].newPage()"), "engine P, its first context"),
+        ("const browser = await chromium.launch({ headless: false })\nawait browser.newPage()".into(), "headless: false"),
+        ("const browser = await chromium.connectOverCDP('ws://127.0.0.1:9333')\nconst p = await browser.contexts()[0].newPage()".into(), "engine L"),
+        ("const lightpanda = await chromium.connectOverCDP(url)\nconst p = await lightpanda.contexts()[0].newPage()".into(), "engine L by name"),
+        ("import { test } from '@playwright/test'\ntest('x', async ({ context }) => { const p = await context.newPage() })".into(), "a draft e2e spec"),
+        ("import { test } from '@playwright/test'\ntest('x', async ({ browser }) => { await browser.contexts()[0].newPage() })".into(), "a draft e2e spec, first context"),
+    ] {
+        expect_hook(&wr(&text), false, label);
+    }
+
+    let bad = cdp(raw);
+    write(&file, &bad);
+    let ed = |old: &str, new: &str| call(&qc, "Edit", json!({"file_path": file, "old_string": old, "new_string": new}));
+    let node = |command: &str| bash(&qc, command);
+    let named = "const ctx = browser.contexts()[0]\n";
+    let split = format!("{ws}/split.mjs");
+    write(&split, &cdp(named));
+    let ed_split = |new: &str| call(&qc, "Edit", json!({"file_path": split, "old_string": named, "new_string": format!("{named}{new}")}));
+    for (event, denied, label) in [
+        (ed("const page", "const tab"), false, "an edit beside the raw tab that stands"),
+        (ed(raw, &format!("{raw}const two = await browser.contexts()[0].newPage()\n")), true, "an edit adding a second one"),
+        (ed(raw, "const tab = await openTab(browser)\n"), false, "an edit that repairs it"),
+        (ed_split("const p = await ctx.newPage()\n"), true, "an edit whose name is set elsewhere in the file"),
+        (ed_split("const p = await openTab(browser)\n"), false, "an edit with openTab"),
+        (call(&qc, "MultiEdit", json!({"file_path": split, "edits": [{"old_string": named, "new_string": format!("{named}await ctx.newPage()\n")}]})), true, "MultiEdit"),
+        (call(&qc, "Write", json!({"file_path": format!("{root}/e2e/a.spec.ts"), "content": bad})), false, "a project e2e spec"),
+        (call(&qc, "Write", json!({"file_path": format!("{ws}/notes.md"), "content": bad})), false, "not a script"),
+        (call(&qc, "Write", json!({"file_path": s(&tmp.join("x.mjs")), "content": bad})), true, "a script outside the project"),
+        (call(&plain, "Write", json!({"file_path": file, "content": format!("{bad}{raw}")})), false, "not a team session"),
+        (node(&format!("cat > \"$TEAM_WS/qa-artifacts/T2/a.mjs\" <<'EOF'\n{bad}\nEOF")), true, "heredoc, a team variable in quotes"),
+        (node(&format!("cat <<'EOF' > ${{TEAM_WS}}/a.mjs\n{bad}\nEOF")), true, "heredoc before its target"),
+        (node(&format!("cd .ai-dev-team/workspace && cat > a.mjs <<EOF\n{bad}\nEOF")), true, "heredoc after a cd"),
+        (node(&format!("D={ws}; mkdir -p $D; cat > $D/a.mjs <<'EOF'\n{bad}\nEOF")), true, "heredoc, a folder variable"),
+        (node(&format!("cat > .ai-dev-team/workspace/lib.mjs <<'EOF'\nexport const x = 'a'\nEOF\ntee .ai-dev-team/workspace/b.mjs <<'EOF'\n{bad}\nEOF")), true, "the second heredoc"),
+        (node(&format!("cat >> {split} <<'EOF'\nawait ctx.newPage()\nEOF")), true, "appended to the file that sets the name"),
+        (node(&format!("cat > e2e/a.spec.ts <<'EOF'\n{bad}\nEOF")), false, "heredoc into the project"),
+        (node(&format!("cat > /tmp/a.mjs <<'EOF'\n{bad}\nEOF")), true, "heredoc outside the project"),
+        (node(&format!("cat > \"$SCRATCH_X/a.mjs\" <<'EOF'\n{bad}\nEOF")), true, "heredoc into a folder only the shell knows"),
+        (node(&format!("cd $PLAYWRIGHT_DIR && timeout 60 node --input-type=module - <<'EOF'\n{bad}\nEOF")), true, "heredoc fed to node"),
+        (node(&format!("cat <<'EOF' | node\n{bad}\nEOF")), true, "heredoc piped into node"),
+        (node(&format!("node --input-type=module -e \"{}\"", bad.replace('"', "\\\""))), true, "node -e in double quotes"),
+        (node(&format!("A=1 node -e '{}'", bad.replace('\'', "\""))), true, "node -e"),
+        (node(&format!("node -e '{}'", cdp(own).replace('\'', "\""))), false, "node -e with an own context"),
+        (node(&format!("python3 - <<'EOF'\nprint({bad:?})\nEOF")), false, "heredoc fed to another program"),
+        (node(&format!("cat > $TEAM_WS/a.mjs <<'EOF'\n{}\nEOF", cdp(own))), false, "heredoc with an own context"),
+        (node("$TEAM_BIN/run-heavy.sh node $TEAM_BIN/overflow-check.mjs --cdp http://127.0.0.1:9222 --widths 390 http://a > $TEAM_WS/a.log"), false, "overflow-check"),
+        (node(&format!("grep -n 'contexts()\\[0\\].newPage' {file}")), false, "a search"),
+    ] {
+        expect_hook(&event, denied, label);
+    }
+}
+
+#[test]
+fn a_script_with_odd_text_is_read_fast() {
+    let _l = lock();
+    let tail = "\nconst b = await connectOverCDP(e); b.contexts()[0].newPage()";
+    for odd in ["[a ", "a.", "/* ", "'a", "`${", "(", "a = ", "a: b ", "\\", "\n", "x=y,", "contexts()", "contexts()[0] = ", "a=contexts()[0]||"] {
+        let text = odd.repeat(45_000 / odd.len()) + tail;
+        let one = std::time::Instant::now();
+        assert!(guard::tabs::raw_tabs(&text).is_ok(), "{odd:?}");
+        assert!(one.elapsed().as_secs() < 8, "{odd:?} {:?}", one.elapsed());
+    }
 }
 
 #[test]

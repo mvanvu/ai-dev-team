@@ -1150,6 +1150,7 @@ fn team_browser_without_a_browser_and_url_quoting() {
             .env("TEAM_TOOLS", t.path())
             .env("AI_DEV_TEAM_CDP_PORT", "1")
             .env("AI_DEV_TEAM_CHROME", "/nonexistent/chrome")
+            .env("DISPLAY", ":none")
             .output()
             .unwrap()
     };
@@ -1158,10 +1159,12 @@ fn team_browser_without_a_browser_and_url_quoting() {
         assert_eq!(got.status.code(), Some(1));
         assert!(text(&got).contains("not running"), "{}", text(&got));
     }
-    assert_eq!(run(&["open", "http://x"]).status.code(), Some(1));
-    let started = run(&["start"]);
-    assert_eq!(started.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&started.stderr).contains("no Chrome"));
+    assert_eq!(run(&["open"]).status.code(), Some(64));
+    for args in [&["start"][..], &["open", "http://x"]] {
+        let started = run(args);
+        assert_eq!(started.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&started.stderr).contains("no Chrome"));
+    }
     let bogus = run(&["bogus"]);
     assert_eq!(bogus.status.code(), Some(64));
     assert!(text(&bogus).contains("Usage"));
@@ -1827,9 +1830,107 @@ impl Drop for StopBrowser<'_> {
     }
 }
 
+/// A browser binary for `AI_DEV_TEAM_CHROME` that shows nothing: it writes `port` to its profile as Chrome does and
+/// adds its arguments as a line to the second file returned.
+fn launchable_browser(dir: &Path, port: u16) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let (chrome, launches) = (dir.join("fake-chrome"), dir.join("launches"));
+    fs::write(
+        &chrome,
+        format!(
+            "#!/bin/sh\necho \"$@\" >>'{}'\nfor a; do case $a in --user-data-dir=*) p=${{a#*=}};; esac; done\n\
+             printf '{port}\\n/devtools/browser/x\\n' >\"$p/DevToolsActivePort\"\nwhile :; do sleep 1; done\n",
+            launches.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&chrome, fs::Permissions::from_mode(0o755)).unwrap();
+    (chrome, launches)
+}
+
+#[test]
+fn team_browser_starts_hidden_and_shows_a_window_only_for_open() {
+    let t = Tmp::new();
+    let (port, seen) = web_server("Content-Type: application/json", "[]");
+    let (chrome, launches) = launchable_browser(t.path(), port);
+    let call = |args: &[&str], display: bool, headless: bool| {
+        let mut c = script("team-browser.sh");
+        c.args(args)
+            .current_dir(t.path())
+            .env("TEAM_TOOLS", t.path().join("tools"))
+            .env("AI_DEV_TEAM_CHROME", &chrome)
+            .env("AI_DEV_TEAM_BROWSER_KEY", "k")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("AI_DEV_TEAM_HEADLESS")
+            .env_remove("AI_DEV_TEAM_CDP_PORT")
+            .env_remove("TEAM_STATE");
+        if display {
+            c.env("DISPLAY", ":none");
+        }
+        if headless {
+            c.env("AI_DEV_TEAM_HEADLESS", "1");
+        }
+        c.output().unwrap()
+    };
+    let run = |args: &[&str]| call(args, true, false);
+    let _stop = StopBrowser(&|_, args, _| run(args), t.path().to_path_buf());
+    let last_launch = || fs::read_to_string(&launches).unwrap_or_default().lines().last().unwrap_or("").to_string();
+    let count = || fs::read_to_string(&launches).unwrap_or_default().lines().count();
+    let tabs = || seen.lock().unwrap().iter().filter(|r| r.starts_with("PUT ")).count();
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    let endpoint = format!("endpoint: http://127.0.0.1:{port}");
+
+    for headless in [false, true] {
+        let hidden = call(&["start"], true, headless);
+        assert_eq!(text(&hidden), format!("{endpoint}\nmode: headless\n"), "{}", err(&hidden));
+        let flags = last_launch();
+        assert!(flags.contains("--headless=new") && flags.contains("--window-size=1280,800"), "{flags}");
+        assert!(flags.contains("--no-startup-window"), "{flags}");
+        if !headless {
+            assert_eq!(run(&["stop"]).status.code(), Some(0));
+        }
+    }
+    let refused = run(&["open", "http://app/signin"]);
+    assert_eq!(refused.status.code(), Some(4));
+    assert!(err(&refused).contains("no agent uses it") && err(&refused).contains("open again"), "{}", err(&refused));
+    assert_eq!((tabs(), count()), (0, 2), "the hidden browser stays as it is");
+    if cfg!(target_os = "linux") {
+        let blind = call(&["open", "http://app/signin"], false, false);
+        assert!(blind.status.code() == Some(4) && err(&blind).contains("no display"), "{}", err(&blind));
+        assert_eq!(run(&["running"]).status.code(), Some(0));
+    }
+    assert_eq!(run(&["stop"]).status.code(), Some(0));
+    if cfg!(target_os = "linux") {
+        let blind = call(&["open", "http://app/signin"], false, false);
+        assert!(blind.status.code() == Some(4) && err(&blind).contains("no display"), "{}", err(&blind));
+        assert_eq!(count(), 2, "nothing starts without a display");
+    }
+
+    let shown = run(&["open", "http://app/signin"]);
+    assert_eq!(text(&shown), format!("{endpoint}\nmode: window\n"), "{}", err(&shown));
+    let told = |o: &Output, before: &str| {
+        let out = text(o);
+        let note = out.strip_prefix(before).unwrap_or_else(|| panic!("{out}")).to_string();
+        assert!(note.lines().count() == 1 && note.contains("the leader") && note.contains("stop"), "{note}");
+    };
+    told(&run(&["status"]), &format!("{endpoint}\nmode: window\n"));
+    let flags = last_launch();
+    assert!(!flags.contains("headless") && !flags.contains("--window-size"), "{flags}");
+    assert!(flags.ends_with(" http://app/signin") && !flags.contains("--no-startup-window"), "{flags}");
+    assert_eq!(tabs(), 0, "the start itself opens the page");
+    told(&run(&["start"]), &format!("{endpoint} (already running, window)\n"));
+    let more = run(&["open", "http://app/other"]);
+    assert_eq!((more.status.code(), tabs(), count()), (Some(0), 1, 3), "{}", err(&more));
+    // the window is there already, whatever this session's display
+    assert_eq!(call(&["open", "http://app/third"], false, false).status.code(), Some(0));
+    assert_eq!(run(&["stop"]).status.code(), Some(0));
+    assert!(text(&run(&["start"])).contains("mode: headless"));
+    assert_eq!(run(&["stop"]).status.code(), Some(0));
+}
+
 #[test]
 fn team_browser_is_one_per_repository_and_later_calls_add_tabs_to_it() {
-    use std::os::unix::fs::PermissionsExt;
     let t = Tmp::new();
     let (main, wt, link) = (t.path().join("main"), t.path().join("wt"), t.path().join("link"));
     fs::create_dir_all(main.join("sub")).unwrap();
@@ -1841,18 +1942,7 @@ fn team_browser_is_one_per_repository_and_later_calls_add_tabs_to_it() {
         fs::create_dir_all(dir.join(".ai-dev-team")).unwrap();
     }
     let (port, seen) = web_server("Content-Type: application/json", "[]");
-    let launches = t.path().join("launches");
-    let chrome = t.path().join("fake-chrome");
-    fs::write(
-        &chrome,
-        format!(
-            "#!/bin/sh\necho x >>'{}'\nfor a; do case $a in --user-data-dir=*) p=${{a#*=}};; esac; done\n\
-             printf '{port}\\n/devtools/browser/x\\n' >\"$p/DevToolsActivePort\"\nwhile :; do sleep 1; done\n",
-            launches.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&chrome, fs::Permissions::from_mode(0o755)).unwrap();
+    let (chrome, launches) = launchable_browser(t.path(), port);
     let run = |dir: &Path, args: &[&str], state: Option<&Path>| {
         let mut c = script("team-browser.sh");
         c.args(args)
@@ -1901,12 +1991,12 @@ fn team_browser_is_one_per_repository_and_later_calls_add_tabs_to_it() {
         (&wt, Some(&relative)),
     ] {
         let got = run(dir, &["status"], state.map(PathBuf::as_path));
-        let want = format!("endpoint: http://127.0.0.1:{port}\nmode: window\n");
+        let want = format!("endpoint: http://127.0.0.1:{port}\nmode: headless\n");
         assert_eq!(text(&got), want, "{} {state:?}", dir.display());
     }
     let again = run(&wt, &["start", "http://app/one"], Some(&states[0]));
     assert!(text(&again).contains("already running"), "{}", text(&again));
-    assert_eq!(run(&main, &["open", "http://app/two"], None).status.code(), Some(0));
+    assert_eq!(run(&main, &["start", "http://app/two"], None).status.code(), Some(0));
     let tabs: Vec<String> = seen
         .lock()
         .unwrap()
@@ -1915,7 +2005,7 @@ fn team_browser_is_one_per_repository_and_later_calls_add_tabs_to_it() {
         .map(|r| r.split(' ').nth(1).unwrap().to_string())
         .collect();
     assert_eq!(tabs, ["/json/new?http://app/one", "/json/new?http://app/two"]);
-    assert_eq!(fs::read_to_string(&launches).unwrap(), "x\n", "one browser");
+    assert_eq!(fs::read_to_string(&launches).unwrap().lines().count(), 1, "one browser");
     // a new start keeps the profile's session cookies and forgets its old tabs
     let profile = PathBuf::from(fs::read_to_string(states[0].join("team-chrome")).unwrap().trim());
     put(profile.join("Default/Sessions/Tabs_1"), "old tabs");
@@ -1956,7 +2046,6 @@ fn real_chrome(tools: &Path, args: &[&str]) -> Output {
         .current_dir(tools)
         .env("TEAM_TOOLS", tools)
         .env("AI_DEV_TEAM_BROWSER_KEY", "real")
-        .env("AI_DEV_TEAM_HEADLESS", "1")
         // no keyring of the desktop is asked for a key
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
         .env_remove("AI_DEV_TEAM_CHROME")
@@ -2017,6 +2106,211 @@ fn team_browser_keeps_a_session_sign_in_after_the_last_tab_and_a_restart() {
     assert_eq!(run(t.path(), &["start"], None).status.code(), Some(0));
     let after_restart = visit("third");
     assert_eq!([first, after_last_tab, after_restart], [false, true, true]);
+}
+
+/// A script that dies leaves no tab of openTab behind, except one it asked to keep. Needs a real Chrome and Playwright.
+#[test]
+fn team_tab_closes_its_tab_however_the_script_ends() {
+    let t = Tmp::new();
+    // a space in the profile's path, which the browser reports unquoted
+    let tools = t.path().join("qa tools");
+    fs::create_dir_all(&tools).unwrap();
+    let (port, _) = web_server("Content-Type: text/html", "<title>x</title>");
+    let run = |dir: &Path, args: &[&str], _: Option<&Path>| real_chrome(dir, args);
+    let started = run(&tools, &["start"], None);
+    if started.status.code() == Some(2) {
+        eprintln!("skipped, no Chrome here: {}", String::from_utf8_lossy(&started.stderr));
+        return;
+    }
+    assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
+    let _stop = StopBrowser(&run, tools.clone());
+    let endpoint = text(&started).lines().next().unwrap().trim_start_matches("endpoint: ").to_string();
+    let js = t.path().join("ends.mjs");
+    put(js.clone(), r#"
+import { createRequire } from 'node:module'
+import os from 'node:os'
+const { openTab, openCopy } = await import(process.env.TAB)
+let chromium
+for (const base of [process.env.PLAYWRIGHT_DIR, `${os.homedir()}/.local/state/ai-dev-team/qa-tools`].filter(Boolean)) {
+  for (const name of ['playwright', '@playwright/test', 'playwright-core']) {
+    try { chromium ??= createRequire(`${base}/package.json`)(name).chromium } catch {}
+  }
+}
+if (!chromium) process.exit(77)
+const [how, endpoint, url] = process.argv.slice(2)
+const browser = await chromium.connectOverCDP(endpoint)
+const size = { width: 390, height: 844 }
+if (how === 'keep') {
+  const tab = await openTab(browser, { keep: true })
+  await tab.page.goto(`${url}/keep`)
+  process.exit(0)
+}
+const tab = await openTab(browser, size)
+await tab.page.goto(`${url}/${how}`)
+if (how === 'many') {
+  for (let i = 0; i < 15; i++) await (await openTab(browser)).close()
+  await openTab(browser)
+  await openCopy(browser, [url])
+  if (process.listenerCount('exit') > 3) throw Error('exit listeners leak')
+  process.exit(5)
+}
+if (how === 'close') { await tab.close(); await browser.close(); process.exit(0) }
+if (how.startsWith('own-')) {
+  // a script's own handler that takes its time decides how the script ends
+  const own = () => setTimeout(() => process.exit(7), 300)
+  if (how === 'own-once') process.once('SIGTERM', own)
+  else process.on('SIGTERM', own)
+}
+if (how === 'lib') {
+  // signal-exit's way: it ends the process by the signal itself, once every listener left is its own
+  const lib = () => {
+    if (process.listeners('SIGTERM').length > 1) return
+    process.off('SIGTERM', lib)
+    process.kill(process.pid, 'SIGTERM')
+  }
+  process.on('SIGTERM', lib)
+}
+if (/^SIG|^own-|^lib/.test(how)) {
+  setTimeout(() => process.exit(9), 10_000)
+  process.kill(process.pid, how.startsWith('SIG') ? how : 'SIGTERM')
+  await new Promise(() => {})
+}
+if (how === 'released') {
+  await tab.close()
+  if (['exit', 'SIGTERM', 'SIGINT', 'SIGHUP'].some((e) => process.listeners(e).some((l) => /closeLeft|exitOn/.test(l.name)))) throw Error('handler left')
+  process.exit(0)
+}
+if (how === 'disconnected') { await browser.close(); throw Error('late') }
+if (how === 'rejected') Promise.reject(Error('nobody waits'))
+else if (how === 'uncaught') setTimeout(() => { throw Error('uncaught') })
+else process.exit(3)
+await new Promise(() => {})
+"#);
+    let pages = || {
+        let out = cmd("curl").args(["-fsS", &format!("{endpoint}/json/list")]).output().unwrap();
+        let list: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let ours = |p: &serde_json::Value| p["type"] == "page" && !p["url"].as_str().unwrap().starts_with("chrome:");
+        list.as_array().unwrap().iter().filter(|p| ours(p)).map(|p| p["url"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    let url = format!("http://127.0.0.1:{port}");
+    let before = pages();
+    let mut kept = before.clone();
+    for (how, code) in [
+        ("exit", 3), ("uncaught", 1), ("rejected", 1), ("disconnected", 1), ("many", 5), ("close", 0), ("released", 0), ("keep", 0), ("exit", 3),
+        ("SIGTERM", 143), ("SIGINT", 130), ("SIGHUP", 129), ("own-on", 7), ("own-once", 7),
+        // ended by the signal, so there is no exit code
+        ("lib", -1),
+    ] {
+        let out = cmd("node").arg(&js).args([how, &endpoint, &url]).env("TAB", refs().join("team-tab.mjs")).output();
+        let Some(out) = out.ok().filter(|o| o.status.code() != Some(77)) else {
+            eprintln!("skipped, no Node or Playwright here");
+            return;
+        };
+        assert_eq!(out.status.code().unwrap_or(-1), code, "{how}: {}", String::from_utf8_lossy(&out.stderr));
+        if how == "keep" {
+            kept.insert(0, format!("{url}/keep"));
+        }
+        let from = std::time::Instant::now();
+        let sorted = |mut v: Vec<String>| { v.sort(); v };
+        while sorted(pages()) != sorted(kept.clone()) {
+            assert!(from.elapsed() < std::time::Duration::from_secs(5), "{how}: {:?} instead of {kept:?}", pages());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+/// Only a tab that gets no close at exit is worth a line, and one asked to stay is not.
+#[test]
+fn team_tab_says_when_a_tab_gets_no_close_at_exit() {
+    let run = |keep: bool| {
+        let js = format!(
+            "const {{ openTab }} = await import(process.env.TAB)\n\
+             const page = {{ close: async () => {{}} }}\n\
+             const context = {{ newPage: async () => page, newCDPSession: async () => ({{ send: async () => ({{}}) }}) }}\n\
+             const browser = {{ contexts: () => [context], newBrowserCDPSession: async () => {{ throw Error('no') }} }}\n\
+             await openTab(browser, {{ keep: {keep} }}); await openTab(browser, {{ keep: {keep} }})"
+        );
+        cmd("node").args(["--input-type=module", "-e", &js]).env("TAB", refs().join("team-tab.mjs")).output()
+    };
+    let Ok(plain) = run(false) else {
+        eprintln!("skipped, no Node here");
+        return;
+    };
+    let err = String::from_utf8_lossy(&plain.stderr).into_owned();
+    assert!(plain.status.success() && err.lines().count() == 1 && err.contains("DevTools port"), "{err}");
+    let keep = run(true).unwrap();
+    assert!(keep.status.success() && keep.stderr.is_empty(), "{keep:?}");
+}
+
+#[test]
+fn raw_tabs_lists_the_profile_tabs_the_guard_does_not_see() {
+    let t = Tmp::new();
+    let ws = t.path().join("work space");
+    let check = |args: &[&str]| {
+        script("rule-checks.sh").arg("raw-tabs").args(args).current_dir(t.path()).env("TEAM_WS", &ws).output().unwrap()
+    };
+    assert!(text(&check(&[])).contains("n-a"), "{}", text(&check(&[])));
+    let dir = ws.join("qa-artifacts/T1");
+    let js = "const browser = await chromium.connectOverCDP(e)\n";
+    let py = "browser = p.chromium.connect_over_cdp(e)\n";
+    let own = "const own = await browser.newContext({ x: 1 })\nawait own.newPage()\nawait (await browser.newContext()).newPage()\n\
+        await browser.newPage()\n";
+    for (name, body) in [
+        ("own.mjs", format!("{js}{own}const t = await openTab(browser)\n// ctx.newPage()\n")),
+        ("state.mjs", format!("{js}{own}await browser.contexts()[0].storageState()\nconst f = (c) => c.newPage()\n")),
+        ("own.py", format!("{py}own = browser.new_context()\npage = own.new_page()\n")),
+        ("launched.mjs", "const b = await chromium.launch()\nfor (const c of b.contexts()) await c.newPage()\n".into()),
+        ("light.mjs", "// lightpanda\nconst b = await chromium.connectOverCDP('ws://x')\nawait b.contexts()[0].newPage()\n".into()),
+    ] {
+        put(dir.join(name), &body);
+    }
+    let clean = check(&[]);
+    assert!(clean.status.success() && text(&clean).contains("ok"), "{}", text(&clean));
+    for (name, body, line) in [
+        ("function.mjs", format!("{js}{own}const profile = () => browser.contexts()[0]\nconst p = await profile().newPage()\n"), 7),
+        ("tab.mjs", format!("{js}const t = await openTab(browser)\nawait t.page.context().newPage()\n"), 3),
+        ("loop.mjs", format!("{js}for (const c of browser.contexts()) {{\n  await c.newPage()\n}}\n"), 3),
+        ("object.mjs", format!("{js}const s = {{ ctx: browser.contexts()[0] }}\nawait s.ctx.newPage()\n"), 3),
+        ("list.mjs", format!("{js}const all = browser.contexts()\nawait all[0].newPage()\n"), 3),
+        ("direct.py", format!("{py}page = browser.contexts[0].new_page()\n"), 2),
+        ("alias.py", format!("{py}ctx = browser.contexts[0]\npage = ctx.new_page()\n"), 3),
+    ] {
+        put(dir.join(name), &body);
+        let got = check(&[]);
+        assert_eq!(got.status.code(), Some(1), "{name}");
+        let want = format!("COST-5 {}:{line}: ", dir.join(name).display());
+        assert!(text(&got).lines().count() == 1 && text(&got).starts_with(&want), "{name}: {}", text(&got));
+        assert_eq!(text(&check(&[dir.to_str().unwrap()])), text(&got), "a folder given");
+        // a folder that is gone hides nothing of the one beside it
+        assert_eq!(text(&check(&["gone", dir.to_str().unwrap()])), text(&got), "a missing folder given too");
+        fs::remove_file(dir.join(name)).unwrap();
+    }
+    assert!(text(&check(&["gone", "gone too"])).contains("n-a"));
+    // the context comes from a module beside the script, which connects
+    put(dir.join("lib.mjs"), &format!("export async function connect() {{\n  {js}  return {{ browser, ctx: browser.contexts()[0] }}\n}}\n"));
+    put(dir.join("lib.py"), &format!("def connect():\n    {py}    return browser.contexts[0]\n"));
+    let used = "const { browser, ctx } = await connect()\n";
+    for (name, body) in [
+        ("tab.mjs", format!("import {{ connect }} from './lib.mjs'\n{used}const t = await openTab(browser)\n{own}")),
+        ("alone.mjs", "const ctx = await own()\nawait ctx.newPage()\n".into()),
+    ] {
+        put(dir.join(name), &body);
+    }
+    let clean = check(&[]);
+    assert!(clean.status.success(), "{}", text(&clean));
+    for (name, body) in [
+        ("check.mjs", format!("import {{ connect }} from './lib.mjs'\n{used}await ctx.newPage()\n")),
+        ("load.mjs", format!("const {{ connect }} = await import('./lib.mjs')\n{used}await ctx.newPage()\n")),
+        ("need.cjs", format!("const {{ connect }} = require(\"../T1/lib.mjs\")\n{used}await ctx.newPage()\n")),
+        ("check.py", "from lib import connect\nctx = connect()\nctx.new_page()\n".into()),
+        ("near.py", "from .lib import connect\nctx = connect()\nctx.new_page()\n".into()),
+    ] {
+        put(dir.join(name), &body);
+        let got = check(&[]);
+        let want = format!("COST-5 {}:3: ", dir.join(name).display());
+        assert!(got.status.code() == Some(1) && text(&got).lines().count() == 1 && text(&got).starts_with(&want), "{name}: {}", text(&got));
+        fs::remove_file(dir.join(name)).unwrap();
+    }
 }
 
 /// Sweeps of an app that replaces its cookie and its stored token on each load and ends the session when an old one

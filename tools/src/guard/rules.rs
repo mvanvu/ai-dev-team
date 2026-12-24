@@ -6,6 +6,7 @@ use super::pyre::{self, group};
 use super::session::*;
 use crate::snippets::is_second_board;
 use super::shell::{self, NODE_EVAL, PY_INLINE};
+use super::tabs;
 use super::Out;
 use crate::py_re;
 use serde_json::Value;
@@ -1060,6 +1061,97 @@ pub fn extra_script_denied(data: &Data) -> R<bool> {
         }
     }
     Ok(recent >= 2)
+}
+
+pub const RAW_TAB_REASON: &str = concat!(
+    "ai-dev-team guard (COST-5, qa-verification browser-testing A.3): `{call}` opens a tab in the team Chrome's own ",
+    "profile, which stays open when the script dies. Open it with openTab from $TEAM_BIN/team-tab.mjs ",
+    "(`const tab = await openTab(browser, size)`, then tab.page and tab.resize: one tab for all flows and ",
+    "sizes); for another role, seeded storage or offline checks use a context of the script's own ",
+    "(browser.newContext(), or openCopy with the sign-in), under a name no line gives to contexts()[0]."
+);
+py_re!(
+    CD_INTO,
+    r#"(?:^|[;&|(\n])\s*cd\s+("[^"]*"|'[^']*'|[^\s;&|)]+)"#
+);
+py_re!(TEAM_VAR, r"\$\{?TEAM_(WS|STATE)\b[^}/]*\}?");
+
+py_re!(NODE_WORD, r"(?<![\w./-])node(?![\w./-])");
+py_re!(
+    NODE_TEXT,
+    r#"(?<![\w./-])node\s[^\n;&|]{0,300}?-(?:e|p|pe|-eval|-print)[\s=]+('[^']*'|"(?:\\.|[^"\\])*")"#
+);
+
+/// The first tab a script would newly open in the team Chrome's profile without openTab: a script file outside the
+/// project's own files, or code node gets inline.
+pub fn raw_tab(data: &Data, root: &str) -> R<Option<String>> {
+    // the script's file (none for inline code), its text now and the text after the call
+    let mut written: Vec<(Option<String>, String, String)> = Vec::new();
+    if tool_is(data, "Bash") {
+        let command = command_of(data)?;
+        if !command.contains("newPage") {
+            return Ok(None);
+        }
+        for m in NODE_TEXT.finditer(command)? {
+            let text = group(&m, 1);
+            let text = if text.starts_with('"') { text.replace("\\\"", "\"") } else { text.to_string() };
+            written.push((None, String::new(), text[1..text.len() - 1].to_string()));
+        }
+        let assigned = assignments(&shell::code_heredocs(command)?)?;
+        let path = |raw: &str, base: &str| -> R<String> {
+            let filled = fill_vars(raw.trim_matches(['"', '\'']), &assigned)?;
+            let team = TEAM_VAR.sub(&filled, |m| {
+                let folder = if group(m, 1) == "WS" { "/workspace" } else { "" };
+                Ok(format!("{root}/.ai-dev-team{folder}"))
+            })?;
+            let full = py::expand(&team);
+            // a folder only the shell knows stays as written
+            if full.starts_with('$') { Ok(full) } else { py::abspath(&py::join(base, &full)) }
+        };
+        for m in shell::SUBST_HEREDOC.finditer(command)? {
+            let start = m.get(0).map(|x| x.start()).unwrap_or(0);
+            let line = command[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+            let head = format!("{} {}", &command[line..start], group(&m, 4));
+            let body = group(&m, 5).to_string();
+            let Some(script) = SCRIPT_TARGET.search(&head)? else {
+                if NODE_WORD.is_match(&head)? {
+                    written.push((None, String::new(), body));
+                }
+                continue;
+            };
+            let mut base = cwd_or(data, root)?.to_string();
+            if let Some(cd) = CD_INTO.finditer(&shell::code_heredocs(&command[..start])?)?.last() {
+                base = path(group(cd, 1), &base)?;
+            }
+            let target = path(group(&script, 1), &base)?;
+            let current = current_text(&target);
+            let adds = head.contains(">>") || head.contains(" -a ");
+            let text = if adds { format!("{current}\n{body}") } else { body };
+            written.push((Some(target), current, text));
+        }
+    } else if let Some(target) = tool_target(data)? {
+        let current = current_text(&target);
+        let text = edited_text(data, &current)?;
+        written.push((Some(target), current, text));
+    }
+    for (target, current, text) in written {
+        if let Some(target) = target {
+            if !SCRIPT_EXTS.iter().any(|e| target.ends_with(e))
+                || (!target.starts_with('$') && project_file(&target, root, false)?)
+            {
+                continue;
+            }
+        }
+        let new = tabs::raw_tabs(&text)?;
+        if new.is_empty() {
+            continue;
+        }
+        let old = tabs::raw_tabs(&current)?;
+        if new.len() > old.len() {
+            return Ok(new.iter().find(|t| !old.contains(t)).or(new.last()).cloned());
+        }
+    }
+    Ok(None)
 }
 
 pub const QC_WRITE_REASON: &str = concat!(
@@ -2874,9 +2966,11 @@ fn user_prompt(data: &Data, out: &mut Out) -> R<()> {
     hangup_carry(data)?;
     let mut notes: Vec<&str> = Vec::new();
     notes.extend(launcher_prompt(data)?);
-    match team_prompt(data)? {
-        Some(note) => notes.push(note),
-        None => notes.extend(hangup_prompt(data)?),
+    let team = team_prompt(data)?;
+    notes.extend(team);
+    // after on or continue too: a fresh leader learns the mode only from this note
+    if team != Some(TEAM_NOTE_OFF) {
+        notes.extend(hangup_prompt(data)?);
     }
     // the hotfix check runs on every prompt, so a typed /ai-dev-team:on ends a hotfix and hang-up notes never
     // block one; its note goes only to a team session, or to one the prompt itself makes a leader (AC-T10)
@@ -3025,6 +3119,13 @@ fn pre_tool_use(data: &Data, out: &mut Out) -> R<()> {
         }
         if let Some(line) = e2e_lint_line(data, &root)? {
             out.deny(&fill(E2E_REASON, &[("line", &line)]));
+            return Ok(());
+        }
+    }
+    if agent && tool_in(data, &["Bash", "Edit", "Write", "MultiEdit"]) {
+        // a script it cannot read must not end the checks after this one
+        if let Some(call) = raw_tab(data, &root).unwrap_or(None) {
+            out.deny(&fill(RAW_TAB_REASON, &[("call", &call)]));
             return Ok(());
         }
     }

@@ -170,27 +170,28 @@ Each verifier adds this table to its verdict, covering the rule IDs of the packs
 The brief, DONE, verdict-gate, coverage and ledger rules are in `references/gates.md` (leader only); "verdict gate item N" anywhere in the plugin means item N there.
 
 ## 9. Automated checks
-Rules a script can decide are decided by the script, not by reading. The scripts live in the plugin at `$TEAM_BIN` (the brief gives the absolute path) and run with the project root as the working directory. Each prints `<RULE-ID> ok`, `<RULE-ID> n-a: <reason>` or one line per violation, and exits 1 on violations.
+Rules a script can decide are decided by the script, not by reading. The scripts in `$TEAM_BIN` (absolute path in the brief) run with the project root as working directory. Each prints `<RULE-ID> ok`, `<RULE-ID> n-a: <reason>` or one line per violation, and exits 1 on violations.
 
 | Rule | Command | Run by |
 |---|---|---|
-| `ARCH-1` | `$TEAM_BIN/rule-checks.sh arch` — hits are candidates; confirm each | developer, reviewer |
-| `LIST-4` (list state in web storage) | `$TEAM_BIN/rule-checks.sh list-storage` — hits are candidates; confirm each | developer, reviewer |
+| `ARCH-1` | `$TEAM_BIN/rule-checks.sh arch` — candidates; confirm each | developer, reviewer |
+| `LIST-4` (list state) | `$TEAM_BIN/rule-checks.sh list-storage` — candidates; confirm each | developer, reviewer |
 | `BASE-7` | `$TEAM_BIN/rule-checks.sh commits [base]` — only when commits were made | developer, reviewer |
+| `COST-5` (raw tabs) | `$TEAM_BIN/rule-checks.sh raw-tabs` — candidates; confirm each | qc, leader |
 | `BASE-25` (guard as written) | `$TEAM_BIN/rule-checks.sh guard-line <notes>` — every part of the profile's `guard` quoted in the notes, none narrowed | developer, leader (DONE gate) |
 | BASE-6 | `$TEAM_BIN/rule-checks.sh comments <id>` — added comment lines in code files, tagged `history`, `names-next-line`, `long-block` (the guard denies these) or `other` (the reviewer rules on each) | reviewer |
 | — (§6 table shape, verdict gate 18) | `$TEAM_BIN/rule-checks.sh notes-table <notes> <expected IDs>` — rows that are not one rule ID (a pack, a list), statuses other than pass / n-a, rows without evidence, IDs twice across rows and `n-a:` lines, expected IDs (the brief's pack ranges, `AC-3`) missing, `USER-n` rows without the rule's quoted text | developer (before `DONE`), leader (DONE gate) |
 | — (verdict gate 27, worktree base) | `$TEAM_BIN/rule-checks.sh worktree-base <worktree> [<base>]` — first-parent commits of the base (default: the main tree's HEAD) the worktree lacks, oldest first with dates | leader (before the first brief of a worktree task, DONE gate) |
 | — (verdict gate 28, team files off task branches) | `$TEAM_BIN/rule-checks.sh worktree-team-files <worktree> [<base>]` — files under `.ai-dev-team/` the worktree's branch changed since its merge-base with the base (default: the main tree's HEAD), plus uncommitted or untracked ones there | leader (before every commit on a worktree branch, before each merge back) |
-| `TOOL-2` | `$TEAM_BIN/rule-checks.sh prerelease` — hits are candidates; confirm each | developer, reviewer |
+| `TOOL-2` | `$TEAM_BIN/rule-checks.sh prerelease` — candidates; confirm each | developer, reviewer |
 | `COMPACT-1`, `COMPACT-2`, `COMPACT-7`, `COMPACT-9`, `REAL-10`, `REAL-11`, `SWEEP-1` | `$TEAM_BIN/run-heavy.sh node $TEAM_BIN/overflow-check.mjs --widths <ui_widths> --themes <ui_themes> --touch 44 --empty 24 --scrollbars --shots $TEAM_WS/qa-artifacts/T{id} --sheet [--init <ui_seed>] <url>...` on the screens and states the task changed, loaded with worst-case content (`resource-budget.md` §3) | developer (when the app can run), qc |
 | `COMPACT-6`, `SWEEP-5` (Flutter) | `$TEAM_BIN/rule-checks.sh flutter-overflow <saved flutter test output>` | developer, qc |
-| `REAL-2`, `REAL-4` | `$TEAM_BIN/rule-checks.sh ai-look` — hits are candidates (seed data in fixtures, a brief that asks for gradient text); confirm each | developer, reviewer |
+| `REAL-2`, `REAL-4` | `$TEAM_BIN/rule-checks.sh ai-look` — candidates (seed data in fixtures, a brief that asks for gradient text); confirm each | developer, reviewer |
 | `SWEEP-3` (build id) | `$TEAM_BIN/rule-checks.sh build-id` — same tree, same id | developer, qc |
 | — (stray team files) | `$TEAM_BIN/rule-checks.sh stray-team-files` — team or third-party skill files outside `.ai-dev-team/` (`.superpowers/`, `_workspace*/`, `.claude/team/`, mockup code in the source tree); Phase 0 of every run and before a commit | leader |
 | — (task diff) | `$TEAM_BIN/rule-checks.sh task-base T{id}` when the task starts (no commit per task); `task-diff T{id} [--stat] -- <task files>` for its diff | leader; reviewer |
 | `BASE-7` (team media) | `$TEAM_BIN/rule-checks.sh staged-media` before a commit with team files; `tracked-media` (`--fix` untracks) in Phase 0 | leader |
 | `E2E-7` | `$TEAM_BIN/rule-checks.sh e2e-lint <id> \| -- <files>` — added spec lines (candidates) | qc, reviewer |
-| — (environment) | `$TEAM_BIN/rule-checks.sh env-drift` — keys missing from `.env` against the example file; names only, never values | leader (Phase 0), developer of an `env` task |
+| — (environment) | `$TEAM_BIN/rule-checks.sh env-drift` — keys missing from `.env` against the example file; never values | leader (Phase 0), developer of an `env` task |
 
 `$TEAM_BIN/rule-checks.sh all [base]` runs every check except `flutter-overflow`. A script that cannot run here (exit 2 from `overflow-check.mjs`: Playwright not installed) leaves the rule to the manual check in its reference file; say so in the evidence.

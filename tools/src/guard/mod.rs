@@ -12,25 +12,27 @@
 //! or round did it), a block over 3 lines or one opening with the name it documents is denied (BASE-6), as is one
 //! that adds a fixed wait, focused test or forced action to an e2e spec (E2E-7). A leader note line in the board or
 //! decisions whose leading time is ahead of the clock is denied (note times come from `date`).
-//! Agents may not add a third browser script to a task's `qa-artifacts/` folder within 90 minutes. A developer spawn for a task whose notes file exists must name it, so the task resumes
+//! Agents may not add a third browser script to a task's `qa-artifacts/` folder within 90 minutes, nor write a script
+//! outside the project's own files, or run one inline with node, that opens a tab in the team Chrome's profile
+//! without openTab (COST-5). A developer spawn for a task whose notes file exists must name it, so the task resumes
 //! where it stopped. A team agent whose context passed ~250k tokens has its next call refused once, so it writes its
-//! notes and hands over, or in a Workflow run returns what it has (COST-16); a leader past ~250k with no agent and
-//! no Workflow run left has one turn end sent back, to hand off, and past ~320k spawns no new agent so the running
-//! ones drain (dev-team Phase 0 step 7); under the launcher it starts no new Workflow run and no developer for a board
-//! task without notes from ~250k on, until that reminder. In a launcher
-//! session its `🔄` message makes the guard ask the launcher for a fresh session, and the hang-up state moves along.
-//! Its Stop check refuses the end of a leader turn while agents run with no checkpoint armed, once per task one while a
-//! developer builds a board task no qc was spawned for (Phase 4 step 1, COST-19), a final report (`🏁`)
-//! sent without the end-of-run `rule-checks.sh end-clean --fix` since the previous one (COST-22), one sent with every
-//! board row finished and `memory/history.md` not written since the previous one, with rows left whose status does not
-//! read as finished or open, or with a second board left that it does not name (COST-22), and a final report (`🏁`)
-//! while this project's team Chrome still runs (COST-5); each of these checks sends a report back at most three
-//! times, whatever its wording, and one sent back for the hand-off is not asked for its clean-up and digest again
-//! unless team work follows. A leader spawns no team agent and starts no new Workflow run while an
-//! archive stands that no `prune-archives` or `end-clean --fix` run of the session on this project followed, or while
-//! an unfinished close or a second board nothing else uses is left, and nobody creates a second board file beside
-//! `02_tasks.md` or sets a test switch of the clean-up (COST-22). An `rm` whose path is not known before the
-//! command runs, which Claude Code can stop with a prompt, is denied (BASE-13). Any error lets the call through.
+//! notes and hands over, or in a Workflow run returns what it has (COST-16); a leader past ~250k with no agent and no
+//! Workflow run left has one turn end sent back, to hand off, and past ~320k spawns no new agent so the running ones
+//! drain (dev-team Phase 0 step 7); under the launcher it starts no new Workflow run and no developer for a board
+//! task without notes from ~250k on, until that reminder. In a launcher session its `🔄` message makes the guard ask
+//! the launcher for a fresh session, and the hang-up state moves along. Its Stop check refuses the end of a leader
+//! turn while agents run with no checkpoint armed, once per task one while a developer builds a board task no qc was
+//! spawned for (Phase 4 step 1, COST-19), a final report (`🏁`) sent without the end-of-run `rule-checks.sh end-clean
+//! --fix` since the previous one (COST-22), one sent with every board row finished and `memory/history.md` not
+//! written since the previous one, with rows left whose status does not read as finished or open, or with a second
+//! board left that it does not name (COST-22), and a final report (`🏁`) while this project's team Chrome still runs
+//! (COST-5); each of these checks sends a report back at most three times, whatever its wording, and one sent back
+//! for the hand-off is not asked for its clean-up and digest again unless team work follows. A leader spawns no team
+//! agent and starts no new Workflow run while an archive stands that no `prune-archives` or `end-clean --fix` run of
+//! the session on this project followed, or while an unfinished close or a second board nothing else uses is left,
+//! and nobody creates a second board file beside `02_tasks.md` or sets a test switch of the clean-up (COST-22). An
+//! `rm` whose path is not known before the command runs, which Claude Code can stop with a prompt, is denied
+//! (BASE-13). Any error lets the call through.
 //!
 //! Team sessions only, but for the accounts, memory and hang-up rules below: repositories without a team workspace,
 //! and every session that is not a team session, are left alone - nothing is denied and no note is added. A team
@@ -79,6 +81,7 @@ pub mod rules;
 pub mod session;
 pub mod shell;
 pub mod shlex;
+pub mod tabs;
 
 use py::{Fail, R};
 use serde_json::Value;
@@ -274,6 +277,19 @@ pub fn patterns() -> Vec<(&'static str, &'static pyre::Re)> {
         ("QUOTED_HEREDOC", &rules::QUOTED_HEREDOC),
         ("SINGLE_QUOTED", &rules::SINGLE_QUOTED),
         ("SCRIPT_TARGET", &rules::SCRIPT_TARGET),
+        ("CD_INTO", &rules::CD_INTO),
+        ("NODE_WORD", &rules::NODE_WORD),
+        ("NODE_TEXT", &rules::NODE_TEXT),
+        ("SKIPPED", &tabs::SKIPPED),
+        ("CONNECTS", &tabs::CONNECTS),
+        ("LAUNCHES", &tabs::LAUNCHES),
+        ("LIGHTPANDA", &tabs::LIGHTPANDA),
+        ("HOLDS", &tabs::HOLDS),
+        ("TAKES_FIRST", &tabs::TAKES_FIRST),
+        ("ALIAS", &tabs::ALIAS),
+        ("ON_NAME", &tabs::ON_NAME),
+        ("DIRECT", &tabs::DIRECT),
+        ("TEAM_VAR", &rules::TEAM_VAR),
         ("BROWSER_SCRIPT", &rules::BROWSER_SCRIPT),
         ("STAGE_ALL", &rules::STAGE_ALL),
         ("COMMIT_ALL", &rules::COMMIT_ALL),
