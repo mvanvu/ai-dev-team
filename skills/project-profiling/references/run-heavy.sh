@@ -95,11 +95,12 @@ min_free_gb="${AI_DEV_TEAM_MIN_FREE_GB:-$(local_value heavy_min_free_gb)}"
 [ -n "$min_free_gb" ] || min_free_gb=4
 if [ -z "$slots" ]; then
   # Total RAM, not available: callers must agree on the count whatever runs now; mem_ok gates each start.
-  # build_gb may have decimals; without /proc (macOS) the CPU bound alone.
+  # build_gb may have decimals, which awk reads as whole numbers in a locale with a decimal comma; without /proc
+  # (macOS) the CPU bound alone.
   slots=$(( threads / 4 ))
   build_mb=""
   [ -f "$local_md" ] && build_mb=$(sed -n 's/^build_gb:[[:space:]]*\([0-9][0-9.]*\).*/\1/p' "$local_md" | head -n 1 \
-    | awk '{printf "%d", $1 * 1024}')
+    | LC_ALL=C awk '{printf "%d", $1 * 1024}')
   [ -n "$build_mb" ] && [ "$build_mb" -gt 0 ] 2>/dev/null || build_mb=3072
   total_mb=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null)
   if [ -n "$total_mb" ]; then
@@ -166,7 +167,7 @@ disk_low() {
 mem_avail_mb() { awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null; }
 mem_line() {
   [ -r /proc/meminfo ] || return 0
-  awk '/^MemAvailable:/ {a=$2} /^SwapTotal:/ {t=$2} /^SwapFree:/ {f=$2}
+  LC_ALL=C awk '/^MemAvailable:/ {a=$2} /^SwapTotal:/ {t=$2} /^SwapFree:/ {f=$2}
        END {printf "memory: %.1f GB available, swap %.1f/%.1f GB used", a/1048576, (t-f)/1048576, t/1048576}' /proc/meminfo
   if [ -r /proc/pressure/memory ]; then
     awk '/^some/ {split($2, a, "="); printf ", pressure avg10 %s%%", a[2]}' /proc/pressure/memory

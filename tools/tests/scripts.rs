@@ -2627,6 +2627,17 @@ fn isolated_heavy(dir: &Path) -> Command {
     c
 }
 
+/// `isolated_heavy` with no variable of the caller's session.
+fn clean_heavy(dir: &Path) -> Command {
+    let heavy = isolated_heavy(dir);
+    let mut c = Command::new("bash");
+    c.args(heavy.get_args())
+        .current_dir(dir)
+        .env_clear()
+        .envs(heavy.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    c
+}
+
 fn hold_slot(dir: &Path) -> fs::File {
     use std::os::unix::io::AsRawFd;
     let holder = fs::File::create(dir.join("heavy.lock")).unwrap();
@@ -2933,7 +2944,7 @@ fn run_heavy_slot_count_ignores_the_callers_cpu_affinity() {
     // Slots shown by --status, then the jobs a command gets.
     let sized = |online: &str, allowed: &str| {
         let call = |args: &[&str]| {
-            let out = isolated_heavy(t.path())
+            let out = clean_heavy(t.path())
                 .args(args)
                 .env("PATH", &bin)
                 .env("REAL_PATH", &path)
@@ -2967,6 +2978,61 @@ fn run_heavy_slot_count_ignores_the_callers_cpu_affinity() {
     assert_eq!(sized("", "1"), is(3, "4"), "without nproc");
     fs::remove_file(bin.join("sysctl")).unwrap();
     assert_eq!(sized("", "1"), is(2, "4"), "no tool");
+}
+
+#[test]
+fn run_heavy_reads_and_prints_decimals_alike_in_every_locale() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new();
+    let bin = t.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    // 64 GB in every machine, so only build_gb decides the slots.
+    let awk = concat!(
+        "case \"$1\" in '/^MemTotal:/ {print'*) echo 'MemTotal: 67108864 kB' | PATH=\"$REAL_PATH\" awk \"$1\"; exit ;; esac\n",
+        "PATH=\"$REAL_PATH\" exec awk \"$@\""
+    );
+    for (name, body) in [("cat", ONLINE_CAT), ("awk", awk)] {
+        fs::write(bin.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::create_dir_all(t.path().join(".ai-dev-team")).unwrap();
+    fs::write(t.path().join(".ai-dev-team/local.md"), "build_gb: 2.5\n").unwrap();
+    let check = |locale: &str| {
+        let out = clean_heavy(t.path())
+            .arg("--status")
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .env("REAL_PATH", &path)
+            .env("ONLINE", "0-255")
+            .env("LC_NUMERIC", locale)
+            .env_remove("AI_DEV_TEAM_SLOTS")
+            .output()
+            .unwrap();
+        let status = text(&out);
+        let slots = status.lines().filter(|l| l.starts_with("slot ")).count();
+        assert_eq!(slots, 25, "64 GB / 2.5 GB with LC_NUMERIC={locale}: {status}");
+        if let Some((_, memory)) = status.split_once("memory: ") {
+            let free = memory.split(' ').next().unwrap();
+            assert!(free.contains('.') && free.parse::<f64>().is_ok(), "LC_NUMERIC={locale}: {memory}");
+        }
+    };
+    check("C");
+    let known = cmd("locale").arg("-a").output().map(|o| text(&o)).unwrap_or_default();
+    let comma = known.lines().find(|locale| {
+        let shown = Command::new("awk")
+            .arg("BEGIN { printf \"%.1f\", 3 / 2 }")
+            .env_clear()
+            .env("PATH", &path)
+            .env("LC_NUMERIC", locale)
+            .output();
+        shown.is_ok_and(|o| text(&o) == "1,5")
+    });
+    match comma {
+        Some(locale) => check(locale),
+        // Not eprintln!, which cargo hides for a test that passes.
+        None => writeln!(std::io::stderr(), "NOT CHECKED: no locale here makes awk use a decimal comma").unwrap(),
+    }
 }
 
 #[test]
