@@ -134,3 +134,4 @@
 - 05:30 T4: its own green stage had reused an old binary and does not count; its tests are green in A.log on the merged tree; only F1's red proof runs again
 - 05:31 T4 done: approved, red and green proven (T4/red.log, red1-2.log, release/A2.log); T1 and T2 done with it: their open findings are closed by T3 and T4, account tests green on the merged code
 - 05:34 suite part B green on the approved code; commits follow
+- 05:37 built for five targets, check-plugin ok, version 1.0.107 committed locally in three commits; not pushed: held for user, the push to master. After it: ListAgents, tell the other local sessions, end-clean --fix, final report
