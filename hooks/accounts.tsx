@@ -469,8 +469,11 @@ export const registerAccounts = (on: Parameters<Register>[0]) => {
         `${a.signedIn ? '' : `, not signed in: ai-dev-team login "${a.name}"`}${quotas[i]}`)
       // ai-dev-team tidy removes extra folders of one Claude account, a folder of the shared login's included
       const folders = list.filter(a => a.id !== 'default' && a.email).map(a => a.email.toLowerCase())
+      // which login is the later one stands in the credential files, which this module does not read
+      const later = twinIds.length
+        ? '; one with a later login than the shared one stays, and ai-dev-team default moves that login there' : ''
       const twins = twinIds.length || new Set(folders).size < folders.length
-        ? ['repeated accounts: ai-dev-team tidy in a terminal removes the extra folders'] : []
+        ? [`repeated accounts: ai-dev-team tidy in a terminal removes the extra folders${later}`] : []
       const auto = await readJson<Auto>($, `${root}/.auto.json`, { enabled: true, tried: {}, switches: [] })
       return { text: [...rows, ...twins, `auto switch on a usage limit: ${auto.enabled ? 'on' : 'off'}`, line()].join('\n') }
     }

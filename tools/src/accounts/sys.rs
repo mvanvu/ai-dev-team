@@ -128,7 +128,7 @@ fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
-fn unlink_link(path: &Path) -> io::Result<()> {
+pub fn unlink_link(path: &Path) -> io::Result<()> {
     fs::remove_file(path).or_else(|_| fs::remove_dir(path))
 }
 

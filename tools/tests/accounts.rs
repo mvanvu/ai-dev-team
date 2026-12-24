@@ -9,7 +9,7 @@ use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock, RwLockReadGuard};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -133,6 +133,8 @@ fn base_env(home: &Path) -> Env {
             !k.starts_with("CLAUDE_CONFIG_DIR")
                 && !k.starts_with("AI_DEV_TEAM")
                 && !k.starts_with("XDG_STATE")
+                && !k.starts_with("ANTHROPIC_")
+                && k != "CLAUDE_CODE_OAUTH_TOKEN"
         })
         .collect();
     env.insert("HOME".into(), home.display().to_string());
@@ -186,29 +188,32 @@ fn tool(state: &Path, global: &Path, args: &[&str], env: &Env) -> Out {
     exec(c, env, Stdio::null())
 }
 
+/// the two ends of a new terminal
+fn pty() -> (i32, fs::File) {
+    static PTS: Mutex<()> = Mutex::new(());
+    let _guard = PTS.lock().unwrap();
+    // SAFETY: plain pty calls; ptsname's static buffer is read under the lock
+    unsafe {
+        let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        assert!(m >= 0);
+        assert_eq!(libc::grantpt(m), 0);
+        assert_eq!(libc::unlockpt(m), 0);
+        let name = std::ffi::CStr::from_ptr(libc::ptsname(m))
+            .to_string_lossy()
+            .into_owned();
+        let slave = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(name)
+            .unwrap();
+        (m, slave)
+    }
+}
+
 /// the launcher on a terminal: `typed` waits in the terminal's input before it starts
 fn tty(typed: &str, args: &[&str], env: &Env) -> Out {
-    static PTS: Mutex<()> = Mutex::new(());
-    let (master, slave) = {
-        let _guard = PTS.lock().unwrap();
-        // SAFETY: plain pty calls; ptsname's static buffer is read under the lock
-        unsafe {
-            let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
-            assert!(m >= 0);
-            assert_eq!(libc::grantpt(m), 0);
-            assert_eq!(libc::unlockpt(m), 0);
-            let name = std::ffi::CStr::from_ptr(libc::ptsname(m))
-                .to_string_lossy()
-                .into_owned();
-            let slave = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .custom_flags(libc::O_NOCTTY)
-                .open(name)
-                .unwrap();
-            (m, slave)
-        }
-    };
+    let (master, slave) = pty();
     // SAFETY: writes to the master end opened above
     unsafe {
         libc::write(master, typed.as_ptr().cast(), typed.len());
@@ -249,12 +254,12 @@ fn is_link(p: &Path) -> bool {
 
 const FAKE_CLAUDE: &str = r#"#!/usr/bin/env bash
 if [ "$1 $2" = "auth login" ]; then
-  echo '{"t": 1}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
+  echo '{"claudeAiOauth": {"t": 1}}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
   printf '{"projects": {}, "oauthAccount": {"emailAddress": "%s"}}' "$LOGIN_EMAIL" > "$CLAUDE_CONFIG_DIR/.claude.json"
   exit 0
 fi
 if [ "$1" = auth ]; then
-  [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ] && echo '{"loggedIn": true}' || echo '{"loggedIn": false}'
+  [ -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json" ] && echo '{"loggedIn": true}' || echo '{"loggedIn": false}'
   exit 0
 fi
 echo "$AI_DEV_TEAM_ACCOUNT|${CLAUDE_CONFIG_DIR:-shared}|$*" >> "$LOG"
@@ -382,13 +387,16 @@ fn launcher_names_menus_restarts_and_moves() {
             && kept.stdout.contains("stays spare2")
             && kept
                 .stderr
-                .contains(&format!("> x {STAR}, the shared login"))
-            && !kept.stderr.contains("spare2"),
+                .contains("  spare2, the default of ai-dev-team, not of plain claude")
+            && kept
+                .stderr
+                .contains(&format!("  x {STAR}, the shared login")),
         "{kept:?}"
     );
     assert_eq!(h.names(&["default"]).stdout.trim(), "spare2");
     assert_eq!(h.run(&["default"]).code, 64, "no terminal: refused");
-    assert_eq!(tty("\n", &["default"], &h.env).code, 0);
+    let back = tty(&format!("{down}{down}{down}\n"), &["default"], &h.env);
+    assert_eq!(back.code, 0, "{back:?}");
     assert!(
         !state.join(".default").exists(),
         "picking the shared login drops the saved default"
@@ -441,8 +449,10 @@ fn launcher_names_menus_restarts_and_moves() {
         json!({"emailAddress": "work.person@example.com"})
     );
     assert!(stored.get("projects").is_some());
-    assert_eq!(read_json(&work.join(".credentials.json")), json!({"t": 1}));
-    assert_eq!(h.run(&["login", "default"]).code, 64);
+    assert_eq!(
+        read_json(&work.join(".credentials.json")),
+        json!({"claudeAiOauth": {"t": 1}})
+    );
     assert_eq!(h.run(&["remove", "default"]).code, 64);
     let qa_dir = h.base.join("p/.ai-dev-team/workspace/qa-artifacts/c");
     let qa = bash(
@@ -1576,6 +1586,9 @@ fn folders_of_one_login_settle_tidy_show_and_rename() {
     }
     let run = |args: &[&str], env: &Env| tool(&state, &g, args, env);
     let settled_shared = run(&["settle", "account-5"], &env).stdout;
+    // the new login is only there until `adopt` moves it to the shared folder
+    assert!(settled_shared.trim() == "default" && state.join("account-5").exists());
+    assert_eq!(run(&["remove", "account-5"], &env).code, 0);
     let listing = run(&["show"], &env).stdout;
     let extras: BTreeMap<String, String> = run(&["extras"], &env)
         .stdout
@@ -1585,13 +1598,15 @@ fn folders_of_one_login_settle_tidy_show_and_rename() {
             (f[0].to_string(), f[2].to_string())
         })
         .collect();
+    let signed_in = json!({"claudeAiOauth": {"accessToken": "secret-new"}});
+    write_json(&state.join("account-9/.credentials.json"), &signed_in);
     let settled = run(&["settle", "account-9"], &env).stdout;
+    assert_eq!(read_json(&state.join("home/.credentials.json")), signed_in);
     assert_eq!(
         extras.keys().cloned().collect::<Vec<_>>(),
         ["account-3", "account-9", "mine", "spare", "work-2"]
     );
     assert_eq!(extras["mine"], "same Claude account as the shared login");
-    assert!(settled_shared.trim() == "default" && !state.join("account-5").exists());
     assert!(!listing.lines().any(|l| l.starts_with("mine")));
     assert!(
         listing.lines().any(|l| l.starts_with(&format!(
@@ -1787,7 +1802,7 @@ fn launchers_and_installers_run_without_python() {
         "watch-limit",
         "\"$SHARED\"",
         "limiter=$!",
-        "kill \"$watcher\" \"$limiter\"",
+        "kill -KILL \"$watcher\" \"$limiter\"",
     ] {
         assert!(
             text.contains(needle),
@@ -1826,6 +1841,7 @@ if [ "$(wc -l < "$BLOG")" -eq 1 ]; then
 fi
 "#,
     );
+    fs::create_dir_all(h.state.join("work.person")).unwrap();
     let (blog, child_pid) = (h.base.join("blog"), h.base.join("child.pid"));
     let started = Instant::now();
     let env = with(
@@ -2368,4 +2384,2045 @@ fn tool_reads_switch_requests_versions_and_copies_configs() {
         1,
         "never overwritten"
     );
+}
+
+/// a process whose environment is hidden may use any account, also those of the tests beside it: a test that starts one
+/// holds `alone`, every other test that moves a login `beside`
+static HIDDEN: RwLock<()> = RwLock::new(());
+
+fn beside() -> RwLockReadGuard<'static, ()> {
+    HIDDEN.read().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(target_os = "linux")]
+fn alone() -> std::sync::RwLockWriteGuard<'static, ()> {
+    HIDDEN.write().unwrap_or_else(|e| e.into_inner())
+}
+
+fn login(user: &str, org: &str, token: &str) -> Value {
+    json!({"claudeAiOauth": {"accessToken": format!("secret-{token}"), "refreshToken": format!("secret-r-{token}"),
+        "accountUuid": user, "organizationUuid": org}})
+}
+
+fn account_keys(user: &str, org: &str) -> Value {
+    json!({"accountUuid": user, "organizationUuid": org, "emailAddress": format!("{user}@example.com")})
+}
+
+/// a home whose shared login is `sue`, with the team account `work` signed in as `wim`
+struct Logins(Home);
+
+impl Logins {
+    fn new() -> Logins {
+        let h = Home::new();
+        write_json(
+            &h.home.join(".claude/.credentials.json"),
+            &login("sue", "org", "sue"),
+        );
+        write_json(
+            &h.global,
+            &json!({"theme": "dark", "projects": {"/x": {"n": 1}}, "oauthAccount": account_keys("sue", "org")}),
+        );
+        let l = Logins(h);
+        l.account("work", "wim", "org");
+        l
+    }
+
+    /// a signed-in account folder: its token is the user's name
+    fn account(&self, id: &str, user: &str, org: &str) {
+        let dir = self.0.state.join(id);
+        write_json(&dir.join(".credentials.json"), &login(user, org, user));
+        write_json(
+            &dir.join(".claude.json"),
+            &json!({"theme": "light", "oauthAccount": account_keys(user, org)}),
+        );
+        signed(&dir);
+    }
+
+    /// run the tool; nothing it prints holds a token
+    fn run(&self, args: &[&str]) -> Out {
+        self.run_in(args, &self.0.env)
+    }
+
+    fn run_in(&self, args: &[&str], env: &Env) -> Out {
+        let out = tool(&self.0.state, &self.0.global, args, env);
+        assert!(
+            !out.stdout.contains("secret-") && !out.stderr.contains("secret-"),
+            "{args:?} shows a token"
+        );
+        out
+    }
+
+    fn said(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert_eq!(out.code, 0, "{args:?} {out:?}");
+        out.stdout.trim_end().to_string()
+    }
+
+    /// refused with this text, and no file changed
+    fn refused(&self, args: &[&str], text: &str) {
+        self.refused_in(args, text, &self.0.env);
+    }
+
+    fn refused_in(&self, args: &[&str], text: &str, env: &Env) {
+        let before = self.files();
+        let out = self.run_in(args, env);
+        assert!(
+            out.code == 1 && out.stdout.is_empty() && out.stderr.contains(text),
+            "{args:?} {out:?}"
+        );
+        assert_eq!(before, self.files(), "{args:?}");
+    }
+
+    fn files(&self) -> BTreeMap<PathBuf, String> {
+        let (mut found, mut dirs) = (BTreeMap::new(), vec![self.0.home.clone()]);
+        while let Some(dir) = dirs.pop() {
+            for path in fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if is_link(&path) {
+                    found.insert(
+                        path.clone(),
+                        format!("-> {}", shown(&fs::read_link(&path).unwrap())),
+                    );
+                } else if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    found.insert(path.clone(), fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+        found
+    }
+
+    /// the account ids whose credential file holds the user's token
+    fn holders(&self, user: &str) -> Vec<String> {
+        let mut found: Vec<String> = self
+            .files()
+            .into_iter()
+            .filter(|(_, text)| text.contains(&format!("\"secret-{user}\"")))
+            .map(|(path, _)| {
+                let id = path
+                    .parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy();
+                id.replace(".claude", "default")
+            })
+            .collect();
+        found.sort();
+        found
+    }
+}
+
+#[test]
+fn a_picked_account_becomes_the_shared_login() {
+    let _beside = beside();
+    let l = Logins::new();
+    let state = &l.0.state;
+    l.account("other", "ola", "org");
+    fs::create_dir_all(state.join("empty")).unwrap();
+    write_json(
+        &state.join(".names.json"),
+        &json!({"work": "Work", "default": "Mine"}),
+    );
+    for (id, user) in [("default", "sue"), ("work", "wim")] {
+        write_json(
+            &state.join(format!(".quota/{id}.json")),
+            &json!({"at": 1, "email": format!("{user}@example.com"), "uuid": user, "windows": []}),
+        );
+    }
+    write_json(
+        &state.join(".auto.json"),
+        &json!({"enabled": false, "tried": {"work": 5.0}}),
+    );
+    // an older version stored the picked account as the launcher's default only
+    write(&state.join(".default"), "work\n");
+    assert_eq!(l.said(&["shared-login"]), "file");
+    assert_eq!(
+        l.said(&["default-offers", "file"])
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "other\x1fola@example.com\x1fola@example.com",
+            "work\x1fWork\x1fwim@example.com"
+        ]
+    );
+    assert_eq!(l.said(&["default-check", "work", "file"]), "move");
+    assert_eq!(l.said(&["adopt", "work"]), "sue");
+
+    assert_eq!(
+        (l.holders("wim"), l.holders("sue")),
+        (vec!["default".into()], vec!["sue".into()])
+    );
+    assert_eq!(
+        read_json(&l.0.global),
+        json!({"theme": "dark", "projects": {"/x": {"n": 1}}, "oauthAccount": account_keys("wim", "org")})
+    );
+    assert_eq!(
+        read_json(&state.join("sue/.claude.json"))["oauthAccount"],
+        account_keys("sue", "org")
+    );
+    assert!(state.join("sue/.team-signed-in").exists() && !state.join("work").exists());
+    assert_eq!(
+        (l.said(&["default"]), l.said(&["last"])),
+        ("default".into(), "default".into())
+    );
+    assert_eq!(
+        read_json(&state.join(".names.json")),
+        json!({"default": "Work", "sue": "Mine"})
+    );
+    assert_eq!(read_json(&state.join(".quota/default.json"))["uuid"], "wim");
+    assert_eq!(read_json(&state.join(".quota/sue.json"))["uuid"], "sue");
+    assert!(!state.join(".quota/work.json").exists());
+    assert_eq!(
+        read_json(&state.join(".auto.json")),
+        json!({"enabled": false, "tried": {"default": 5.0}})
+    );
+    let list = l.said(&["show"]);
+    assert!(
+        list.contains(&format!(
+            "Work (wim@example.com) {STAR}, the shared login, the default"
+        )) && list
+            .lines()
+            .any(|x| x.starts_with("Mine (sue@example.com)") && !x.contains("not signed in")),
+        "{list}"
+    );
+    assert_eq!(
+        (
+            mode(&state.join("sue")),
+            mode(&state.join("sue/.claude.json"))
+        ),
+        (0o700, 0o600)
+    );
+
+    // and back
+    assert_eq!(l.said(&["adopt", "sue"]), "wim");
+    assert_eq!(
+        (l.holders("sue"), l.holders("wim")),
+        (vec!["default".into()], vec!["wim".into()])
+    );
+    assert_eq!(
+        read_json(&state.join(".names.json")),
+        json!({"default": "Mine", "wim": "Work"})
+    );
+}
+
+#[test]
+fn a_signed_out_shared_folder_takes_the_login() {
+    let _beside = beside();
+    let l = Logins::new();
+    fs::remove_file(l.0.home.join(".claude/.credentials.json")).unwrap();
+    fs::remove_file(&l.0.global).unwrap();
+    assert_eq!(l.said(&["shared-login"]), "none");
+    assert_eq!(l.said(&["adopt", "work"]), "");
+    assert_eq!(l.holders("wim"), ["default"]);
+    assert_eq!(
+        read_json(&l.0.global)["oauthAccount"],
+        account_keys("wim", "org")
+    );
+    assert_eq!(l.said(&["list"]).lines().count(), 1);
+    assert_eq!(mode(&l.0.global), 0o600);
+
+    // an API key is a login too: it gets a folder, also when the credential file is gone
+    let l = Logins::new();
+    fs::remove_file(l.0.home.join(".claude/.credentials.json")).unwrap();
+    write_json(
+        &l.0.global,
+        &json!({"primaryApiKey": "secret-key", "theme": "dark"}),
+    );
+    assert_eq!(l.said(&["shared-login"]), "key");
+    let parked = l.said(&["adopt", "work"]);
+    assert_eq!(
+        read_json(&l.0.state.join(&parked).join(".claude.json"))["primaryApiKey"],
+        "secret-key"
+    );
+    assert!(l.0.state.join(&parked).join(".team-signed-in").exists());
+    assert_eq!(read_json(&l.0.global).get("primaryApiKey"), None);
+    assert_eq!(l.holders("wim"), ["default"]);
+}
+
+#[test]
+fn what_cannot_be_read_or_is_a_link_moves_nothing() {
+    let _beside = beside();
+    let refused = |text: &str, spoil: &dyn Fn(&Logins)| {
+        let l = Logins::new();
+        spoil(&l);
+        l.refused(&["default-check", "work", "file"], text);
+        l.refused(&["adopt", "work"], text);
+    };
+    let aside = |path: &Path, l: &Logins| {
+        let real = l.0.home.join("elsewhere");
+        fs::rename(path, &real).unwrap();
+        symlink(real, path).unwrap();
+    };
+    refused(".claude/.credentials.json is a link", &|l| {
+        aside(&l.0.home.join(".claude/.credentials.json"), l)
+    });
+    refused("work/.credentials.json is a link", &|l| {
+        aside(&l.0.state.join("work/.credentials.json"), l)
+    });
+    refused("work is a link", &|l| aside(&l.0.state.join("work"), l));
+    refused("cannot read", &|l| write(&l.0.global, "{\"theme\": "));
+    refused("cannot read", &|l| {
+        write(&l.0.home.join(".claude/.credentials.json"), "{")
+    });
+    refused("cannot read", &|l| {
+        write(&l.0.state.join("work/.credentials.json"), "")
+    });
+    refused("Sign the account in again", &|l| {
+        write(&l.0.state.join("work/.claude.json"), "[]")
+    });
+    refused("cannot read", &|l| {
+        fs::remove_file(&l.0.global).unwrap();
+        write(
+            &l.0.home.join(".claude/backups/.claude.json.backup.1"),
+            "{}",
+        );
+    });
+    refused("no account work", &|l| {
+        fs::remove_dir_all(l.0.state.join("work")).unwrap()
+    });
+}
+
+#[test]
+fn a_login_outside_a_credential_file_is_not_moved() {
+    let _beside = beside();
+    let l = Logins::new();
+    let state = &l.0.state;
+    let before = l.files();
+    assert_eq!(l.said(&["default-check", "work", "keychain"]), "keep");
+    fs::remove_file(state.join("work/.credentials.json")).unwrap();
+    assert_eq!(l.said(&["default-check", "work", "file"]), "keep");
+    l.refused(&["adopt", "work"], "not kept in a credential file");
+    write(
+        &state.join("work/.credentials.json"),
+        &before[&state.join("work/.credentials.json")],
+    );
+    assert_eq!(before, l.files());
+    // the launcher's own default, as before, and the way back from it
+    assert_eq!(l.run(&["set-default", "work"]).code, 0);
+    assert_eq!(l.said(&["default"]), "work");
+    assert_eq!(
+        l.said(&["default-offers", "keychain"])
+            .lines()
+            .map(|r| r.split('\x1f').next().unwrap())
+            .collect::<Vec<_>>(),
+        ["work", "default"]
+    );
+}
+
+#[test]
+fn an_account_folder_is_never_taken_for_the_shared_one() {
+    let _beside = beside();
+    let l = Logins::new();
+    let link = l.0.base.join("link");
+    symlink(l.0.state.join("work"), &link).unwrap();
+    for dir in [l.0.state.join("work"), l.0.state.join("gone"), link] {
+        let env = with(&l.0.env, &[("CLAUDE_CONFIG_DIR", &shown(&dir))]);
+        for args in [
+            &["shared-login"][..],
+            &["default-check", "work", "file"],
+            &["adopt", "work"],
+        ] {
+            l.refused_in(args, "unset CLAUDE_CONFIG_DIR", &env);
+        }
+    }
+    // a shared folder chosen by the user is no account's
+    let own = l.0.home.join("own");
+    fs::create_dir_all(&own).unwrap();
+    let env = with(&l.0.env, &[("CLAUDE_CONFIG_DIR", &shown(&own))]);
+    assert_eq!(l.run_in(&["adopt", "work"], &env).code, 0);
+    assert_eq!(l.holders("wim"), ["own"]);
+}
+
+/// a process that looks like Claude Code and runs until it is dropped
+#[cfg(target_os = "linux")]
+struct Session(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Session {
+    fn start(env: &[(&str, &Path)]) -> Session {
+        use std::os::unix::process::CommandExt;
+        let mut c = Command::new("/bin/bash");
+        c.arg0("claude")
+            .args(["-c", "read line"])
+            .env_clear()
+            .envs(env.iter().copied());
+        Session(c.stdin(Stdio::piped()).spawn().unwrap())
+    }
+
+    fn pid(&self) -> String {
+        self.0.id().to_string()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_login_in_use_stays_where_it_is() {
+    let _beside = beside();
+    let l = Logins::new();
+    let (home, state) = (&l.0.home, &l.0.state);
+    let work = state.join("work");
+    l.account("other", "ola", "org");
+    {
+        let one = Session::start(&[("CLAUDE_CONFIG_DIR", &work), ("HOME", home)]);
+        l.refused(
+            &["default-check", "work", "file"],
+            "Close first: Claude Code (process",
+        );
+        l.refused(&["adopt", "work"], &one.pid());
+        assert_eq!(l.said(&["default-check", "other", "file"]), "move");
+    }
+    // a launcher that waits to restart its session, and one that is gone
+    assert_eq!(
+        l.said(&["hold", "work", &std::process::id().to_string()]),
+        "work"
+    );
+    let note = state.join(format!(".switch/{}.run.json", std::process::id()));
+    fs::copy(&note, state.join(".switch/2147483646.run.json")).unwrap();
+    let launcher = {
+        let mut c = Command::new("/bin/bash");
+        c.args(["-c", "read line"]).stdin(Stdio::piped());
+        Session(c.spawn().unwrap())
+    };
+    fs::rename(
+        &note,
+        state.join(format!(".switch/{}.run.json", launcher.pid())),
+    )
+    .unwrap();
+    let out = l.run(&["adopt", "work"]);
+    assert!(
+        out.code == 1
+            && out.stderr.contains(&format!(
+                "the ai-dev-team launcher (process {})",
+                launcher.pid()
+            )),
+        "{out:?}"
+    );
+    assert_eq!(l.holders("wim"), ["work"]);
+    assert!(!state.join(".switch/2147483646.run.json").exists());
+    assert_eq!(l.run(&["release", &launcher.pid()]).code, 0);
+
+    // sessions of the shared folder are only told
+    let shared = Session::start(&[("HOME", home)]);
+    write_json(
+        &home.join(format!(".claude/sessions/{}.json", shared.pid())),
+        &json!({"pid": shared.0.id(), "cwd": "/some/place"}),
+    );
+    let _elsewhere = Session::start(&[("HOME", &l.0.base)]);
+    assert_eq!(
+        l.said(&["default-check", "work", "file"]),
+        format!(
+            "move\nClaude Code in /some/place (process {})",
+            shared.pid()
+        )
+    );
+    assert_eq!(l.said(&["adopt", "work"]), "sue");
+}
+
+#[test]
+fn a_direct_sign_in_of_the_shared_folder_keeps_one_folder_per_login() {
+    let _beside = beside();
+    let l = Logins::new();
+    let state = &l.0.state;
+    write_json(&state.join(".names.json"), &json!({"work": "Work"}));
+    // the same person in another organization, and an API key of the same account, are other logins
+    l.account("team", "wim", "org-2");
+    l.account("key", "wim", "org");
+    fs::remove_file(state.join("key/.credentials.json")).unwrap();
+    write_json(
+        &state.join("key/.claude.json"),
+        &json!({"primaryApiKey": "secret-key", "oauthAccount": account_keys("wim", "org")}),
+    );
+    write_json(
+        &l.0.home.join(".claude/.credentials.json"),
+        &login("wim", "org", "new"),
+    );
+    write_json(
+        &l.0.global,
+        &json!({"oauthAccount": account_keys("wim", "org")}),
+    );
+    let offers = l.said(&["default-offers", "file"]);
+    assert!(
+        offers.starts_with("team\x1f") && offers.lines().count() == 1,
+        "{offers}"
+    );
+    assert_eq!(l.run(&["absorb"]).code, 0);
+    assert_eq!(
+        (l.holders("new"), l.holders("wim")),
+        (vec!["default".into()], vec!["team".into()])
+    );
+    assert!(!state.join("work").exists() && state.join("key/.claude.json").exists());
+    assert_eq!(l.said(&["name", "default"]), "Work");
+}
+
+#[test]
+fn the_shared_login_is_the_default_without_a_usable_account() {
+    let l = Logins::new();
+    let state = &l.0.state;
+    let started = || (l.said(&["default"]), l.said(&["last"]));
+    let store = |id: &str| {
+        for file in [".default", ".last"] {
+            write(&state.join(file), &format!("{id}\n"));
+        }
+    };
+    let shared = ("default".to_string(), "default".to_string());
+    store("gone");
+    assert_eq!(started(), shared);
+    // a sign-in that failed halfway took the mark, the login still works
+    store("work");
+    fs::remove_file(state.join("work/.team-signed-in")).unwrap();
+    assert_eq!(started(), ("work".into(), "work".into()));
+    fs::remove_file(state.join("work/.credentials.json")).unwrap();
+    assert_eq!(started(), shared);
+    let list = l.said(&["show"]);
+    assert!(
+        list.lines()
+            .next()
+            .is_some_and(|x| x.contains("the shared login, the default")),
+        "{list}"
+    );
+    fs::remove_dir_all(state).unwrap();
+    assert_eq!(started(), shared);
+    assert!(l.said(&["show"]).contains("the shared login, the default"));
+}
+
+#[test]
+fn signing_in_to_the_shared_login_again_renews_it() {
+    let _beside = beside();
+    let l = Logins::new();
+    let state = &l.0.state;
+    write_json(&state.join(".names.json"), &json!({"default": "Mine"}));
+    let sign_in = |org: &str| {
+        l.account("account-7", "sue", org);
+        write_json(
+            &state.join("account-7/.credentials.json"),
+            &login("sue", org, "fresh"),
+        );
+        l.said(&["settle", "account-7"])
+    };
+    assert_eq!(sign_in("org"), "default");
+    assert_eq!(
+        (l.holders("sue"), l.holders("fresh")),
+        (vec!["default".into()], vec!["account-7".into()])
+    );
+    assert_eq!(l.said(&["default-check", "account-7", "file"]), "move");
+    assert_eq!(l.said(&["adopt", "account-7"]), "");
+    assert_eq!(
+        (l.holders("sue"), l.holders("fresh")),
+        (vec![], vec!["default".to_string()])
+    );
+    assert!(!state.join("account-7").exists());
+    assert_eq!(l.said(&["name", "default"]), "Mine");
+    assert_eq!(read_json(&l.0.global)["theme"], "dark");
+
+    // not wanted after all: the shared login stays as it was
+    let before = l.files();
+    assert_eq!(sign_in("org"), "default");
+    assert_eq!(l.run(&["remove", "account-7"]).code, 0);
+    assert_eq!(before, l.files());
+
+    // the same e-mail in another organization is another login
+    assert_eq!(sign_in("org-2"), "sue");
+    assert_eq!(l.said(&["list"]).lines().count(), 3);
+    // a folder signed in under a chosen id keeps it
+    assert_eq!(l.said(&["settle", "work"]), "work");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_whose_account_is_unknown_counts_as_in_use() {
+    let _alone = alone();
+    let l = Logins::new();
+    l.account("account-7", "sue", "org");
+    let one = Session::start(&[]);
+    assert_eq!(
+        l.said(&["default-check", "account-7", "file"]),
+        format!("move\nClaude Code (process {})", one.pid())
+    );
+    // it may be the picked account
+    l.refused(&["adopt", "work"], "its account cannot be told");
+    // so it may be for a folder with a later login of the shared account, which was there before
+    l.account("copy", "sue", "org");
+    for (file, at) in [
+        (l.0.home.join(".claude/.credentials.json"), 1),
+        (l.0.state.join("copy/.credentials.json"), 2),
+    ] {
+        let mut later = login("sue", "org", "sue");
+        later["claudeAiOauth"]["expiresAt"] = json!(at);
+        write_json(&file, &later);
+    }
+    for args in [&["default-check", "copy", "file"][..], &["adopt", "copy"]] {
+        l.refused(args, "its account cannot be told");
+    }
+    drop(one);
+    let inside = l.0.state.join("copy");
+    let two = Session::start(&[("CLAUDE_CONFIG_DIR", &inside), ("HOME", &l.0.home)]);
+    l.refused(&["adopt", "copy"], &two.pid());
+    drop(two);
+    assert_eq!(l.said(&["default-check", "copy", "file"]), "move");
+}
+
+#[test]
+fn the_former_login_gets_an_id_no_account_has() {
+    let _beside = beside();
+    let l = Logins::new();
+    let state = &l.0.state;
+    l.account("Sue", "ola", "org");
+    l.account("third", "tom", "org");
+    write_json(&state.join(".names.json"), &json!({"third": "sue-2"}));
+    assert_eq!(l.said(&["adopt", "work"]), "sue-3");
+    assert_eq!(l.holders("ola"), ["Sue"]);
+    assert_eq!(l.said(&["resolve", "sue-2"]), "third");
+}
+
+#[test]
+fn runs_at_the_same_time_lose_no_login() {
+    let _beside = beside();
+    let l = Logins::new();
+    fs::create_dir(l.0.state.join(".swap.lock")).unwrap();
+    l.refused(
+        &["adopt", "work"],
+        "another change of the default account runs",
+    );
+    l.refused(
+        &["hold", "work", "1"],
+        "another change of the default account runs",
+    );
+    for _ in 0..5 {
+        let l = Logins::new();
+        l.account("other", "ola", "org");
+        let spawn = |args: &[&str]| {
+            let mut c = Command::new(TOOL);
+            c.arg("accounts")
+                .arg(&l.0.state)
+                .arg(&l.0.global)
+                .args(args);
+            c.env_clear()
+                .envs(&l.0.env)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            c.spawn().unwrap()
+        };
+        let runs = [
+            spawn(&["adopt", "work"]),
+            spawn(&["adopt", "other"]),
+            spawn(&["adopt", "work"]),
+            spawn(&["recover"]),
+        ];
+        for mut run in runs {
+            run.wait().unwrap();
+        }
+        let holders: Vec<Vec<String>> =
+            ["sue", "wim", "ola"].iter().map(|u| l.holders(u)).collect();
+        assert!(holders.iter().all(|h| h.len() == 1), "{holders:?}");
+        let folders: BTreeSet<&String> = holders.iter().flatten().collect();
+        assert_eq!(folders.len(), 3, "{holders:?}");
+        assert!(!holders[0].contains(&"default".to_string()), "{holders:?}");
+        assert!(!l.0.state.join(".swap.json").exists());
+    }
+}
+
+/// a change stopped after the shared login was parked: the shared folder holds none
+fn stopped_halfway() -> Logins {
+    let l = Logins::new();
+    let state = &l.0.state;
+    l.account("sue", "sue", "org");
+    fs::remove_file(l.0.home.join(".claude/.credentials.json")).unwrap();
+    write_json(
+        &state.join(".swap.json"),
+        &json!({"picked": "work", "parked": "sue", "login": "login:wim:org", "phase": "take", "fresh": true, "renew": false}),
+    );
+    l
+}
+
+#[test]
+fn a_stopped_change_is_finished_by_the_next_command() {
+    let _beside = beside();
+    let done = |l: &Logins| {
+        assert_eq!(
+            (l.holders("wim"), l.holders("sue")),
+            (vec!["default".into()], vec!["sue".into()])
+        );
+        assert!(!l.0.state.join("work").exists() && !l.0.state.join(".swap.json").exists());
+    };
+    let l = stopped_halfway();
+    assert_eq!(l.said(&["recover"]), "wim@example.com");
+    done(&l);
+    assert_eq!(l.said(&["recover"]), "");
+
+    // a launcher that starts the moved account runs it where it is now
+    let l = stopped_halfway();
+    assert_eq!(l.said(&["hold", "work", "1"]), "default");
+    done(&l);
+
+    // the parked folder looks like a copy of the shared login while it holds the only one
+    let l = stopped_halfway();
+    assert_eq!(l.said(&["extras"]), "");
+    done(&l);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stopped_change_keeps_its_folders_while_the_account_runs() {
+    let _beside = beside();
+    let l = stopped_halfway();
+    let one = Session::start(&[("CLAUDE_CONFIG_DIR", &l.0.state.join("work"))]);
+    l.refused(&["recover"], "in use. Close first");
+    l.refused(&["adopt", "work"], &one.pid());
+    assert_eq!(l.said(&["extras"]), "");
+    l.refused(&["remove", "sue"], "not finished");
+    assert_eq!(l.said(&["hold", "sue", "1"]), "sue");
+}
+
+/// AS="<user> <organization> <token>" signs in; AS=refused fails, AS=cancelled is Ctrl+C in the terminal.
+/// KEYCHAIN: every folder is signed in outside a file; KEYS=<file>: the folders it lists are, and a sign-in joins them.
+/// STUCK: the sign-in leaves something in the folder that cannot be removed
+const SIGN_IN_CLAUDE: &str = r#"#!/usr/bin/env bash
+dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+config=$HOME/.claude.json
+[ -z "${CLAUDE_CONFIG_DIR:-}" ] || config=$dir/.claude.json
+[ -z "${MASKS:-}" ] || grep SigIgn /proc/$$/status >> "$MASKS"
+case "$1 ${2-}" in
+  "auth login")
+    echo "login ${CLAUDE_CONFIG_DIR:-shared}" >> "$LOG"
+    [ -z "${STUCK:-}" ] || { mkdir "$dir/stuck"; : > "$dir/stuck/file"; chmod 500 "$dir/stuck"; }
+    [ "$AS" != refused ] || exit 1
+    [ "$AS" != cancelled ] || { kill -INT "$PPID"; kill -INT $$; }
+    read -r user org token <<<"$AS"
+    if [ -n "${KEYS:-}" ]; then
+      echo "$dir" >> "$KEYS"
+    else
+      printf '{"claudeAiOauth": {"accessToken": "secret-%s", "accountUuid": "%s", "organizationUuid": "%s"}}' \
+        "$token" "$user" "$org" > "$dir/.credentials.json"
+    fi
+    printf '{"oauthAccount": {"accountUuid": "%s", "organizationUuid": "%s", "emailAddress": "%s@example.com"}}' \
+      "$user" "$org" "$user" > "$config" ;;
+  "auth status")
+    if [ -n "${KEYCHAIN:-}${ANTHROPIC_API_KEY:-}" ] || grep -qs claudeAiOauth "$dir/.credentials.json" ||
+      grep -qsxF "$dir" "${KEYS:-/dev/null}"; then
+      echo '{"loggedIn": true}'
+    else
+      echo '{"loggedIn": false}'
+    fi ;;
+  *)
+    echo "$AI_DEV_TEAM_ACCOUNT|${CLAUDE_CONFIG_DIR:-shared}|$*" >> "$LOG"
+    cp "${AI_DEV_TEAM_SWITCH%.json}.run.json" "$LOG.note" 2>/dev/null
+    [ -z "${SWITCH_ONCE:-}" ] || [ "$(wc -l < "$LOG")" = 1 ] || exit 0
+    [ -z "${SWITCH_TO:-}" ] ||
+      printf '{"account": "%s", "session": "abcd1234-aaaa", "prompt": ""}' "$SWITCH_TO" > "$AI_DEV_TEAM_SWITCH" ;;
+esac
+exit 0
+"#;
+
+impl Logins {
+    fn with_launcher(mut self) -> Logins {
+        let fake = self.0.base.join("sign-in-claude");
+        script(&fake, SIGN_IN_CLAUDE);
+        self.0.env.insert("AI_DEV_TEAM_BIN".into(), shown(&fake));
+        self
+    }
+
+    /// the shared folder signed out
+    fn signed_out(self) -> Logins {
+        fs::remove_file(self.0.home.join(".claude/.credentials.json")).unwrap();
+        write_json(&self.0.global, &json!({"theme": "dark"}));
+        self
+    }
+
+    /// run the launcher, on a terminal with these keys typed or without one; nothing it prints holds a token
+    fn launch(&self, typed: Option<&str>, args: &[&str], extra: &[(&str, &str)]) -> Out {
+        let env = with(&self.0.env, extra);
+        let out = match typed {
+            Some(typed) => tty(typed, args, &env),
+            None => bash(&launcher_path(), args, &env),
+        };
+        assert!(
+            !out.stdout.contains("secret-") && !out.stderr.contains("secret-"),
+            "{args:?} shows a token"
+        );
+        out
+    }
+
+    /// the tool, which sends the launcher's group named in the second file `$AGAIN` once more while `$AT` works
+    fn tool_stopped_again(&self) -> (PathBuf, PathBuf) {
+        let tool = self.0.base.join("again-tool");
+        script(
+            &tool,
+            &format!(
+                "#!/bin/bash\nif [ \"$4\" = \"$AT\" ] && group=$(cat \"$ARMED\" 2>/dev/null); then\n  \
+                 kill -s \"$AGAIN\" -- \"-$group\"\n  sleep 0.1\nfi\nexec '{TOOL}' \"$@\"\n"
+            ),
+        );
+        (tool, self.0.base.join("armed"))
+    }
+
+    /// the tool as it runs while a question is open: before the first removal another terminal ran `change`
+    fn changed_meanwhile(&self, change: &str) -> PathBuf {
+        let tool = self.0.base.join("meanwhile-tool");
+        script(
+            &tool,
+            &format!(
+                "#!/bin/sh\nif [ \"$4\" = remove ] && [ ! -e '{once}' ]; then\n  : >'{once}'\n  \
+                 '{TOOL}' \"$1\" \"$2\" \"$3\" {change} >/dev/null || exit 9\nfi\nexec '{TOOL}' \"$@\"\n",
+                once = shown(&self.0.base.join("changed"))
+            ),
+        );
+        tool
+    }
+
+    /// `login` stopped by this signal while its question waits: what it wrote to stderr. With `armed` the whole group
+    /// is stopped, and that file names it to the tool
+    #[cfg(target_os = "linux")]
+    fn stop_at_the_question(
+        &self,
+        signal: i32,
+        armed: Option<&Path>,
+        extra: &[(&str, &str)],
+    ) -> String {
+        use std::io::Read;
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let (master, slave) = pty();
+        let mut child = Command::new("bash")
+            .arg(launcher_path())
+            .arg("login")
+            .env_clear()
+            .envs(with(&self.0.env, extra))
+            .stdin(Stdio::from(slave))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let (mut said, mut byte) = (String::new(), [0]);
+        let mut from = child.stdout.take().unwrap();
+        while !said.ends_with("[y/N] ") {
+            assert_eq!(from.read(&mut byte).unwrap(), 1, "ended early: {said}");
+            said.push(byte[0] as char);
+        }
+        let group = child.id() as i32;
+        if let Some(armed) = armed {
+            write(armed, &group.to_string());
+        }
+        let to = if armed.is_none() { group } else { -group };
+        let mut told = String::new();
+        // SAFETY: a signal to the child started above or to the group it leads, and the end of its terminal
+        unsafe {
+            assert_eq!(libc::kill(to, signal), 0);
+            let mut errors = child.stderr.take().unwrap();
+            errors.read_to_string(&mut told).unwrap();
+            assert_eq!(child.wait().unwrap().signal(), Some(signal));
+            libc::close(master);
+        }
+        told
+    }
+
+    fn sign_in(&self, name: &[&str], login: &str) -> Out {
+        self.launch(None, &[&["login"][..], name].concat(), &[("AS", login)])
+    }
+
+    fn folders(&self) -> Vec<String> {
+        let mut found: Vec<String> = fs::read_dir(&self.0.state)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.starts_with('.'))
+            .collect();
+        found.sort();
+        found
+    }
+}
+
+fn holds(out: &Out, code: i32, texts: &[&str]) {
+    let all = format!("{}{}", out.stdout, out.stderr);
+    let missing: Vec<_> = texts.iter().filter(|t| !all.contains(**t)).collect();
+    assert!(
+        out.code == code && missing.is_empty(),
+        "missing {missing:?} in {out:?}"
+    );
+}
+
+#[test]
+fn launcher_default_moves_the_login() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    // an older version stored the pick without moving the login: it is offered all the same
+    write(&l.0.state.join(".default"), "work\n");
+    let before = l.files();
+    holds(
+        &l.launch(Some("q"), &["default"], &[]),
+        0,
+        &[
+            "Default now: wim@example.com",
+            "> wim@example.com, the default of ai-dev-team, not of plain claude",
+            "stays wim@example.com",
+        ],
+    );
+    holds(
+        &l.launch(None, &["default"], &[]),
+        64,
+        &["run it in a terminal"],
+    );
+    assert_eq!(before, l.files());
+
+    holds(
+        &l.launch(Some("\n"), &["default"], &[]),
+        0,
+        &[
+            "wim@example.com is now the default; ai-dev-team and plain claude start on it",
+            "an account of its own: ai-dev-team --account \"sue@example.com\"",
+        ],
+    );
+    assert_eq!(
+        (l.holders("wim"), l.holders("sue"), l.folders()),
+        (
+            vec!["default".into()],
+            vec!["sue".into()],
+            vec!["sue".into()]
+        )
+    );
+    assert_eq!(l.launch(None, &["hello"], &[]).code, 0);
+    assert_eq!(
+        l.launch(None, &["--account", "sue@example.com", "again"], &[])
+            .code,
+        0
+    );
+    assert_eq!(
+        l.0.log(),
+        [
+            "default|shared|hello".to_string(),
+            format!("sue|{}|again", shown(&l.0.state.join("sue")))
+        ]
+    );
+
+    let l = Logins::new().with_launcher().signed_out();
+    holds(
+        &l.launch(Some("\n"), &["default"], &[]),
+        0,
+        &[
+            "Default now: default (not signed in)",
+            "wim@example.com is now the default",
+        ],
+    );
+    assert_eq!(
+        (l.holders("wim"), l.folders()),
+        (vec!["default".into()], vec![])
+    );
+    fs::remove_file(l.0.home.join(".claude/.credentials.json")).unwrap();
+    holds(
+        &l.launch(Some("\n"), &["default"], &[]),
+        1,
+        &["no account is signed in"],
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn launcher_default_asks_before_sessions_change_account() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    let before = l.files();
+    {
+        let one = Session::start(&[("CLAUDE_CONFIG_DIR", &l.0.state.join("work"))]);
+        holds(
+            &l.launch(Some("\ny\n"), &["default"], &[]),
+            1,
+            &["wim@example.com is in use", "Close first", &one.pid()],
+        );
+    }
+    let shared = Session::start(&[("HOME", &l.0.home)]);
+    let asked = [
+        "they change to wim@example.com",
+        &format!("  Claude Code (process {})", shared.pid()),
+        "[y/N]",
+    ];
+    for typed in ["\nn\n", "\n\n"] {
+        let kept = l.launch(Some(typed), &["default"], &[]);
+        holds(&kept, 0, &asked);
+        holds(&kept, 0, &["the default stays sue@example.com"]);
+        assert_eq!(before, l.files());
+    }
+    holds(&l.launch(Some("\ny\n"), &["default"], &[]), 0, &asked);
+    assert_eq!(l.holders("wim"), ["default"]);
+}
+
+#[test]
+fn launcher_leaves_a_login_outside_a_file_alone() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    fs::remove_file(l.0.home.join(".claude/.credentials.json")).unwrap();
+    let keychain = |typed: Option<&str>, args: &[&str], login: &str| {
+        l.launch(typed, args, &[("KEYCHAIN", "1"), ("AS", login)])
+    };
+    holds(
+        &keychain(Some("\n"), &["default"], ""),
+        0,
+        &[
+            "wim@example.com is now the default",
+            "Plain claude keeps its login",
+            "/login",
+        ],
+    );
+    assert_eq!(
+        (l.holders("wim"), l.said(&["default"])),
+        (vec!["work".into()], "work".into())
+    );
+    let back = keychain(Some("\x1b[B\n"), &["default"], "");
+    holds(&back, 0, &["sue@example.com is now the default"]);
+    assert!(!back.stdout.contains("/login"), "{back:?}");
+    assert_eq!(l.said(&["default"]), "default");
+
+    let before = l.files();
+    holds(
+        &keychain(None, &["login"], "sue org new"),
+        1,
+        &["/login in claude"],
+    );
+    assert_eq!(before, l.files());
+    let other = keychain(None, &["login"], "tom org tom");
+    holds(
+        &other,
+        0,
+        &["tom@example.com is signed in", "ai-dev-team default"],
+    );
+    assert_eq!(l.holders("tom"), ["tom"]);
+}
+
+#[test]
+fn launcher_never_takes_an_account_folder_for_the_shared_one() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    let before = l.files();
+    let inside = shown(&l.0.state.join("work"));
+    for args in [["default"], ["login"]] {
+        let extra = [
+            ("CLAUDE_CONFIG_DIR", inside.as_str()),
+            ("AS", "tom org tom"),
+        ];
+        holds(
+            &l.launch(Some("\n"), &args, &extra),
+            1,
+            &["unset CLAUDE_CONFIG_DIR"],
+        );
+    }
+    assert_eq!(before, l.files());
+    assert!(l.0.log().is_empty(), "no browser sign-in began");
+}
+
+#[test]
+fn launcher_signs_the_signed_out_shared_folder_in() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher().signed_out();
+    write_json(
+        &l.0.state.join(".quota/default.json"),
+        &json!({"email": "old@example.com", "windows": []}),
+    );
+    // a key in the environment is no login of the folder
+    let out = l.launch(
+        None,
+        &["login", "My", "Work"],
+        &[("AS", "wim org new"), ("ANTHROPIC_API_KEY", "secret-env")],
+    );
+    holds(
+        &out,
+        0,
+        &[
+            "My Work is signed in, for plain claude too",
+            "--account \"My Work\"",
+        ],
+    );
+    assert_eq!(l.0.log(), ["login shared"]);
+    // the account that already held this login is dropped, so it is kept once
+    assert_eq!(
+        (l.holders("new"), l.holders("wim"), l.folders()),
+        (vec!["default".into()], vec![], vec![])
+    );
+    assert!(!l.0.state.join(".quota/default.json").exists());
+
+    let l = Logins::new().with_launcher().signed_out();
+    let before = l.files();
+    holds(&l.sign_in(&[], "refused"), 1, &["sign-in failed"]);
+    assert_eq!(before, l.files());
+}
+
+#[test]
+fn launcher_login_renews_the_shared_login() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    holds(
+        &l.sign_in(&[], "sue org new"),
+        0,
+        &["sue@example.com is signed in, for plain claude too"],
+    );
+    holds(
+        &l.sign_in(&["My", "Mail"], "sue org newer"),
+        0,
+        &["--account \"My Mail\""],
+    );
+    // by the name it has now
+    holds(
+        &l.sign_in(&["my mail"], "sue org newest"),
+        0,
+        &["My Mail is signed in, for plain claude too"],
+    );
+    assert_eq!(
+        (l.holders("newest"), l.holders("sue"), l.folders()),
+        (vec!["default".into()], vec![], vec!["work".into()])
+    );
+    assert_eq!(read_json(&l.0.global)["theme"], "dark");
+
+    // another login under the shared one's name: an account of its own, the name stays where it is
+    holds(
+        &l.sign_in(&["My Mail"], "sue org-2 second"),
+        0,
+        &[
+            "\"My Mail\" is another account",
+            "sue@example.com is signed in",
+            "ai-dev-team default",
+        ],
+    );
+    assert_eq!(
+        (l.holders("newest"), l.holders("second")),
+        (vec!["default".into()], vec!["sue".into()])
+    );
+    assert_eq!(l.said(&["name", "default"]), "My Mail");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn launcher_login_asks_before_it_renews_a_login_in_use() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    let _shared = Session::start(&[("HOME", &l.0.home)]);
+    let before = l.files();
+    let sign_in =
+        |typed: Option<&str>| l.launch(typed, &["login", "Mine"], &[("AS", "sue org new")]);
+    for typed in [None, Some("n\n")] {
+        holds(
+            &sign_in(typed),
+            1,
+            &["Claude Code (process", "the new login was dropped"],
+        );
+        assert_eq!(before, l.files());
+    }
+    holds(&sign_in(Some("y\n")), 0, &["Mine is signed in"]);
+    assert_eq!(
+        (l.holders("new"), l.holders("sue")),
+        (vec!["default".to_string()], vec![])
+    );
+}
+
+#[test]
+fn launcher_login_that_fails_leaves_nothing_behind() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    write_json(
+        &l.0.state.join(".quota/work.json"),
+        &json!({"email": "wim@example.com", "uuid": "wim", "windows": []}),
+    );
+    let mut before = l.files();
+    let work = l.0.state.join("work");
+    for login in ["refused", "cancelled"] {
+        holds(&l.sign_in(&[], login), 1, &["sign-in failed"]);
+        assert_eq!(before, l.files(), "{login}");
+        holds(&l.sign_in(&["work"], login), 1, &["sign-in failed"]);
+        assert_eq!(l.folders(), ["work"], "{login}");
+        // the account got its links to the shared folder; its login, mark and quota note are as they were
+        let after = l.files();
+        let lost: Vec<_> = before
+            .iter()
+            .filter(|(p, t)| after.get(*p) != Some(*t))
+            .collect();
+        assert!(
+            lost.is_empty() && after.contains_key(&work.join(".team-signed-in")),
+            "{lost:?}"
+        );
+        before = after;
+    }
+}
+
+#[test]
+fn launcher_refusals_change_nothing() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    let credential = l.0.home.join(".claude/.credentials.json");
+    fs::rename(&credential, l.0.home.join("elsewhere")).unwrap();
+    symlink(l.0.home.join("elsewhere"), &credential).unwrap();
+    let before = l.files();
+    holds(
+        &l.launch(Some("\n"), &["default"], &[]),
+        1,
+        &["is a link: nothing was moved"],
+    );
+    holds(
+        &l.sign_in(&[], "sue org new"),
+        1,
+        &["is a link: nothing was moved", "keeps the login it had"],
+    );
+    assert_eq!(before, l.files());
+}
+
+#[test]
+fn launcher_notes_the_account_it_runs() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    let notes = || {
+        fs::read_dir(l.0.state.join(".switch"))
+            .unwrap()
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                name.to_string_lossy().ends_with(".run.json")
+            })
+            .count()
+    };
+    for print in [&["x"][..], &["-p", "x"]] {
+        let out = l.launch(None, &[&["--account", "work"][..], print].concat(), &[]);
+        assert_eq!(out.code, 0, "{out:?}");
+        let note = l.0.base.join("log.note");
+        assert_eq!(read_json(&note), json!({"account": "work"}));
+        fs::remove_file(note).unwrap();
+        assert_eq!(notes(), 0);
+    }
+    // the account a switch names may be gone by the time its session ended
+    holds(
+        &l.launch(None, &["x"], &[("SWITCH_TO", "gone")]),
+        1,
+        &["no account gone", "ai-dev-team --resume abcd1234-aaaa"],
+    );
+    assert!(!l.0.state.join("gone").exists() && notes() == 0);
+}
+
+#[test]
+fn launcher_goes_on_after_a_stopped_change() {
+    let _beside = beside();
+    let l = stopped_halfway().with_launcher();
+    assert_eq!(l.launch(None, &["--account", "work", "x"], &[]).code, 0);
+    assert_eq!(l.0.log(), ["default|shared|x"]);
+
+    let l = stopped_halfway().with_launcher();
+    holds(
+        &l.launch(Some("q"), &["default"], &[]),
+        0,
+        &[
+            "finished: wim@example.com is now the login of plain claude",
+            "Default now: wim@example.com",
+            "> sue@example.com",
+        ],
+    );
+    assert_eq!(
+        (l.holders("wim"), l.holders("sue")),
+        (vec!["default".into()], vec!["sue".into()])
+    );
+}
+
+#[test]
+fn launcher_login_spares_the_login_an_undone_change_put_back() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    fs::rename(
+        l.0.home.join(".claude/.credentials.json"),
+        l.0.home.join("parked"),
+    )
+    .unwrap();
+    let undoing = l.0.base.join("undoing-tool");
+    script(
+        &undoing,
+        &format!(
+            "#!/bin/sh\nif [ \"$4\" = recover ]; then\n  \
+             [ ! -f \"$HOME/parked\" ] || mv \"$HOME/parked\" \"$HOME/.claude/.credentials.json\"\n  exit 0\nfi\n\
+             exec '{TOOL}' \"$@\"\n"
+        ),
+    );
+    let extra = [
+        ("AI_DEV_TEAM_TOOL", shown(&undoing)),
+        ("AS", "tom org tom".into()),
+    ];
+    let out = l.launch(
+        None,
+        &["login"],
+        &extra.each_ref().map(|(k, v)| (*k, &v[..])),
+    );
+    holds(&out, 0, &["tom@example.com is signed in"]);
+    assert!(!out.stdout.contains("cut off"), "{out:?}");
+    assert_eq!(
+        (l.holders("sue"), l.holders("tom")),
+        (vec!["default".into()], vec!["tom".into()])
+    );
+}
+
+#[test]
+fn launcher_tidy_stops_when_the_tool_refuses() {
+    let l = Logins::new().with_launcher();
+    let refusing = l.0.base.join("refusing-tool");
+    script(
+        &refusing,
+        "#!/bin/sh\necho 'ai-dev-team: unset CLAUDE_CONFIG_DIR first' >&2\nexit 1\n",
+    );
+    for args in [&["tidy"][..], &["tidy", "--yes"]] {
+        let out = l.launch(
+            Some("y\n"),
+            args,
+            &[("AI_DEV_TEAM_TOOL", &shown(&refusing))],
+        );
+        holds(&out, 1, &["unset CLAUDE_CONFIG_DIR"]);
+        assert_eq!(out.stdout, "");
+    }
+}
+
+#[test]
+fn launcher_tidy_keeps_a_folder_that_got_a_login_after_its_question() {
+    let _beside = beside();
+    let world = || {
+        let l = Logins::new().with_launcher();
+        l.account("copy", "sue", "org");
+        fs::create_dir_all(l.0.state.join("account-9")).unwrap();
+        l
+    };
+    for typed in [Some("y\n"), None] {
+        let l = world();
+        let tool = l.changed_meanwhile("adopt work");
+        let args: &[&str] = match typed {
+            Some(_) => &["tidy"],
+            None => &["tidy", "--yes"],
+        };
+        let out = l.launch(typed, args, &[("AI_DEV_TEAM_TOOL", &shown(&tool))]);
+        holds(
+            &out,
+            1,
+            &[
+                "[copy]: same Claude account as the shared login",
+                "copy was not removed",
+                "ai-dev-team: removed account-9",
+            ],
+        );
+        assert!(!out.stdout.contains("ai-dev-team: removed copy"), "{out:?}");
+        assert_eq!(
+            (l.holders("sue"), l.holders("wim"), l.folders()),
+            (
+                vec!["copy".to_string()],
+                vec!["default".to_string()],
+                vec!["copy".to_string()]
+            ),
+            "{out:?}"
+        );
+    }
+    let l = world();
+    let out = l.launch(None, &["tidy", "--yes"], &[]);
+    holds(
+        &out,
+        0,
+        &[
+            "ai-dev-team: removed copy",
+            "ai-dev-team: removed account-9",
+        ],
+    );
+    assert_eq!(
+        (l.holders("sue"), l.folders()),
+        (vec!["default".to_string()], vec!["work".to_string()])
+    );
+    // an older tool does not know the second argument: it removes nothing, and the launcher says so by its exit code
+    let l = world();
+    let old = l.0.base.join("old-tool");
+    script(
+        &old,
+        &format!(
+            "#!/bin/sh\nif [ \"$4\" = remove ] && [ $# -ne 5 ]; then echo 'usage: old' >&2; exit 64; fi\n\
+             exec '{TOOL}' \"$@\"\n"
+        ),
+    );
+    let out = l.launch(
+        None,
+        &["tidy", "--yes"],
+        &[("AI_DEV_TEAM_TOOL", &shown(&old))],
+    );
+    assert!(out.code == 1 && !out.stdout.contains("removed"), "{out:?}");
+    assert_eq!(l.holders("sue"), ["copy", "default"]);
+    assert_eq!(l.folders(), ["account-9", "copy", "work"]);
+}
+
+#[test]
+fn launcher_tidy_takes_its_exit_code_from_no_variable_of_the_caller() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    l.account("copy", "sue", "org");
+    fs::create_dir_all(l.0.state.join("account-9")).unwrap();
+    let out = l.launch(None, &["tidy", "--yes"], &[("stays", "7")]);
+    holds(
+        &out,
+        0,
+        &[
+            "ai-dev-team: removed copy",
+            "ai-dev-team: removed account-9",
+        ],
+    );
+    assert_eq!(l.folders(), ["work"]);
+}
+
+#[test]
+fn launcher_runs_with_an_older_tool() {
+    let l = Logins::new().with_launcher();
+    let old = l.0.base.join("old-tool");
+    script(
+        &old,
+        &format!(
+            "#!/bin/sh\ncase $4 in\n  hold | release | recover | absorb | adopt | shared-login | default-offers | default-check)\n    \
+             echo 'usage: old' >&2; exit 64 ;;\nesac\nexec '{TOOL}' \"$@\"\n"
+        ),
+    );
+    let old = shown(&old);
+    let extra = [("AI_DEV_TEAM_TOOL", old.as_str()), ("AS", "tom org tom")];
+    let started = l.launch(None, &["--account", "work", "x"], &extra);
+    assert!(
+        started.code == 0 && !started.stderr.contains("usage: old"),
+        "{started:?}"
+    );
+    let before = l.files();
+    for args in [["default"], ["login"]] {
+        let out = l.launch(Some("\n"), &args, &extra);
+        holds(&out, 1, &["ai-dev-team update"]);
+        assert!(!out.stderr.contains("usage: old"), "{out:?}");
+    }
+    assert_eq!(before, l.files());
+}
+
+#[test]
+fn launcher_starts_on_the_shared_login_without_an_account() {
+    let l = Logins::new().with_launcher();
+    fs::remove_file(l.0.state.join("work/.credentials.json")).unwrap();
+    fs::remove_file(l.0.state.join("work/.team-signed-in")).unwrap();
+    for stored in ["gone", "work"] {
+        for file in [".default", ".last"] {
+            write(&l.0.state.join(file), stored);
+        }
+        assert_eq!(l.launch(None, &[stored], &[]).code, 0);
+    }
+    fs::remove_dir_all(&l.0.state).unwrap();
+    assert_eq!(l.launch(None, &["none"], &[]).code, 0);
+    assert_eq!(
+        l.0.log(),
+        [
+            "default|shared|gone",
+            "default|shared|work",
+            "default|shared|none"
+        ]
+    );
+    holds(
+        &l.launch(None, &["list"], &[]),
+        0,
+        &["the shared login, the default"],
+    );
+}
+
+#[test]
+fn launcher_login_by_name_never_signs_over_another_login() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    l.account("cee", "cid", "org");
+    for (id, name) in [("work", "Work"), ("cee", "Cee"), ("default", "Mine")] {
+        l.said(&["rename", id, name]);
+    }
+    let work = l.0.state.join("work");
+    let own = || {
+        let mut files = l.files();
+        files.retain(|path, _| path.starts_with(&work));
+        files
+    };
+    let before = own();
+    for (login, new, holder, name) in [
+        ("sue org new-s", "new-s", "default", "Mine"),
+        ("cid org new-c", "new-c", "cee", "Cee"),
+        ("tom org new-t", "new-t", "tom", "tom@example.com"),
+    ] {
+        holds(
+            &l.sign_in(&["work"], login),
+            0,
+            &[
+                "\"work\" is another account and stays as it was",
+                &format!("{name} is signed in"),
+            ],
+        );
+        assert_eq!(l.holders(new), [holder]);
+        assert_eq!(l.said(&["name", holder]), name);
+        assert_eq!(before, own(), "{login}");
+    }
+    assert_eq!(l.folders(), ["cee", "tom", "work"]);
+
+    holds(
+        &l.sign_in(&["Work"], "wim org new-w"),
+        0,
+        &["Work is signed in", "--account \"Work\""],
+    );
+    assert_eq!(l.holders("new-w"), ["work"]);
+    assert!(l.holders("wim").is_empty());
+    assert_eq!(l.folders(), ["cee", "tom", "work"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn launcher_login_by_name_drops_only_the_new_login() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    l.said(&["rename", "work", "Work"]);
+    let sign_in =
+        |typed: Option<&str>| l.launch(typed, &["login", "Work"], &[("AS", "sue org new")]);
+    let dropped = ["the new login was dropped, plain claude keeps"];
+    let before = l.files();
+    {
+        let _shared = Session::start(&[("HOME", &l.0.home)]);
+        for typed in [None, Some("n\n")] {
+            holds(&sign_in(typed), 1, &dropped);
+            assert_eq!(before, l.files());
+        }
+    }
+    let credential = l.0.home.join(".claude/.credentials.json");
+    fs::rename(&credential, l.0.home.join("elsewhere")).unwrap();
+    symlink(l.0.home.join("elsewhere"), &credential).unwrap();
+    let before = l.files();
+    holds(&sign_in(None), 1, &dropped);
+    assert_eq!(before, l.files());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn launcher_login_of_a_signed_out_account_keeps_it_apart_from_the_shared_one() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    l.said(&["rename", "work", "Work"]);
+    l.said(&["rename", "default", "Mine"]);
+    let work = l.0.state.join("work");
+    let servers = json!({"mcpOAuth": {"tracker": {"accessToken": "kept"}}});
+    write_json(&work.join(".credentials.json"), &servers);
+    write_json(&work.join(".claude.json"), &json!({"theme": "light"}));
+    fs::remove_file(work.join(".team-signed-in")).unwrap();
+    let own = || {
+        let mut files = l.files();
+        files.retain(|path, _| path.starts_with(&work));
+        files
+    };
+    let before = own();
+    let signed_out = |holder: &str| {
+        assert_eq!(l.holders(holder), ["default"]);
+        assert_eq!(l.folders(), ["work"]);
+        assert_eq!(l.said(&["name", "work"]), "Work");
+        assert_eq!(l.said(&["name", "default"]), "Mine");
+        assert_eq!(before, own());
+    };
+    for login in ["refused", "cancelled"] {
+        holds(&l.sign_in(&["Work"], login), 1, &["sign-in failed"]);
+        signed_out("sue");
+    }
+    {
+        let _shared = Session::start(&[("HOME", &l.0.home)]);
+        let out = l.sign_in(&["Work"], "sue org new");
+        holds(&out, 1, &["the new login was dropped"]);
+        signed_out("sue");
+        assert!(l.holders("new").is_empty());
+    }
+    holds(
+        &l.sign_in(&["Work"], "sue org new"),
+        0,
+        &["\"Work\" is another account", "Mine is signed in"],
+    );
+    signed_out("new");
+
+    let out = l.sign_in(&["Work"], "tom org tom");
+    holds(&out, 0, &["Work is signed in"]);
+    assert_eq!(
+        (l.holders("tom"), l.folders()),
+        (l.folders(), vec!["work".into()])
+    );
+    let credential = read_json(&work.join(".credentials.json"));
+    assert_eq!(credential["mcpOAuth"], servers["mcpOAuth"]);
+    let config = read_json(&work.join(".claude.json"));
+    assert_eq!(config["theme"], "light");
+    assert_eq!(config["oauthAccount"]["accountUuid"], "tom");
+}
+
+/// a keychain keeps a login by its folder, so it is signed in where it stays
+#[test]
+fn launcher_login_of_a_signed_out_account_in_a_keychain_stays_in_its_folder() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher().signed_out();
+    l.said(&["rename", "work", "Work"]);
+    let work = l.0.state.join("work");
+    fs::remove_file(work.join(".credentials.json")).unwrap();
+    let keys = l.0.base.join("keys");
+    write(&keys, &format!("{}\n", shown(&l.0.home.join(".claude"))));
+    write_json(
+        &l.0.global,
+        &json!({"oauthAccount": account_keys("sue", "org")}),
+    );
+    let sign_in = |login: &str| {
+        let env = [("AS", login), ("KEYS", &shown(&keys))];
+        l.launch(None, &["login", "Work"], &env)
+    };
+    holds(&sign_in("tom org tom"), 0, &["Work is signed in"]);
+    assert_eq!(l.folders(), ["work"]);
+    assert_eq!(lines(&keys)[1..], [shown(&work)]);
+
+    write(&keys, &format!("{}\n", shown(&l.0.home.join(".claude"))));
+    let out = sign_in("sue org sue");
+    holds(&out, 1, &["now signed in to the Claude account of plain"]);
+    assert_eq!(l.folders(), ["work"]);
+    assert_eq!(lines(&keys)[1..], [shown(&work)]);
+}
+
+/// bash can lose a TERM to a child it has just forked, so the launcher may not count on it
+#[test]
+fn launcher_ends_with_claude_when_its_limit_watcher_misses_a_term() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    let (deaf, claude) = (l.0.base.join("deaf-tool"), l.0.base.join("brief-claude"));
+    script(
+        &deaf,
+        &format!(
+            "#!/bin/bash\nif [ \"$4\" = watch-limit ]; then\n  trap '' TERM\n  echo $$ > \"$LOG.watcher\"\n  \
+             exec sleep 20\nfi\nexec '{TOOL}' \"$@\"\n"
+        ),
+    );
+    script(
+        &claude,
+        "#!/bin/bash\nuntil [ -s \"$LOG.watcher\" ]; do sleep 0.1; done\n",
+    );
+    let began = Instant::now();
+    let out = l.launch(
+        None,
+        &["--account", "default", "x"],
+        &[
+            ("AI_DEV_TEAM_TOOL", &shown(&deaf)),
+            ("AI_DEV_TEAM_BIN", &shown(&claude)),
+        ],
+    );
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(began.elapsed() < Duration::from_secs(15), "it waited");
+    let watcher = lines(&l.0.base.join("log.watcher")).remove(0);
+    assert!(!runs(&watcher), "the watcher is left behind");
+}
+
+fn runs(pid: &str) -> bool {
+    let ps = Command::new("ps").args(["-o", "stat=", "-p", pid]).output();
+    let state = String::from_utf8(ps.unwrap().stdout).unwrap();
+    !matches!(state.trim().chars().next(), None | Some('Z'))
+}
+
+#[test]
+fn launcher_that_is_killed_leaves_no_switch_watcher() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    let claude = l.0.base.join("slow-claude");
+    script(&claude, "#!/bin/bash\necho up >> \"$LOG\"\nexec sleep 5\n");
+    let env = with(&l.0.env, &[("AI_DEV_TEAM_BIN", &shown(&claude))]);
+    let mut launcher = Command::new("bash")
+        .arg(launcher_path())
+        .args(["--account", "default", "x"])
+        .env_clear()
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = |done: &dyn Fn() -> bool| {
+        let began = Instant::now();
+        while !done() && began.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        done()
+    };
+    assert!(until(&|| !l.0.log().is_empty()));
+    let found = Command::new("pgrep")
+        .args([
+            "-P",
+            &launcher.id().to_string(),
+            "-f",
+            "scripts/ai-dev-team",
+        ])
+        .output()
+        .unwrap();
+    let watcher = String::from_utf8(found.stdout).unwrap().trim().to_string();
+    assert!(runs(&watcher), "one watcher: {watcher:?}");
+    launcher.kill().unwrap();
+    launcher.wait().unwrap();
+    assert!(until(&|| !runs(&watcher)), "{watcher} is left behind");
+}
+
+#[test]
+fn launcher_login_by_name_leaves_a_login_outside_a_file_alone() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    fs::remove_file(l.0.state.join("work/.credentials.json")).unwrap();
+    let before = l.files();
+    let out = l.launch(
+        None,
+        &["login", "work"],
+        &[("KEYCHAIN", "1"), ("AS", "sue org new")],
+    );
+    holds(
+        &out,
+        1,
+        &["not in a credential file", "--account \"", "/login"],
+    );
+    assert_eq!(before, l.files());
+    assert!(l.0.log().is_empty(), "no browser sign-in began");
+}
+
+/// a login of sue at the launcher's question while another terminal makes work the default: sue's account moves into
+/// the new folder, which then holds its only login
+#[cfg(target_os = "linux")]
+fn at_the_question() -> (Logins, Session, String) {
+    let l = Logins::new().with_launcher();
+    let shared = Session::start(&[("HOME", &l.0.home)]);
+    let tool = shown(&l.changed_meanwhile("adopt work"));
+    (l, shared, tool)
+}
+
+#[cfg(target_os = "linux")]
+fn keeps_the_only_login(l: &Logins, said: &str) {
+    assert_eq!(l.holders("sue"), ["account-1"], "{said}");
+    assert_eq!(l.holders("wim"), ["default"], "{said}");
+    assert!(
+        said.contains("account-1 was not removed") && said.contains("the folder account-1 stays"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("was dropped") && !said.contains("keeps"),
+        "{said}"
+    );
+    assert!(l.said(&["show"]).contains("sue@example.com"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn launcher_login_keeps_the_only_login_of_its_account_at_a_no() {
+    let _beside = beside();
+    for typed in [Some("n\n"), None] {
+        let (l, _shared, tool) = at_the_question();
+        let extra = [("AS", "sue org new"), ("AI_DEV_TEAM_TOOL", tool.as_str())];
+        let out = l.launch(typed, &["login"], &extra);
+        holds(&out, 1, &["Claude Code (process"]);
+        keeps_the_only_login(&l, &out.stderr);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn launcher_login_keeps_the_only_login_of_its_account_at_a_stop() {
+    let _beside = beside();
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        let (l, _shared, tool) = at_the_question();
+        let extra = [("AS", "sue org new"), ("AI_DEV_TEAM_TOOL", tool.as_str())];
+        let said = l.stop_at_the_question(signal, None, &extra);
+        keeps_the_only_login(&l, &said);
+    }
+}
+
+/// the browser gave a login back, and the sign-in ends before `settle`
+#[test]
+fn launcher_login_that_ends_early_drops_only_a_login_that_is_held_elsewhere() {
+    let _beside = beside();
+    for (user, stays) in [("tom", true), ("wim", true), ("sue", false)] {
+        let l = Logins::new().with_launcher();
+        let ending = l.0.base.join("ending-claude");
+        script(
+            &ending,
+            &format!(
+                "#!/bin/sh\n'{}' \"$@\"\ncode=$?\n[ \"$1 $2\" != 'auth login' ] || exit 1\nexit $code\n",
+                l.0.env["AI_DEV_TEAM_BIN"]
+            ),
+        );
+        let (before, login) = (l.files(), format!("{user} org new"));
+        let extra = [("AS", &login[..]), ("AI_DEV_TEAM_BIN", &shown(&ending))];
+        let out = l.launch(None, &["login"], &extra);
+        holds(&out, 1, &["sign-in failed"]);
+        let dropped = "the new login was dropped, plain claude keeps the login it had";
+        assert_eq!(out.stderr.contains(dropped), !stays, "{out:?}");
+        if stays {
+            holds(&out, 1, &["account-1 was not removed", "account-1 stays"]);
+            assert_eq!(l.holders("new"), ["account-1"], "{out:?}");
+            assert_eq!(l.holders("sue"), ["default"]);
+        } else {
+            assert_eq!(before, l.files(), "{out:?}");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn launcher_login_with_a_tool_that_cannot_drop_deletes_nothing() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    let _shared = Session::start(&[("HOME", &l.0.home)]);
+    let old = l.0.base.join("old-tool");
+    script(
+        &old,
+        &format!(
+            "#!/bin/sh\nif [ \"$4\" = remove ] && [ $# -gt 5 ]; then echo 'usage: old' >&2; exit 64; fi\n\
+             exec '{TOOL}' \"$@\"\n"
+        ),
+    );
+    let extra = [("AS", "sue org new"), ("AI_DEV_TEAM_TOOL", &shown(&old))];
+    let out = l.launch(Some("n\n"), &["login"], &extra);
+    holds(
+        &out,
+        1,
+        &["ai-dev-team update", "the folder account-1 stays"],
+    );
+    assert!(
+        !out.stderr.contains("was dropped") && !out.stderr.contains("usage: old"),
+        "{out:?}"
+    );
+    assert_eq!(l.holders("new"), ["account-1"]);
+    assert_eq!(l.holders("sue"), ["default"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn launcher_login_stopped_at_the_question_leaves_nothing_behind() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    let _shared = Session::start(&[("HOME", &l.0.home)]);
+    let (tool, armed) = l.tool_stopped_again();
+    let masks = l.0.base.join("masks");
+    let before = l.files();
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        for again in ["", "INT", "TERM", "HUP"] {
+            let extra = [
+                ("AS", "sue org new".to_string()),
+                ("AI_DEV_TEAM_TOOL", shown(&tool)),
+                ("ARMED", shown(&armed)),
+                ("AT", "remove".into()),
+                ("AGAIN", again.into()),
+                ("MASKS", shown(&masks)),
+            ];
+            let armed_now = (!again.is_empty()).then_some(armed.as_path());
+            let extra = extra.each_ref().map(|(k, v)| (*k, &v[..]));
+            let said = l.stop_at_the_question(signal, armed_now, &extra);
+            assert!(said.contains("the new login was dropped"), "{said}");
+            let _ = fs::remove_file(&armed);
+            assert_eq!(before, l.files(), "signal {signal}, then {again:?}");
+        }
+    }
+    let stops = |status: String| -> Vec<u64> {
+        let masks = status.lines().filter_map(|l| l.strip_prefix("SigIgn:"));
+        masks
+            .map(|m| u64::from_str_radix(m.trim(), 16).unwrap() & 0x4003)
+            .collect()
+    };
+    let own = stops(fs::read_to_string("/proc/self/status").unwrap());
+    let seen = stops(fs::read_to_string(&masks).unwrap());
+    assert!(
+        seen.len() >= 24 && seen.iter().all(|m| *m == own[0]),
+        "Claude Code started with HUP, INT or TERM ignored: {seen:?}"
+    );
+}
+
+#[test]
+fn launcher_that_is_stopped_twice_leaves_no_run_note() {
+    use std::os::unix::process::CommandExt;
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    let claude = l.0.base.join("slow-claude");
+    script(&claude, "#!/bin/bash\necho up >> \"$LOG\"\nexec sleep 5\n");
+    let (tool, armed) = l.tool_stopped_again();
+    for signal in ["INT", "TERM", "HUP"] {
+        let extra = [
+            ("AI_DEV_TEAM_BIN", shown(&claude)),
+            ("AI_DEV_TEAM_TOOL", shown(&tool)),
+            ("ARMED", shown(&armed)),
+            ("AT", "release".into()),
+            ("AGAIN", signal.into()),
+        ];
+        let mut launcher = Command::new("bash")
+            .arg(launcher_path())
+            .args(["--account", "default", "x"])
+            .env_clear()
+            .envs(with(&l.0.env, &extra.each_ref().map(|(k, v)| (*k, &v[..]))))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let began = Instant::now();
+        while l.0.log().is_empty() && began.elapsed() < Duration::from_secs(20) {
+            sleep(Duration::from_millis(50));
+        }
+        let group = launcher.id().to_string();
+        let note = l.0.state.join(format!(".switch/{group}.run.json"));
+        assert!(note.exists(), "{signal}: the launcher runs");
+        write(&armed, &group);
+        let sent = Command::new("kill")
+            .args(["-s", signal, "--", &format!("-{group}")])
+            .status();
+        assert!(sent.unwrap().success());
+        launcher.wait().unwrap();
+        assert!(!note.exists(), "{signal}: the run note stays");
+        fs::remove_file(&armed).unwrap();
+        fs::remove_file(l.0.base.join("log")).unwrap();
+    }
+}
+
+#[test]
+fn launcher_restart_waits_for_a_busy_change() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    // the second `hold` meets a change that runs; each one notes what it was asked and the run note it found
+    let busy = l.0.base.join("busy-tool");
+    script(
+        &busy,
+        &format!(
+            "#!/bin/bash\nif [ \"$4\" = hold ]; then\n  \
+             echo \"$5 $(cat \"$2\"/.switch/*.run.json 2>/dev/null | tr -d ' \\n')\" >> \"$LOG.holds\"\n  \
+             if [ \"$(wc -l < \"$LOG.holds\")\" = 2 ]; then echo 'ai-dev-team: another change runs' >&2; exit 1; fi\nfi\n\
+             exec '{TOOL}' \"$@\"\n"
+        ),
+    );
+    let out = l.launch(
+        None,
+        &["--account", "work", "x"],
+        &[
+            ("AI_DEV_TEAM_TOOL", &shown(&busy)),
+            ("SWITCH_TO", "default"),
+            ("SWITCH_ONCE", "1"),
+        ],
+    );
+    holds(&out, 0, &["another change runs", "trying again"]);
+    let work = shown(&l.0.state.join("work"));
+    assert_eq!(
+        l.0.log(),
+        [
+            format!("work|{work}|x"),
+            "default|shared|--resume abcd1234-aaaa".into()
+        ]
+    );
+    // the restart keeps the note of the account it ran until the new one takes its place
+    let kept = "default {\"account\":\"work\"}";
+    assert_eq!(lines(&l.0.base.join("log.holds")), ["work ", kept, kept]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn launcher_login_tells_which_dropped_login_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    let stuck = l.0.state.join("account-1/stuck");
+    let told = [
+        "the folder account-1 stays, with the login it may hold",
+        "ai-dev-team tidy removes it once no login is lost with it",
+    ];
+    for (login, said) in [
+        ("refused", "sign-in failed"),
+        ("sue org new", "Claude Code (process"),
+    ] {
+        let before = l.files();
+        let out = {
+            let _shared = Session::start(&[("HOME", &l.0.home)]);
+            l.launch(None, &["login"], &[("AS", login), ("STUCK", "1")])
+        };
+        holds(&out, 1, &[said]);
+        assert!(told.iter().all(|t| out.stderr.contains(t)), "{out:?}");
+        assert_eq!(l.folders(), ["account-1", "work"]);
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o700)).unwrap();
+        let out = l.launch(None, &["tidy", "--yes"], &[]);
+        holds(&out, 0, &["removed account-1"]);
+        assert_eq!((before, l.folders()), (l.files(), vec!["work".into()]));
+    }
+}
+
+/// `new-id` makes the folder: a stop that comes while it does so still finds nobody to remove it
+#[test]
+fn launcher_login_stopped_while_its_folder_is_made_leaves_none() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    let stopped = l.0.base.join("stopped-tool");
+    script(
+        &stopped,
+        &format!(
+            "#!/bin/bash\n[ \"$4\" = new-id ] || exec '{TOOL}' \"$@\"\nmkdir -p \"$2/account-1\"\n\
+             over=$(ps -o ppid= -p $PPID | tr -d ' ')\n\
+             [ \"$(ps -o comm= -p $over)\" != bash ] || kill -s $STOP $over\n\
+             kill -s $STOP $PPID $$\necho account-1\n"
+        ),
+    );
+    let before = l.files();
+    for stop in ["INT", "TERM", "HUP"] {
+        let extra = [
+            ("AI_DEV_TEAM_TOOL", shown(&stopped)),
+            ("AS", "tom org tom".into()),
+            ("STOP", stop.into()),
+        ];
+        let out = l.launch(
+            None,
+            &["login"],
+            &extra.each_ref().map(|(k, v)| (*k, &v[..])),
+        );
+        assert_ne!(out.code, 0, "{stop} {out:?}");
+        assert!(l.0.log().is_empty(), "no browser sign-in began");
+        assert_eq!((&before, l.folders()), (&l.files(), vec!["work".into()]));
+    }
+}
+
+#[test]
+fn launcher_login_that_the_tool_does_not_settle_is_no_success() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    let refusing = l.0.base.join("refusing-tool");
+    script(
+        &refusing,
+        &format!(
+            "#!/bin/sh\nif [ \"$4\" = settle ]; then\n  echo 'ai-dev-team: it cannot move' >&2\n  exit 1\nfi\n\
+             exec '{TOOL}' \"$@\"\n"
+        ),
+    );
+    let out = l.launch(
+        None,
+        &["login", "Tom"],
+        &[
+            ("AI_DEV_TEAM_TOOL", &shown(&refusing)),
+            ("AS", "tom org tom"),
+        ],
+    );
+    holds(
+        &out,
+        1,
+        &["it cannot move", "the login stays in the folder account-1"],
+    );
+    assert_eq!(out.stdout, "");
+    assert_eq!(l.holders("tom"), ["account-1"]);
+    assert!(!l.0.state.join(".names.json").exists());
+}
+
+/// a keychain keeps a login by its folder: moving or removing the folder would lose it
+#[test]
+fn launcher_login_that_lands_in_a_keychain_stays_in_the_new_folder() {
+    let _beside = beside();
+    let l = Logins::new().with_launcher();
+    l.said(&["rename", "work", "Work"]);
+    let work = l.0.state.join("work");
+    fs::remove_file(work.join(".credentials.json")).unwrap();
+    fs::remove_file(work.join(".team-signed-in")).unwrap();
+    let keys = l.0.base.join("keys");
+    let sign_in = |name: &str, login: &str| {
+        let env = [("AS", login), ("KEYS", &shown(&keys))];
+        l.launch(None, &["login", name], &env)
+    };
+    let new = l.0.state.join("account-1");
+    holds(&sign_in("Tom", "tom org tom"), 0, &["Tom is signed in"]);
+    assert_eq!(l.folders(), ["account-1", "work"]);
+    assert_eq!(l.said(&["name", "account-1"]), "Tom");
+
+    for (name, login) in [("Work", "ann org ann"), ("Again", "tom org tom")] {
+        let out = sign_in(name, login);
+        holds(&out, 1, &["the login stays in the folder account-"]);
+        assert!(!out.stdout.contains("is signed in"), "{out:?}");
+    }
+    assert_eq!(l.folders(), ["account-1", "account-2", "account-3", "work"]);
+    assert_eq!(lines(&keys)[0], shown(&new));
 }

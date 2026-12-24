@@ -127,7 +127,7 @@ function Initialize-Account([string]$Name) {
   # the shared folders exist before they are linked, and one Claude Code made here while it was missing joins it
   Invoke-Names merge-shared $dir $Shared | Out-Null
   foreach ($entry in Get-ChildItem -Force -LiteralPath $Shared -ErrorAction SilentlyContinue) {
-    if ($entry.Name -in @('.credentials.json', '.claude.json') -or $entry.Name -like '.claude.json.*') { continue }
+    if ($entry.Name -match '^\.(credentials|claude)\.json(\..*)?$') { continue }
     $target = Join-Path $dir $entry.Name
     # Test-Path follows a link: a dead one (its shared entry was removed) would read as missing and stop New-Item
     $there = Get-Item -Force -LiteralPath $target -ErrorAction SilentlyContinue
@@ -146,6 +146,7 @@ function Initialize-Account([string]$Name) {
   if (-not (Test-Path -LiteralPath $config)) {
     # the shared global config without its sign-in, so the account starts signed out of the shared login
     Invoke-Names copy-config $Global $config | Out-Null
+    if ($script:NamesCode -ne 0) { Fail "cannot prepare $dir" 1 }
   }
   return $dir
 }
@@ -162,6 +163,82 @@ function Test-SignedIn([string]$Name) {
     return $true
   }
   return $false
+}
+
+# an older tool answers `hold` with exit 64 and its whole usage text; `release` changes nothing in a newer one, and
+# no launcher has the process id 0
+function Test-NewTool {
+  Invoke-Quiet $Tool @('accounts', $State, $Global, 'release', '0') | Out-Null
+  return $LASTEXITCODE -eq 0
+}
+
+# whether Claude Code finds a login in the folder, without the variables that sign it in by themselves
+function Test-LoggedIn([string]$ConfigDir) {
+  $kept = @{}
+  foreach ($key in 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN') {
+    $value = [Environment]::GetEnvironmentVariable($key)
+    if ($value) { $kept[$key] = $value; Remove-Item "Env:$key" }
+  }
+  Set-Config $ConfigDir
+  try { $status = (Invoke-Quiet $Bin @('auth', 'status', '--json')) -join "`n" }
+  finally {
+    Set-Config $OrigConfig
+    foreach ($key in $kept.Keys) { Set-Item "Env:$key" $kept[$key] }
+  }
+  return $status -match '"loggedIn":\s*true'
+}
+
+# the tool only sees files, so its `none` is asked of Claude Code too
+function Get-SharedKind {
+  $where = [string](Invoke-Names shared-login)
+  if ($script:NamesCode -ne 0) { exit 1 }
+  if ($where -eq 'none' -and (Test-LoggedIn $OrigConfig)) { return 'keychain' }
+  return $where
+}
+
+function New-AccountId {
+  $id = [string](Invoke-Names new-id)
+  if ($script:NamesCode -ne 0 -or -not $id) { Fail 'cannot pick an id' 1 }
+  return $id
+}
+
+# a change of the default account keeps `hold` waiting for seconds only: the start of an unattended conversation is
+# tried again
+function Get-Held {
+  for ($left = 3; ; $left--) {
+    $held = [string](Invoke-Names hold $account $PID)
+    if ($script:NamesCode -eq 0) { return $held }
+    if ($left -eq 0 -or ($account -ne 'default' -and -not (Test-Path -LiteralPath (Join-Path $State $account)))) { return '' }
+    [Console]::Error.WriteLine('ai-dev-team: trying again in 3 seconds')
+    Start-Sleep -Seconds 3
+  }
+}
+
+function Open-Shared {
+  if (-not (Test-NewTool)) { Fail "the plugin's tool is older than this launcher: ai-dev-team update" 1 }
+  # `recover` may also undo the change, and says nothing then: either way the shared login is only known after it
+  $moved = [string](Invoke-Names recover)
+  if ($script:NamesCode -ne 0) { exit 1 }
+  $where = Get-SharedKind
+  if ($moved) { Write-Host "ai-dev-team: a change that was cut off is finished: $moved is now the login of plain claude" }
+  return $where
+}
+
+function Test-Agreed([string]$Becomes, [string[]]$Checked) {
+  # the first line of the check is its verdict, the live sessions follow
+  $sessions = @($Checked | Select-Object -Skip 1 | Where-Object { $_ })
+  if ($sessions.Count -eq 0) { return $true }
+  Write-Host "These sessions use the login of plain claude; ${Becomes}:"
+  foreach ($line in $sessions) { Write-Host "  $line" }
+  if ([Console]::IsInputRedirected) {
+    [Console]::Error.WriteLine('ai-dev-team: close them, or run this in a terminal to agree')
+    return $false
+  }
+  return (Read-Host 'Go on? [y/N]') -in 'y', 'yes'
+}
+
+function Get-ParkedText([string]$Parked) {
+  if ($Parked) { "The login that was there is now an account of its own: ai-dev-team --account `"$([string](Invoke-Names name $Parked))`"" }
 }
 
 # Select-FromMenu <lines>: draw the lines, move with the arrow keys (or k/j), return the index Enter picks, -1 on q or
@@ -214,12 +291,16 @@ usage: ai-dev-team [--account <account>] [claude options...]   run Claude Code o
                                               one run last, else the default account, at first the shared login;
                                               when it is at 90% or more of its 5h or 7d quota and others have
                                               room, a menu lists them, best first)
-       ai-dev-team default                    pick the default account from the signed-in ones (also the next start)
+       ai-dev-team default                    pick the default account from the signed-in ones: its login moves into
+                                              ~/.claude, so plain claude uses it too, and the login that was there
+                                              becomes an account of its own
        ai-dev-team update                     update the ai-dev-team plugin (and this launcher) now
-       ai-dev-team login [<name>]             sign an account in (the browser opens); without a name it is named by
-                                              its Claude e-mail; with the name of an existing account, or as a Claude
-                                              account a folder already holds, sign that one in again (the
-                                              shared login's Claude account keeps no folder: --account default)
+       ai-dev-team login [<name>]             sign an account in (the browser opens); while ~/.claude holds no login,
+                                              the new one goes there; without a name it is named by its Claude
+                                              e-mail; with the name of an existing account, or as a Claude account
+                                              that is signed in already (also in ~/.claude), sign that one in again;
+                                              an account whose login is in a keychain is signed in again with
+                                              /login inside it (ai-dev-team --account <name>)
        ai-dev-team list                       the accounts and whether each is signed in ([id] beside a name
                                               two accounts share)
        ai-dev-team tidy [--yes]               remove folders that repeat another folder's or the shared login's
@@ -238,7 +319,9 @@ rename <name>, auto on|off).
   'tidy' {
     # folders that repeat another folder's Claude account, or were never signed in
     $ids = New-Object System.Collections.Generic.List[string]
-    foreach ($row in @(Invoke-Names extras)) {
+    $rows = @(Invoke-Names extras)
+    if ($script:NamesCode -ne 0) { exit 1 }
+    foreach ($row in $rows) {
       if (-not $row) { continue }
       $id, $name, $why = ([string]$row).Split([char]0x1f)
       $ids.Add($id)
@@ -250,68 +333,157 @@ rename <name>, auto on|off).
       $answer = Read-Host "Remove these $($ids.Count) account folders and their logins? [y/N]"
       if ($answer -notin 'y', 'Y', 'yes') { 'ai-dev-team: nothing removed'; exit 0 }
     }
+    $stays = 0
     foreach ($id in $ids) {
-      Invoke-Names remove $id | Out-Null
-      if ($script:NamesCode -eq 0) { "ai-dev-team: removed $id" }
+      Invoke-Names remove $id extra | Out-Null
+      if ($script:NamesCode -eq 0) { "ai-dev-team: removed $id" } else { $stays = 1 }
     }
-    exit 0
+    exit $stays
   }
   # a quoted 'default' label could be read as the switch's default clause
   { $_ -eq 'default' } {
     if ($argv.Count -ne 1) { Fail 'usage: ai-dev-team default (then pick from the list)' }
+    $kind = Open-Shared
     $current = [string](Invoke-Names default)
     $now = [string](Invoke-Names name $current)
+    if ($current -eq 'default' -and $kind -eq 'none') { $now += ' (not signed in)' }
     $ids = New-Object System.Collections.Generic.List[string]
     $lines = New-Object System.Collections.Generic.List[string]
-    foreach ($row in @(Invoke-Names list)) {
-      $id, $name, $email, $signed, $chosen = ([string]$row).Split([char]0x1f)
-      if ($signed -ne 'yes' -or $id -eq $current) { continue }
+    foreach ($row in @(Invoke-Names default-offers $kind)) {
+      $id, $name, $email = ([string]$row).Split([char]0x1f)
       $line = $name
       if ($email -and $email -ne $name) { $line += " ($email)" }
       if ($id -eq 'default') { $line += ' ' + [char]::ConvertFromUtf32(0x2B50) + ', the shared login' }
+      if ($id -eq $current) { $line += ', the default of ai-dev-team, not of plain claude' }
       $ids.Add($id)
       $lines.Add($line)
     }
-    if ($ids.Count -eq 0) { Fail "$now is the only signed-in account and already the default; sign another one in first: ai-dev-team login" 1 }
+    if ($ids.Count -eq 0) {
+      if ($kind -eq 'none') { Fail 'no account is signed in; sign one in first: ai-dev-team login' 1 }
+      Fail "$now is the only signed-in account and already the default; sign another one in first: ai-dev-team login" 1
+    }
     if ([Console]::IsInputRedirected) { Fail 'ai-dev-team default asks you to pick from a list: run it in a terminal' }
     "Default now: $now"
     "Pick the new default: " + [char]0x2191 + '/' + [char]0x2193 + ' moves, Enter picks, q or Esc cancels'
     $pick = Select-FromMenu @($lines)
     if ($pick -lt 0) { "ai-dev-team: the default stays $now"; exit 0 }
     $id = $ids[$pick]
-    Invoke-Names set-default $id | Out-Null
-    if ($script:NamesCode -ne 0) { Fail 'cannot save the default' 1 }
-    "ai-dev-team: $([string](Invoke-Names name $id)) is now the default; ai-dev-team starts on it"
+    $name = [string](Invoke-Names name $id)
+    $checked = @('keep')
+    if ($id -ne 'default') {
+      $checked = @(Invoke-Names default-check $id $kind)
+      if ($script:NamesCode -ne 0) { exit 1 }
+    }
+    if ($checked[0] -ne 'move') {
+      Invoke-Names set-default $id | Out-Null
+      if ($script:NamesCode -ne 0) { Fail 'cannot save the default' 1 }
+      "ai-dev-team: $name is now the default; ai-dev-team starts on it"
+      if ($id -ne 'default') {
+        'Plain claude keeps its login, since one of the two is not in a credential file. To change it: /login in claude'
+      }
+      exit 0
+    }
+    if (-not (Test-Agreed "they change to $name" $checked)) { "ai-dev-team: the default stays $now"; exit 0 }
+    $parked = [string](Invoke-Names adopt $id)
+    if ($script:NamesCode -ne 0) { exit 1 }
+    "ai-dev-team: $name is now the default; ai-dev-team and plain claude start on it"
+    Get-ParkedText $parked
     exit 0
   }
   'login' {
     $label = $tail
-    $id = if ($label) { [string](Invoke-Names resolve $label) } else { '' }
-    if ($id -eq 'default') { Fail 'the shared login is signed in with claude itself (/login), not here' }
-    if (-not $id) { $id = [string](Invoke-Names new-id) }
-    $dir = Initialize-Account $id
-    Remove-Item -Force -LiteralPath (Join-Path $dir $Mark) -ErrorAction SilentlyContinue
-    # the note names the account by its previous login until a session on the new one writes it
-    Remove-Item -Force -LiteralPath (Join-Path $State ".quota\$id.json") -ErrorAction SilentlyContinue
-    [Console]::Error.WriteLine('ai-dev-team: signing in; finish it in the browser.')
-    Set-Config $dir
-    & $Bin auth login
-    $code = $LASTEXITCODE
-    Set-Config $OrigConfig
-    if ($code -ne 0) { Fail 'sign-in failed' 1 }
-    if (-not (Test-SignedIn $id)) { Fail 'still not signed in' 1 }
-    if ($id -like 'account-*') { $id = [string](Invoke-Names settle $id) }
-    # the shared login's Claude account keeps no folder of its own: the tool removed the new one
-    if ($id -eq 'default') {
-      Fail ('that is the Claude account of the shared login (' + [char]::ConvertFromUtf32(0x2B50) +
-        '): no second folder is kept; start it with: ai-dev-team --account default') 1
+    $kind = Open-Shared
+    if ($kind -eq 'none') {
+      [Console]::Error.WriteLine('ai-dev-team: signing in, for plain claude too; finish it in the browser.')
+      & $Bin auth login
+      if ($LASTEXITCODE -ne 0) { Fail 'sign-in failed' 1 }
+      $kind = Get-SharedKind
+      if ($kind -eq 'none') { Fail 'still not signed in' 1 }
+      # the note names the account by its previous login until a session on the new one writes it
+      Remove-Item -Force -LiteralPath (Join-Path $State '.quota\default.json') -ErrorAction SilentlyContinue
+      Invoke-Names absorb | Out-Null
+      $id = 'default'
+    } else {
+      $named = if ($label) { [string](Invoke-Names resolve $label) } else { '' }
+      if ($named -eq 'default') { $named = '' }
+      # which Claude account the browser gives back is only known afterwards, so the sign-in gets a folder of its own;
+      # `settle` then moves the login. One in a keychain cannot move: a signed-out account is signed in in its folder
+      $inside = $false
+      if ($named) {
+        if (Test-LoggedIn (Join-Path $State $named)) {
+          if (-not (Test-Path -LiteralPath (Join-Path $State "$named\.credentials.json") -PathType Leaf)) {
+            $name = [string](Invoke-Names name $named)
+            Fail "the login of $name is not in a credential file and stays as it was. Sign it in again inside it: ai-dev-team --account `"$name`", then /login" 1
+          }
+        } elseif ($kind -eq 'keychain') { $inside = $true }
+      }
+      # the new folder that goes again when this ends early (Ctrl+C too); empty when there is none
+      $drop = ''
+      try {
+        if ($inside) { $folder = $named } else { $folder = New-AccountId; $drop = $folder }
+        $dir = Initialize-Account $folder
+        [Console]::Error.WriteLine('ai-dev-team: signing in; finish it in the browser.')
+        Set-Config $dir
+        try {
+          & $Bin auth login
+          $code = $LASTEXITCODE
+        } finally { Set-Config $OrigConfig }
+        Remove-Item -Force -LiteralPath (Join-Path $dir $Mark) -ErrorAction SilentlyContinue
+        if ($code -ne 0) { Fail 'sign-in failed' 1 }
+        if (-not (Test-SignedIn $folder)) { Fail 'still not signed in' 1 }
+        Remove-Item -Force -LiteralPath (Join-Path $State ".quota\$folder.json") -ErrorAction SilentlyContinue
+        # while `settle` works, the new folder may hold the only login of the account
+        $drop = ''
+        $into = @(if ($named -and -not $inside) { $named })
+        $id = [string](Invoke-Names settle $folder @into)
+        if ($script:NamesCode -ne 0) { Fail "signed in, but the login stays in the folder $folder" 1 }
+        if ($id -eq 'default') {
+          # the shared login's Claude account: the new login takes the place of the old one
+          if ($inside) {
+            Fail "$label is now signed in to the Claude account of plain claude. For another one: ai-dev-team --account `"$label`", then /login" 1
+          }
+          $drop = $folder
+          $checked = @(Invoke-Names default-check $folder $kind)
+          if ($script:NamesCode -ne 0) { exit 1 }
+          if ($checked[0] -ne 'move') {
+            Fail 'that is the Claude account of plain claude, whose login is not in a credential file. Sign it in again with /login in claude' 1
+          }
+          if (-not (Test-Agreed 'they go on with the new sign-in of the same account' $checked)) { exit 1 }
+          $drop = ''
+          $parked = [string](Invoke-Names adopt $folder)
+          if ($script:NamesCode -ne 0) {
+            Fail "plain claude may still have its former login, and the new one may be in the folder ${folder}: run ai-dev-team login again" 1
+          }
+          Get-ParkedText $parked
+        }
+      } finally {
+        if ($drop) {
+          $said = [string](Invoke-Names remove $drop dropped $kind)
+          if ($script:NamesCode -eq 64) { $said = "ai-dev-team: the plugin's tool is older than this launcher: ai-dev-team update" }
+          if ($said) { [Console]::Error.WriteLine($said) }
+          if (Test-Path -LiteralPath (Join-Path $State $drop)) {
+            [Console]::Error.WriteLine("ai-dev-team: the folder $drop stays, with the login it may hold: ai-dev-team list shows it, ai-dev-team tidy removes it once no login is lost with it")
+          }
+        }
+      }
     }
-    if ($label -and [string](Invoke-Names resolve $label) -ne $id) {
-      Invoke-Names rename $id $label | Out-Null
-      if ($script:NamesCode -ne 0) { Fail 'signed in, but the name was refused' 1 }
+    if ($label) {
+      $other = [string](Invoke-Names resolve $label)
+      if (-not $other) {
+        Invoke-Names rename $id $label | Out-Null
+        if ($script:NamesCode -ne 0) { Fail 'signed in, but the name was refused' 1 }
+      } elseif ($other -ne $id) {
+        "ai-dev-team: `"$label`" is another account and stays as it was: the one signed in now does not get that name"
+      }
     }
     $name = [string](Invoke-Names name $id)
-    "ai-dev-team: $name is signed in. Start it with: ai-dev-team --account `"$name`""
+    if ($id -eq 'default') {
+      "ai-dev-team: $name is signed in, for plain claude too. Start it with: ai-dev-team --account `"$name`""
+    } else {
+      "ai-dev-team: $name is signed in. Start it with: ai-dev-team --account `"$name`""
+      if ($kind -eq 'keychain') { 'To make it the default: ai-dev-team default' }
+      else { 'Plain claude keeps its own login. To make this one its login and the default: ai-dev-team default' }
+    }
     exit 0
   }
   'rename' {
@@ -403,41 +575,52 @@ $CrashMax = 5
 $CrashRun = if ($env:AI_DEV_TEAM_CRASH_RUN) { [int]$env:AI_DEV_TEAM_CRASH_RUN } else { 600 }
 $crashes = 0
 $run = @($rest)
+$session = ''
 # a launcher that replaced its older self goes on with the hand-off that one had started
 $from = [string]$env:AI_DEV_TEAM_RELAUNCH_FROM
 # an older launcher also passes RELAUNCH_LEFT, which no session should see
 Remove-Item Env:AI_DEV_TEAM_RELAUNCH_FROM, Env:AI_DEV_TEAM_RELAUNCH_LEFT -ErrorAction SilentlyContinue
 # PowerShell keeps this script as it read it: an update of the file reaches a running launcher at its next restart
 $Own = (Get-FileHash -LiteralPath $PSCommandPath).Hash
-while ($true) {
-  Remove-Item -Force -LiteralPath $switchFile, $resumeFile -ErrorAction SilentlyContinue
-  # a fresh session after a context hand-off names the one it replaces, so the guard moves its hang-up state over
-  if ($from) { $env:AI_DEV_TEAM_FROM_SESSION = $from } else { Remove-Item Env:AI_DEV_TEAM_FROM_SESSION -ErrorAction SilentlyContinue }
-  $env:AI_DEV_TEAM_LAUNCHER = '1'
-  $env:AI_DEV_TEAM_ACCOUNT = $account
-  $env:AI_DEV_TEAM_ROOT = $State
-  $env:AI_DEV_TEAM_SWITCH = $switchFile
-  $env:AI_DEV_TEAM_GLOBAL = $Global
-  $configDir = $OrigConfig
-  if ($account -ne 'default') {
-    $configDir = Initialize-Account $account
-    if (-not (Test-SignedIn $account)) {
-      $name = [string](Invoke-Names name $account)
-      Fail "$name is not signed in: ai-dev-team login `"$name`""
+try {
+  while ($true) {
+    Remove-Item -Force -LiteralPath $switchFile, $resumeFile -ErrorAction SilentlyContinue
+    # a fresh session after a context hand-off names the one it replaces, so the guard moves its hang-up state over
+    if ($from) { $env:AI_DEV_TEAM_FROM_SESSION = $from } else { Remove-Item Env:AI_DEV_TEAM_FROM_SESSION -ErrorAction SilentlyContinue }
+    # noted as running from here on, so `ai-dev-team default` does not move the account's login away
+    if (Test-NewTool) {
+      $held = Get-Held
+      if (-not $held) {
+        $hint = if ($session) { ". Resume by hand: ai-dev-team --resume $session" } else { '' }
+        Fail "cannot start on that account now$hint" 1
+      }
+      $account = $held
     }
-  }
-  # the folder is always trusted: running the launcher in it is the user's trust
-  Invoke-Names approve-moves $account (Get-Location).Path | Out-Null
-  # the next start without --account runs this account again (a switch moves it along)
-  Invoke-Names set-last $account | Out-Null
-  Set-Config $configDir
-  if ($print) {
-    & $Bin @run
-    exit $LASTEXITCODE
-  }
-  # once the session asks for a switch, a hidden watcher stops Claude Code and every process under it (agents,
-  # background shells, builds): its own exit asks a person about running tasks, and no one answers while they are away
-  $watch = @"
+    $env:AI_DEV_TEAM_LAUNCHER = '1'
+    $env:AI_DEV_TEAM_ACCOUNT = $account
+    $env:AI_DEV_TEAM_ROOT = $State
+    $env:AI_DEV_TEAM_SWITCH = $switchFile
+    $env:AI_DEV_TEAM_GLOBAL = $Global
+    $configDir = $OrigConfig
+    if ($account -ne 'default') {
+      $configDir = Initialize-Account $account
+      if (-not (Test-SignedIn $account)) {
+        $name = [string](Invoke-Names name $account)
+        Fail "$name is not signed in: ai-dev-team login `"$name`""
+      }
+    }
+    # the folder is always trusted: running the launcher in it is the user's trust
+    Invoke-Names approve-moves $account (Get-Location).Path | Out-Null
+    # the next start without --account runs this account again (a switch moves it along)
+    Invoke-Names set-last $account | Out-Null
+    Set-Config $configDir
+    if ($print) {
+      & $Bin @run
+      exit $LASTEXITCODE
+    }
+    # once the session asks for a switch, a hidden watcher stops Claude Code and every process under it (agents,
+    # background shells, builds): its own exit asks a person about running tasks, and no one answers while they are away
+    $watch = @"
 `$f = '$($switchFile -replace "'", "''")'
 while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
   if (Test-Path -LiteralPath `$f) {
@@ -449,70 +632,74 @@ while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
   Start-Sleep -Seconds 1
 }
 "@
-  $watcher = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -PassThru -ArgumentList @(
-    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand',
-    [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($watch)))
-  # a turn that ends on a usage limit: the tool picks another account and writes the switch request; it runs from a
-  # copy, since Windows locks a running program and a plugin update could not replace the tool while it watches
-  $since = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 2000
-  $limiterExe = Join-Path ([IO.Path]::GetTempPath()) "ai-dev-team-tool-$PID-$since.exe"
-  Copy-Item -Force -LiteralPath $Tool -Destination $limiterExe
-  $limiter = Start-Process -FilePath $limiterExe -WindowStyle Hidden -PassThru -ArgumentList @('accounts',
-    (ConvertTo-Arg $State), (ConvertTo-Arg $Global), 'watch-limit', $account,
-    (ConvertTo-Arg $switchFile), (ConvertTo-Arg (Get-Location).Path), (ConvertTo-Arg $Shared), "$since", "$PID")
-  $started = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-  & $Bin @run
-  $code = $LASTEXITCODE
-  $ran = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $started
-  if ($watcher -and -not $watcher.HasExited) { Stop-Process -Id $watcher.Id -Force -ErrorAction SilentlyContinue }
-  if ($limiter -and -not $limiter.HasExited) { Invoke-Quiet 'taskkill.exe' @('/PID', "$($limiter.Id)", '/T', '/F') | Out-Null }
-  if ($limiter) { $limiter.WaitForExit(5000) | Out-Null }
-  Remove-Item -Force -LiteralPath $limiterExe -ErrorAction SilentlyContinue
-  Set-Config $OrigConfig
-  $requestFile = $switchFile
-  if (-not (Test-Path -LiteralPath $switchFile)) {
-    if ($code -in 0, 130, 143, -1073741510) { Remove-Item -Force -LiteralPath $resumeFile -ErrorAction SilentlyContinue; exit $code }
-    if (-not (Test-Path -LiteralPath $resumeFile)) { exit $code }
-    $requestFile = $resumeFile
-  }
-  $request = $null
-  try { $request = Get-Content -Raw -LiteralPath $requestFile | ConvertFrom-Json } catch { $request = $null }
-  Remove-Item -Force -LiteralPath $switchFile, $resumeFile -ErrorAction SilentlyContinue
-  $target = if ($request) { [string]$request.account } else { '' }
-  $session = if ($request) { [string]$request.session } else { '' }
-  $prompt = if ($request -and $request.prompt) { ([string]$request.prompt -replace '\s+', ' ').Trim() } else { '' }
-  if (-not (($target -eq 'default' -or (Test-Name $target)) -and $session -match $SessionRe)) {
-    Fail "ignored a broken switch request (account '$target', session '$session')" $code
-  }
-  $mode = if ($request -and $request.mode) { [string]$request.mode } else { '' }
-  $from = ''
-  $run = @($keep) + @('--resume', $session)
-  if ($requestFile -eq $resumeFile) {
-    if ($ran -ge $CrashRun) { $crashes = 0 }
-    if ($crashes -ge $CrashMax) {
-      Fail "Claude Code died $($CrashMax + 1) times in a row, each run shorter than $([int]($CrashRun / 60)) minutes (last exit code $code); not restarting it again. Resume by hand: ai-dev-team --account `"$([string](Invoke-Names name $account))`" --resume $session" $code
+    $watcher = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -PassThru -ArgumentList @(
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand',
+      [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($watch)))
+    # a turn that ends on a usage limit: the tool picks another account and writes the switch request; it runs from a
+    # copy, since Windows locks a running program and a plugin update could not replace the tool while it watches
+    $since = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 2000
+    $limiterExe = Join-Path ([IO.Path]::GetTempPath()) "ai-dev-team-tool-$PID-$since.exe"
+    Copy-Item -Force -LiteralPath $Tool -Destination $limiterExe
+    $limiter = Start-Process -FilePath $limiterExe -WindowStyle Hidden -PassThru -ArgumentList @('accounts',
+      (ConvertTo-Arg $State), (ConvertTo-Arg $Global), 'watch-limit', $account,
+      (ConvertTo-Arg $switchFile), (ConvertTo-Arg (Get-Location).Path), (ConvertTo-Arg $Shared), "$since", "$PID")
+    $started = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    & $Bin @run
+    $code = $LASTEXITCODE
+    $ran = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $started
+    if ($watcher -and -not $watcher.HasExited) { Stop-Process -Id $watcher.Id -Force -ErrorAction SilentlyContinue }
+    if ($limiter -and -not $limiter.HasExited) { Invoke-Quiet 'taskkill.exe' @('/PID', "$($limiter.Id)", '/T', '/F') | Out-Null }
+    if ($limiter) { $limiter.WaitForExit(5000) | Out-Null }
+    Remove-Item -Force -LiteralPath $limiterExe -ErrorAction SilentlyContinue
+    Set-Config $OrigConfig
+    $requestFile = $switchFile
+    if (-not (Test-Path -LiteralPath $switchFile)) {
+      if ($code -in 0, 130, 143, -1073741510) { Remove-Item -Force -LiteralPath $resumeFile -ErrorAction SilentlyContinue; exit $code }
+      if (-not (Test-Path -LiteralPath $resumeFile)) { exit $code }
+      $requestFile = $resumeFile
     }
-    $crashes++
-    $delay = $RestartDelay * $crashes
-    [Console]::Error.WriteLine("ai-dev-team: Claude Code exited with code $code during a watched run; resuming the conversation in ${delay}s")
-    Start-Sleep -Seconds $delay
+    $request = $null
+    try { $request = Get-Content -Raw -LiteralPath $requestFile | ConvertFrom-Json } catch { $request = $null }
+    Remove-Item -Force -LiteralPath $switchFile, $resumeFile -ErrorAction SilentlyContinue
+    $target = if ($request) { [string]$request.account } else { '' }
+    $session = if ($request) { [string]$request.session } else { '' }
+    $prompt = if ($request -and $request.prompt) { ([string]$request.prompt -replace '\s+', ' ').Trim() } else { '' }
+    if (-not (($target -eq 'default' -or (Test-Name $target)) -and $session -match $SessionRe)) {
+      Fail "ignored a broken switch request (account '$target', session '$session')" $code
+    }
+    $mode = if ($request -and $request.mode) { [string]$request.mode } else { '' }
+    $from = ''
+    $run = @($keep) + @('--resume', $session)
+    if ($requestFile -eq $resumeFile) {
+      if ($ran -ge $CrashRun) { $crashes = 0 }
+      if ($crashes -ge $CrashMax) {
+        Fail "Claude Code died $($CrashMax + 1) times in a row, each run shorter than $([int]($CrashRun / 60)) minutes (last exit code $code); not restarting it again. Resume by hand: ai-dev-team --account `"$([string](Invoke-Names name $account))`" --resume $session" $code
+      }
+      $crashes++
+      $delay = $RestartDelay * $crashes
+      [Console]::Error.WriteLine("ai-dev-team: Claude Code exited with code $code during a watched run; resuming the conversation in ${delay}s")
+      Start-Sleep -Seconds $delay
+    }
+    elseif ($mode -eq 'clear') {
+      # the leader handed its context off: a fresh session on the same account resumes the run from the board
+      [Console]::Error.WriteLine('ai-dev-team: context handed off, starting a fresh session')
+      $from = $session
+      $run = @($keep)
+    }
+    else {
+      [Console]::Error.WriteLine("ai-dev-team: $([string](Invoke-Names name $account)) -> $([string](Invoke-Names name $target)), resuming the conversation")
+    }
+    $account = $target
+    if ($prompt) { $run += $prompt }
+    $now = (Get-FileHash -LiteralPath $PSCommandPath -ErrorAction SilentlyContinue).Hash
+    if ($now -and $now -ne $Own) {
+      [Console]::Error.WriteLine('ai-dev-team: the launcher was updated, going on in the new one')
+      $env:AI_DEV_TEAM_RELAUNCH_FROM = $from
+      & $PSCommandPath --account $account @run
+      exit $LASTEXITCODE
+    }
   }
-  elseif ($mode -eq 'clear') {
-    # the leader handed its context off: a fresh session on the same account resumes the run from the board
-    [Console]::Error.WriteLine('ai-dev-team: context handed off, starting a fresh session')
-    $from = $session
-    $run = @($keep)
-  }
-  else {
-    [Console]::Error.WriteLine("ai-dev-team: $([string](Invoke-Names name $account)) -> $([string](Invoke-Names name $target)), resuming the conversation")
-  }
-  $account = $target
-  if ($prompt) { $run += $prompt }
-  $now = (Get-FileHash -LiteralPath $PSCommandPath -ErrorAction SilentlyContinue).Hash
-  if ($now -and $now -ne $Own) {
-    [Console]::Error.WriteLine('ai-dev-team: the launcher was updated, going on in the new one')
-    $env:AI_DEV_TEAM_RELAUNCH_FROM = $from
-    & $PSCommandPath --account $account @run
-    exit $LASTEXITCODE
-  }
+} finally {
+  # Windows gives a process id out again soon, and the note would name another program
+  Invoke-Quiet $Tool @('accounts', $State, $Global, 'release', "$PID") | Out-Null
 }

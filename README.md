@@ -52,7 +52,7 @@ ai-dev-team login               # sign another account in (opens the browser)
 ai-dev-team login Work          # the same, with a name of your own
 ai-dev-team --account Work      # start Claude Code on that account
 ai-dev-team list                # accounts and whether each is signed in
-ai-dev-team default             # pick the account started without --account
+ai-dev-team default             # pick the account that ai-dev-team and plain claude use
 ai-dev-team rename default Me   # name an account
 ai-dev-team tidy                # remove duplicate or never-signed-in account folders (asks first)
 ai-dev-team update              # update the plugin and this launcher
@@ -60,11 +60,13 @@ ai-dev-team update              # update the plugin and this launcher
 
 - When a turn ends on a usage limit or a failed sign-in, the launcher moves the session to another signed-in account and continues.
 - The launcher trusts the folder it is started in, on every account, so Claude Code does not show its trust dialog there. Start it only in folders you trust. In your home folder itself Claude Code still asks.
+- The default account is the login plain `claude` uses, the one in `~/.claude`. `ai-dev-team default` moves the picked account's login there, without the browser, and keeps the former one as an account of its own. It asks first when open sessions use the login in `~/.claude`, and moves nothing while a session runs on the picked account (on Windows, close plain `claude` sessions first: their account cannot be told). Where Claude Code keeps logins in the macOS keychain, only the account `ai-dev-team` starts on changes; plain `claude` changes with `/login`.
+- `ai-dev-team login` signs `~/.claude` itself in while it has no login. Signing in to an account that already has a login here renews that login. An account whose login is in the macOS keychain is signed in again with `/login` inside it (`ai-dev-team --account <name>`). `ai-dev-team login <name>` never replaces the login of another account: when the browser signs in a different one, the named account stays as it was.
 - `/ai-dev-team:account Work` switches the current session and resumes the same conversation.
 - `/ai-dev-team:account auto on|off` turns the automatic switch on or off.
 - `/ai-dev-team:account rename <name>` names the current account.
 - The line under the prompt shows the account, model and quota.
-- Logins are kept apart in `~/.local/state/ai-dev-team/accounts/`. Skills, plugins, settings and conversations are shared.
+- The other logins are kept apart in `~/.local/state/ai-dev-team/accounts/`. Skills, plugins, settings and conversations are shared.
 
 ## Where things live
 

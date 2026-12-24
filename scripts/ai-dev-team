@@ -40,12 +40,16 @@ usage: ai-dev-team [--account <account>] [claude options...]   run Claude Code o
                                               one run last, else the default account, at first the shared login;
                                               when it is at 90% or more of its 5h or 7d quota and others have
                                               room, a menu lists them, best first)
-       ai-dev-team default                    pick the default account from the signed-in ones (also the next start)
+       ai-dev-team default                    pick the default account from the signed-in ones: its login moves into
+                                              ~/.claude, so plain claude uses it too, and the login that was there
+                                              becomes an account of its own
        ai-dev-team update                     update the ai-dev-team plugin (and this launcher) now
-       ai-dev-team login [<name>]             sign an account in (the browser opens); without a name it is named by
-                                              its Claude e-mail; with the name of an existing account, or as a Claude
-                                              account a folder already holds, sign that one in again (the
-                                              shared login's Claude account keeps no folder: --account default)
+       ai-dev-team login [<name>]             sign an account in (the browser opens); while ~/.claude holds no login,
+                                              the new one goes there; without a name it is named by its Claude
+                                              e-mail; with the name of an existing account, or as a Claude account
+                                              that is signed in already (also in ~/.claude), sign that one in again;
+                                              an account whose login is in a keychain is signed in again with
+                                              /login inside it (ai-dev-team --account <name>)
        ai-dev-team list                       the accounts and whether each is signed in ([id] beside a name
                                               two accounts share)
        ai-dev-team tidy [--yes]               remove folders that repeat another folder's or the shared login's
@@ -76,6 +80,117 @@ signed_in() {
 }
 valid_name() { [[ ${1-} =~ $NAME_RE ]] && [ "$1" != default ]; }
 names() { "$TOOL" accounts "$STATE" "$GLOBAL" "$@"; }
+# an older tool answers `hold` with exit 64 and its whole usage text; `release` changes nothing in a newer one, and
+# no launcher has the process id 0
+new_tool() { names release 0 >/dev/null 2>&1; }
+
+# whether Claude Code finds a login in its folder, without the variables that sign it in by themselves
+logged_in() {
+  env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN \
+    "$BIN" auth status --json 2>/dev/null | grep -q '"loggedIn": *true'
+}
+
+# the tool only sees files, so its `none` is asked of Claude Code too
+shared_kind() {
+  local where
+  where=$(names shared-login) || return 1
+  if [ "$where" = none ] && logged_in; then where=keychain; fi
+  printf '%s' "$where"
+}
+
+open_shared() {
+  local moved
+  new_tool || die "the plugin's tool is missing or older than this launcher: ai-dev-team update" 1
+  # `recover` may also undo the change, and says nothing then: either way the shared login is only known after it
+  moved=$(names recover) || exit 1
+  kind=$(shared_kind) || exit 1
+  [ -z "$moved" ] ||
+    printf 'ai-dev-team: a change that was cut off is finished: %s is now the login of plain claude\n' "$moved"
+}
+
+agreed() {
+  local becomes=$1 sessions answer
+  # the first line of the check is its verdict, the live sessions follow
+  sessions=$(printf '%s\n' "$2" | sed -e 1d -e 's/^/  /')
+  [ -n "$sessions" ] || return 0
+  printf 'These sessions use the login of plain claude; %s:\n%s\n' "$becomes" "$sessions"
+  if [ ! -t 0 ]; then
+    printf 'ai-dev-team: close them, or run this in a terminal to agree\n' >&2
+    return 1
+  fi
+  printf 'Go on? [y/N] '
+  read -r answer
+  case $answer in y | Y | yes) return 0 ;; esac
+  return 1
+}
+
+tell_parked() {
+  local name
+  [ -n "$1" ] || return 0
+  name=$(names name "$1")
+  printf 'The login that was there is now an account of its own: ai-dev-team --account "%s"\n' "$name"
+}
+
+# the folder this run made and drops when it ends; empty while `settle` or `adopt` may have left an account's only
+# login in it
+mine=
+
+drop_folder() {
+  # the tool below ignores them too: a second stop would end the removal half way
+  trap '' INT TERM HUP
+  [ -n "$mine" ] || return 0
+  local said
+  said=$(names remove "$mine" dropped "$kind" 2>&1)
+  # 64 comes with an older tool's whole usage text: it removed nothing
+  [ $? -ne 64 ] || said="ai-dev-team: the plugin's tool is older than this launcher: ai-dev-team update"
+  [ -z "$said" ] || printf '%s\n' "$said" >&2
+  [ ! -e "$STATE/$mine" ] ||
+    printf 'ai-dev-team: the folder %s stays, with the login it may hold: ai-dev-team list shows it, ai-dev-team tidy removes it once no login is lost with it\n' \
+      "$mine" >&2
+}
+
+stopped() {
+  trap '' INT TERM HUP
+  drop_folder
+  trap - EXIT "$1"
+  kill -s "$1" "$$"
+  exit "$2"
+}
+
+# bash's own end on a signal is no place for the clean-up: a second signal kills it there, and a closed terminal
+# sends several. A trap of their own waits for the running step, and what that step starts ignores none of them
+catch_stops() {
+  trap 'stopped HUP 129' HUP
+  trap 'stopped INT 130' INT
+  trap 'stopped TERM 143' TERM
+}
+
+# a stop while `new-id` makes the folder waits until its name is known
+new_folder() {
+  local stop=
+  trap 'stop=1' INT TERM HUP
+  folder=$(
+    trap '' INT TERM HUP
+    names new-id
+  ) || die "cannot pick an id" 1
+  mine=$folder
+  trap drop_folder EXIT
+  catch_stops
+  [ -z "$stop" ] || exit 130
+}
+
+# a change of the default account keeps `hold` waiting for seconds only: the start of an unattended conversation is
+# tried again
+held() {
+  local left=3
+  until names hold "$account" "$$"; do
+    [ "$left" -gt 0 ] || return 1
+    [ "$account" = default ] || [ -d "$STATE/$account" ] || return 1
+    printf 'ai-dev-team: trying again in 3 seconds\n' >&2
+    sleep 3
+    left=$((left - 1))
+  done
+}
 
 # `ai-dev-team update` updates the plugin; this launcher is a file of the marketplace copy, so it is updated too
 # a folder marketplace is not copied: the launcher then sits in the marketplace's install location
@@ -117,7 +232,7 @@ prepare() {
   for entry in "$SHARED"/* "$SHARED"/.[!.]*; do
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     base=${entry##*/}
-    case $base in .credentials.json | .claude.json | .claude.json.*) continue ;; esac
+    case $base in .credentials.json | .credentials.json.* | .claude.json | .claude.json.*) continue ;; esac
     [ -e "$dir/$base" ] || [ -L "$dir/$base" ] || ln -s "$entry" "$dir/$base"
   done
   if [ ! -e "$dir/.claude.json" ]; then
@@ -168,12 +283,13 @@ case ${1-} in
     exit 0 ;;
   tidy)
     # folders that repeat another folder's Claude account, or were never signed in
+    rows=$(names extras) || exit 1
     ids=()
     while IFS=$'\x1f' read -r id name why; do
       [ -n "$id" ] || continue
       ids+=("$id")
       printf '  %s [%s]: %s\n' "$name" "$id" "$why"
-    done < <(names extras)
+    done <<<"$rows"
     [ ${#ids[@]} -gt 0 ] || { printf 'ai-dev-team: nothing to tidy\n'; exit 0; }
     if [ "${2-}" != --yes ]; then
       [ -t 0 ] || die 'ai-dev-team tidy asks before it deletes: run it in a terminal, or add --yes'
@@ -181,51 +297,128 @@ case ${1-} in
       read -r answer
       case $answer in y | Y | yes) ;; *) printf 'ai-dev-team: nothing removed\n'; exit 0 ;; esac
     fi
-    for id in "${ids[@]}"; do names remove "$id" && printf 'ai-dev-team: removed %s\n' "$id"; done
-    exit 0 ;;
+    stays=0
+    for id in "${ids[@]}"; do names remove "$id" extra && printf 'ai-dev-team: removed %s\n' "$id" || stays=1; done
+    exit "$stays" ;;
   default)
     [ $# -eq 1 ] || die 'usage: ai-dev-team default (then pick from the list)'
+    open_shared
     current=$(names default)
     now=$(names name "$current")
+    if [ "$current" = default ] && [ "$kind" = none ]; then now="$now (not signed in)"; fi
     ids=()
     lines=()
-    while IFS=$'\x1f' read -r id name email signed chosen; do
-      [ "$signed" = yes ] && [ "$id" != "$current" ] || continue
+    while IFS=$'\x1f' read -r id name email; do
       line=$name
       if [ -n "$email" ] && [ "$email" != "$name" ]; then line="$line ($email)"; fi
       if [ "$id" = default ]; then line="$line ⭐, the shared login"; fi
+      if [ "$id" = "$current" ]; then line="$line, the default of ai-dev-team, not of plain claude"; fi
       ids+=("$id")
       lines+=("$line")
-    done < <(names list)
-    [ ${#ids[@]} -gt 0 ] || die "$now is the only signed-in account and already the default; sign another one in first: ai-dev-team login" 1
+    done < <(names default-offers "$kind")
+    if [ ${#ids[@]} -eq 0 ]; then
+      [ "$kind" != none ] || die "no account is signed in; sign one in first: ai-dev-team login" 1
+      die "$now is the only signed-in account and already the default; sign another one in first: ai-dev-team login" 1
+    fi
     [ -t 0 ] || die 'ai-dev-team default asks you to pick from a list: run it in a terminal'
     printf 'Default now: %s\nPick the new default: ↑/↓ moves, Enter picks, q or Esc cancels\n' "$now"
     pick=$(menu "${lines[@]}") || { printf 'ai-dev-team: the default stays %s\n' "$now"; exit 0; }
     id=${ids[$pick]}
-    names set-default "$id" || die "cannot save the default" 1
-    printf 'ai-dev-team: %s is now the default; ai-dev-team starts on it\n' "$(names name "$id")"
+    checked=keep
+    if [ "$id" != default ]; then checked=$(names default-check "$id" "$kind") || exit 1; fi
+    if [ "${checked%%$'\n'*}" != move ]; then
+      names set-default "$id" || die "cannot save the default" 1
+      printf 'ai-dev-team: %s is now the default; ai-dev-team starts on it\n' "$(names name "$id")"
+      if [ "$id" != default ]; then
+        printf 'Plain claude keeps its login, since one of the two is not in a credential file. To change it: /login in claude\n'
+      fi
+      exit 0
+    fi
+    name=$(names name "$id")
+    agreed "they change to $name" "$checked" || { printf 'ai-dev-team: the default stays %s\n' "$now"; exit 0; }
+    parked=$(names adopt "$id") || exit 1
+    printf 'ai-dev-team: %s is now the default; ai-dev-team and plain claude start on it\n' "$name"
+    tell_parked "$parked"
     exit 0 ;;
   login)
     shift
     label="$*"
-    id=$(names resolve "$label" 2>/dev/null) || id=
-    [ "$id" = default ] && die "the shared login is signed in with claude itself (/login), not here"
-    [ -n "$id" ] || id=$(names new-id) || die "cannot pick an id" 1
-    dir=$(prepare "$id") || die "cannot prepare $STATE/$id" 1
-    rm -f -- "$dir/$MARK"
-    # the note names the account by its previous login until a session on the new one writes it
-    rm -f -- "$STATE/.quota/$id.json"
-    printf 'ai-dev-team: signing in; finish it in the browser.\n' >&2
-    CLAUDE_CONFIG_DIR="$dir" "$BIN" auth login || die "sign-in failed" 1
-    signed_in "$id" || die "still not signed in" 1
-    case $id in account-*) id=$(names settle "$id") || die "cannot name the account folder" 1 ;; esac
-    # the shared login's Claude account keeps no folder of its own: the tool removed the new one
-    [ "$id" != default ] || die "that is the Claude account of the shared login (⭐): no second folder is kept; start it with: ai-dev-team --account default" 1
-    if [ -n "$label" ] && [ "$(names resolve "$label" 2>/dev/null)" != "$id" ]; then
-      names rename "$id" "$label" >/dev/null || die "signed in, but the name was refused" 1
+    open_shared
+    if [ "$kind" = none ]; then
+      printf 'ai-dev-team: signing in, for plain claude too; finish it in the browser.\n' >&2
+      "$BIN" auth login || die "sign-in failed" 1
+      kind=$(shared_kind) || exit 1
+      [ "$kind" != none ] || die "still not signed in" 1
+      # the note names the account by its previous login until a session on the new one writes it
+      rm -f -- "$STATE/.quota/default.json"
+      names absorb || :
+      id=default
+    else
+      named=$(names resolve "$label" 2>/dev/null) || named=
+      [ "$named" != default ] || named=
+      # which Claude account the browser gives back is only known afterwards, so the sign-in gets a folder of its own;
+      # `settle` then moves the login. One in a keychain cannot move: a signed-out account is signed in in its folder
+      inside=
+      if [ -n "$named" ]; then
+        if CLAUDE_CONFIG_DIR="$STATE/$named" logged_in; then
+          if [ ! -f "$STATE/$named/.credentials.json" ]; then
+            name=$(names name "$named")
+            die "the login of $name is not in a credential file and stays as it was. Sign it in again inside it: ai-dev-team --account \"$name\", then /login" 1
+          fi
+        elif [ "$kind" = keychain ]; then
+          inside=1
+        fi
+      fi
+      if [ -n "$inside" ]; then folder=$named; else new_folder; fi
+      dir=$(prepare "$folder") || die "cannot prepare $STATE/$folder" 1
+      printf 'ai-dev-team: signing in; finish it in the browser.\n' >&2
+      # Ctrl+C ends the sign-in, not what follows it here
+      trap : INT
+      CLAUDE_CONFIG_DIR="$dir" "$BIN" auth login
+      code=$?
+      if [ -n "$inside" ]; then trap - INT; else catch_stops; fi
+      rm -f -- "${dir:?}/${MARK:?}"
+      [ "$code" -eq 0 ] || die "sign-in failed" 1
+      signed_in "$folder" || die "still not signed in" 1
+      rm -f -- "$STATE/.quota/$folder.json"
+      # while `settle` works, the new folder may hold the only login of the account
+      mine=
+      [ -z "$inside" ] || named=
+      id=$(names settle "$folder" ${named:+"$named"}) || die "signed in, but the login stays in the folder $folder" 1
+      if [ "$id" = default ]; then
+        # the shared login's Claude account: the new login takes the place of the old one
+        [ -z "$inside" ] ||
+          die "$label is now signed in to the Claude account of plain claude. For another one: ai-dev-team --account \"$label\", then /login" 1
+        mine=$folder
+        checked=$(names default-check "$folder" "$kind") || exit 1
+        [ "${checked%%$'\n'*}" = move ] ||
+          die "that is the Claude account of plain claude, whose login is not in a credential file. Sign it in again with /login in claude" 1
+        agreed "they go on with the new sign-in of the same account" "$checked" || exit 1
+        mine=
+        parked=$(names adopt "$folder") ||
+          die "plain claude may still have its former login, and the new one may be in the folder $folder: run ai-dev-team login again" 1
+        tell_parked "$parked"
+      fi
+    fi
+    if [ -n "$label" ]; then
+      other=$(names resolve "$label" 2>/dev/null) || other=
+      if [ -z "$other" ]; then
+        names rename "$id" "$label" >/dev/null || die "signed in, but the name was refused" 1
+      elif [ "$other" != "$id" ]; then
+        printf 'ai-dev-team: "%s" is another account and stays as it was: the one signed in now does not get that name\n' "$label"
+      fi
     fi
     name=$(names name "$id")
-    printf 'ai-dev-team: %s is signed in. Start it with: ai-dev-team --account "%s"\n' "$name" "$name"
+    if [ "$id" = default ]; then
+      printf 'ai-dev-team: %s is signed in, for plain claude too. Start it with: ai-dev-team --account "%s"\n' "$name" "$name"
+    else
+      printf 'ai-dev-team: %s is signed in. Start it with: ai-dev-team --account "%s"\n' "$name" "$name"
+      if [ "$kind" = keychain ]; then
+        printf 'To make it the default: ai-dev-team default\n'
+      else
+        printf 'Plain claude keeps its own login. To make this one its login and the default: ai-dev-team default\n'
+      fi
+    fi
     exit 0 ;;
   rename)
     [ $# -ge 3 ] || die 'usage: ai-dev-team rename <account> <new name>'
@@ -317,6 +510,7 @@ RESTART_DELAY=${AI_DEV_TEAM_RESTART_DELAY:-60}
 CRASH_MAX=5
 CRASH_RUN=${AI_DEV_TEAM_CRASH_RUN:-600}
 crashes=0
+session=
 
 # every process under $1, deepest first
 tree() {
@@ -333,7 +527,7 @@ watch_switch() {
   local self pids pid left
   # this subshell's own pid ($BASHPID needs bash 4, and macOS ships bash 3.2)
   self=$(exec sh -c 'echo $PPID')
-  while :; do
+  while kill -0 "$$" 2>/dev/null; do
     if [ -f "$switch" ]; then
       sleep 1 # the session's last writes
       pids=()
@@ -362,6 +556,13 @@ from=${AI_DEV_TEAM_RELAUNCH_FROM:-}
 unset AI_DEV_TEAM_RELAUNCH_FROM AI_DEV_TEAM_RELAUNCH_LEFT
 while :; do
   rm -f -- "$switch" "$resume"
+  # noted as running from here on, so `ai-dev-team default` does not move the account's login away
+  if new_tool; then
+    # a second signal would end `release` half way: it and the tool ignore them from here to the end
+    trap 'trap "" INT TERM HUP; names release "$$" >/dev/null 2>&1' EXIT
+    account=$(held) ||
+      die "cannot start on that account now${session:+. Resume by hand: ai-dev-team --resume $session}" 1
+  fi
   envs=(AI_DEV_TEAM_LAUNCHER=1 "AI_DEV_TEAM_ACCOUNT=$account" "AI_DEV_TEAM_ROOT=$STATE" "AI_DEV_TEAM_SWITCH=$switch" "AI_DEV_TEAM_GLOBAL=$GLOBAL")
   # a fresh session after a context hand-off names the one it replaces, so the guard moves its hang-up state over
   if [ -n "$from" ]; then envs+=("AI_DEV_TEAM_FROM_SESSION=$from"); fi
@@ -389,7 +590,9 @@ while :; do
   env -u CLAUDE_CONFIG_DIR "${envs[@]}" "$BIN" ${run[@]+"${run[@]}"}
   rc=$?
   ran=$(($(date +%s) - started))
-  kill "$watcher" "$limiter" 2>/dev/null
+  # KILL, since bash with an EXIT trap set loses a TERM that reaches its child between fork and exec: `wait` would then
+  # never end after a claude that ends at once
+  kill -KILL "$watcher" "$limiter" 2>/dev/null
   wait "$watcher" "$limiter" 2>/dev/null
   if [ -f "$switch" ]; then
     request=$switch

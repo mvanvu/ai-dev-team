@@ -14,8 +14,10 @@
 //! the credential cannot be read (a keychain).
 
 mod clock;
+mod live;
 mod lock;
 mod py;
+mod swap;
 mod sys;
 mod watch;
 
@@ -34,6 +36,23 @@ usage: ai-dev-team-tool accounts <state> <shared global config> <command> [args]
                               account is left out
   default                     print the id of the default account
   set-default <id>            make <id> the default account (`default`: the shared login) and the one started next
+  shared-login                where the shared Claude folder keeps its login: file, key (an API key in its config),
+                              keychain or none; exit 1 when that folder is an account's (a shell inside a session)
+  default-offers <where>      the accounts `ai-dev-team default` offers: id, name, e-mail (<where>: what shared-login
+                              said, `keychain` when it said none and Claude Code is signed in there)
+  default-check <id> <where>  before `adopt`: `move`, then one line per live session of the shared folder; `keep`
+                              when a login is not in a credential file, so it cannot move; exit 1 when nothing may move
+                              (the account is in use, a file is a link or cannot be read)
+  adopt <id>                  move the login of <id> into the shared folder; the login that was there gets an account
+                              folder, whose id is printed. For the shared login's own Claude account: the new login
+                              replaces the old one. An unfinished change is finished first
+  recover                     finish a change `adopt` left unfinished, and print the shared login's name; one that had
+                              not moved the login yet is undone, and nothing printed
+  absorb                      after a sign-in of the shared folder: drop the account folders of the same login, whose
+                              name it takes
+  hold <id> <launcher pid>    before the launcher starts <id>: note that it runs there (`adopt` refuses to move an
+                              account in use) and print the id to run; exit 1 while a login moves
+  release <launcher pid>      the launcher ends
   last                        print the id of the account started when no --account is given: the last one run while
                               its folder is there and signed in, else the default one
   set-last <id>               record <id> as the account run last
@@ -42,14 +61,20 @@ usage: ai-dev-team-tool accounts <state> <shared global config> <command> [args]
                               first: id, name, quota (\\x1f-separated); nothing otherwise
   name <id>                   print the name
   rename <query> <new name>   set the label (exit 1: no such account, 2: name taken or not allowed)
-  new-id                      a free id for an account being signed in
-  settle <id>                 after a sign-in: move the folder to an id made from the e-mail, or into the place of
-                              the folder that already holds that Claude account; print the final id (`default`, the
-                              folder removed, when it is the shared login's Claude account)
+  new-id                      make the folder of an account being signed in, and print its free id
+  settle <id> [<named>]       after a sign-in: move the folder to an id made from the e-mail; when a folder already
+                              holds that Claude account, the new login moves there instead; when none does and the
+                              account <named> holds no login, it moves into that one; print the final id (`default`
+                              when it is the shared login's Claude account: `adopt` then moves the login). A login in
+                              no credential file (a keychain) keeps its folder; exit 1 when it had to move
   show                        the lines `ai-dev-team list` prints
   extras                      folders to tidy away (another folder of the same Claude account, the shared login's
                               included, or never signed in): id, name, reason
-  remove <id>                 delete an account folder (links removed, never followed), its quota note and name
+  remove <id> [extra]         delete an account folder (links removed, never followed), its quota note and name;
+                              `extra`, as `tidy` asks: only while `extras` still lists it, else exit 1, nothing deleted
+  remove <id> dropped <where> the folder of a sign-in that `login` gave up; <where> as for `default-check`. Only while
+                              the shared folder holds a login of the same Claude account, or when it holds none itself;
+                              else exit 1, and the login stays there
   copy-config <src> <dst>     write the global config without its sign-in
   merge-shared <folder> <shared Claude folder>
                               make the shared folders Claude Code fills, and merge a real folder of the account folder
@@ -155,12 +180,41 @@ fn write_labels(path: &Path, labels: &[(String, String)]) -> std::io::Result<()>
     fs::write(path, dumps(&Value::Object(map), Some(2), false))
 }
 
+/// time, size and, on Unix, the file's own number: a save by rename within one clock tick changes only that
+type Stamp = Option<(Option<std::time::SystemTime>, u64, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
+    #[cfg(unix)]
+    let number = |m: &fs::Metadata| std::os::unix::fs::MetadataExt::ino(m);
+    #[cfg(not(unix))]
+    let number = |_: &fs::Metadata| 0;
+    let meta = fs::metadata(path).ok();
+    meta.map(|m| (m.modified().ok(), m.len(), number(&m)))
+}
+
+/// put a changed config in place; false when another process saved it since `before`, or took the lock over
+fn save_config(path: &Path, data: Obj, before: Stamp, lock: Option<&Lock>) -> bool {
+    // Claude Code also saves through a link, so a config kept elsewhere stays linked
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let tmp = PathBuf::from(format!("{}.team-{}", target.display(), sys::pid()));
+    let text = dumps(&Value::Object(data), Some(2), true);
+    let saved = swap::write_new(&tmp, &text).is_ok()
+        && stamp(path) == before
+        && lock.is_none_or(Lock::held)
+        && fs::rename(&tmp, &target).is_ok();
+    if !saved {
+        let _ = fs::remove_file(&tmp);
+    }
+    saved
+}
+
 /// default, named, signed in, no -<n> suffix, last note time
 type KeepRank = (bool, bool, bool, bool, f64);
 
 pub struct Accounts {
     pub state: String,
     pub shared_global: String,
+    pub shared: PathBuf,
 }
 
 impl Accounts {
@@ -177,10 +231,17 @@ impl Accounts {
             })
             .unwrap_or_default();
         entries.sort();
+        // Claude Code and `settle` lock an account with a folder `<id>.lock` beside it, which a kill leaves there
+        let empty = |e: &str| fs::read_dir(self.at(e)).is_ok_and(|mut dir| dir.next().is_none());
+        let lock = |e: &String| {
+            e.strip_suffix(".lock")
+                .is_some_and(|id| entries.iter().any(|x| x == id) || empty(e))
+        };
         found.extend(
             entries
-                .into_iter()
-                .filter(|e| id_ok(e) && e != "default" && self.at(e).is_dir()),
+                .iter()
+                .filter(|e| id_ok(e) && *e != "default" && !lock(e) && self.at(e).is_dir())
+                .cloned(),
         );
         found
     }
@@ -191,10 +252,16 @@ impl Accounts {
             .map(|s| s.trim_matches(py::is_space).to_string())
     }
 
-    /// a default whose folder was removed falls back to the shared login
+    /// signed in, also when a sign-in that failed halfway left the login without its mark
+    fn usable(&self, account: &str) -> bool {
+        self.ids().iter().any(|a| a == account)
+            && (self.signed_in(account) || self.in_file(account))
+    }
+
+    /// a default without a folder or a login falls back to the shared login
     pub fn default(&self) -> String {
         match self.read_trimmed(".default") {
-            Some(account) if self.ids().contains(&account) => account,
+            Some(account) if self.usable(&account) => account,
             _ => "default".into(),
         }
     }
@@ -202,7 +269,7 @@ impl Accounts {
     /// the account run last; the default one when none was recorded, or its folder was removed or signed out
     pub fn last(&self) -> String {
         match self.read_trimmed(".last") {
-            Some(account) if self.ids().contains(&account) && self.signed_in(&account) => account,
+            Some(account) if self.usable(&account) => account,
             _ => self.default(),
         }
     }
@@ -272,12 +339,10 @@ impl Accounts {
     }
 
     fn credential_dir(&self, account: &str) -> PathBuf {
-        if account != "default" {
-            return self.at(account);
-        }
-        match std::env::var("CLAUDE_CONFIG_DIR") {
-            Ok(dir) if !dir.is_empty() => PathBuf::from(dir),
-            _ => home_dir().join(".claude"),
+        if account == "default" {
+            self.shared.clone()
+        } else {
+            self.at(account)
         }
     }
 
@@ -435,31 +500,19 @@ impl Accounts {
             }
             changed.then_some(data)
         };
-        let state = || {
-            let meta = fs::metadata(&path).ok();
-            meta.map(|m| (m.modified().ok(), m.len()))
-        };
         // each round starts by reading what the one before left: a writer without the lock may have undone it
         for _ in 0..5 {
             if completed().is_none() {
                 return;
             }
             let lock = Lock::of(&path);
-            let before = state();
+            let before = stamp(&path);
             let Some(data) = completed() else {
                 return;
             };
-            // Claude Code also saves through a link, so a config kept elsewhere stays linked
-            let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            let tmp = PathBuf::from(format!("{}.team-{}", target.display(), sys::pid()));
-            let text = dumps(&Value::Object(data), Some(2), true);
-            let saved = sys::write_private(&tmp, &text, false).is_ok()
-                && state() == before
-                && lock.as_ref().is_none_or(Lock::held)
-                && fs::rename(&tmp, &target).is_ok();
+            let saved = save_config(&path, data, before, lock.as_ref());
             drop(lock);
             if !saved {
-                let _ = fs::remove_file(&tmp);
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
@@ -476,8 +529,18 @@ impl Accounts {
         })
     }
 
+    /// The mark stays when Claude Code signs the account out, which deletes the credential file and the config's
+    /// sign-in keys, or leaves only the sign-ins to MCP servers in that file; a config with nothing in it tells nothing
     pub fn signed_in(&self, account: &str) -> bool {
-        account == "default" || self.at(account).join(MARK).exists()
+        if account == "default" {
+            return true;
+        }
+        let no_file = || !sys::lexists(&self.credential_file(account));
+        self.at(account).join(MARK).exists()
+            && (load_obj(self.config(account)).is_empty() && no_file()
+                || self.in_file(account)
+                || self.api_key(account).is_some()
+                || cfg!(target_os = "macos") && !self.recorded(account).is_empty())
     }
 
     pub fn name(&self, account: &str) -> String {
@@ -584,35 +647,128 @@ impl Accounts {
     }
 
     pub fn new_id(&self) -> String {
-        let taken: HashSet<String> = self.ids().into_iter().collect();
+        let unfinished = self.unfinished();
         let mut n = 1;
-        while taken.contains(&format!("account-{n}")) {
+        loop {
+            let id = format!("account-{n}");
+            if !sys::lexists(&self.at(&id)) && !unfinished.contains(&id) {
+                return id;
+            }
             n += 1;
         }
-        format!("account-{n}")
     }
 
-    /// a folder signed in again to the Claude account another folder already holds takes that folder's place (its
-    /// id, name and default), so one Claude account keeps one folder; the shared login's account keeps none: the
-    /// folder goes and `default` is returned
-    pub fn settle(&self, account: &str) -> std::io::Result<String> {
+    /// `new_id` with its folder: two sign-ins at the same time never share one
+    pub fn make_id(&self) -> std::io::Result<String> {
+        swap::private_folder(Path::new(&self.state))?;
+        loop {
+            let id = self.new_id();
+            match swap::new_folder(&self.at(&id)) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                made => return made.map(|()| id),
+            }
+        }
+    }
+
+    /// One Claude account keeps one folder: a login just made for the account of another folder moves there. For the
+    /// shared login's account the answer is `default`, and the folder stays until `adopt` moves its login. A login of
+    /// no other folder goes into the account `named` when that one holds none.
+    pub fn settle(&self, account: &str, named: Option<&str>) -> std::io::Result<String> {
+        let refuse = |why: String| Err(std::io::Error::other(why));
+        self.outside()?;
+        if let Some(n) = named {
+            if n == "default" || n == account || !self.ids().iter().any(|id| id == n) {
+                return refuse(format!("no account {n}"));
+            }
+        }
+        let lock = self.swap_lock()?;
+        // while a change stays unfinished no login moves, but a new account still gets its id
+        let ready = self.finish(&lock).map(|_| ());
+        let renew = |keep: &str, ready: std::io::Result<()>| {
+            ready?;
+            self.renew_folder(account, keep, &lock)?;
+            Ok(keep.to_string())
+        };
+        let holds = |id: &str| self.in_file(id) || self.api_key(id).is_some();
+        let named = named.filter(|n| !holds(n));
         if self.same_login(account, "default") {
-            self.remove(account)?;
             return Ok("default".into());
+        }
+        if !account.starts_with("account-") {
+            return Ok(account.into());
+        }
+        if ready.is_err() && self.unfinished().iter().any(|a| a == account) {
+            return ready.map(|()| account.into());
         }
         let twins: Vec<String> = self
             .ids()
             .into_iter()
             .filter(|o| o != "default" && o != account && self.same_login(o, account))
             .collect();
-        if !twins.is_empty() {
-            let keep = self.keeper(&twins);
-            sys::remove_folder(&self.at(&keep))?;
-            fs::rename(self.at(account), self.at(&keep))?;
-            return Ok(keep);
+        // a keychain keeps a login for the path of its folder: moved or deleted, the folder leaves it out of reach
+        if !holds(account) {
+            let own = if twins.is_empty() {
+                named.unwrap_or_default().to_string()
+            } else {
+                self.keeper(&twins)
+            };
+            if own.is_empty() {
+                eprintln!("ai-dev-team: the login is in no credential file, so the account keeps the folder {account}");
+                return Ok(account.into());
+            }
+            let name = self.name(&own);
+            return refuse(format!(
+                "the login in {account} is in no credential file (a keychain keeps it for that folder), so it cannot \
+                 move to {name}. Nothing was changed. Sign {name} in inside it: ai-dev-team --account \"{name}\", \
+                 then /login"
+            ));
         }
-        let email = self.email(account);
-        let local = email.split_once('@').map_or(email.as_str(), |(l, _)| l);
+        // an earlier sign-in that was stopped halfway may have left an `account-<n>` beside the real folder
+        let (left, own): (Vec<String>, Vec<String>) = twins.into_iter().partition(|t| {
+            t.starts_with("account-") && self.label(t).is_none() && self.default() != *t
+        });
+        if let Some(n) = named {
+            let known = own.iter().any(|t| t == n);
+            if !own.iter().any(|t| t != n && (!known || holds(t))) {
+                return renew(n, ready);
+            }
+        }
+        if !(left.is_empty() && own.is_empty()) {
+            let keep = self.keeper(if own.is_empty() { &left } else { &own });
+            return renew(&keep, ready);
+        }
+        let Some(candidate) = self.free_id(&self.email(account), account) else {
+            return Ok(account.into());
+        };
+        swap::go_on(&lock)?;
+        let folder = self.at(&candidate);
+        // a rename replaces an empty folder; on Windows that depends on the Rust and Windows versions. Made here first
+        // on Unix, the one replaced is ours; where Windows replaces one made by hand, it was empty: no login is lost
+        if cfg!(unix) {
+            swap::new_folder(&folder)?;
+        }
+        if let Err(e) = fs::rename(self.at(account), &folder) {
+            if cfg!(unix) {
+                let _ = fs::remove_dir(&folder);
+            }
+            return Err(e);
+        }
+        let mut labels = self.labels();
+        if let Some(i) = labels.iter().position(|(k, _)| k == account) {
+            let (_, label) = labels.remove(i);
+            match labels.iter_mut().find(|(k, _)| *k == candidate) {
+                Some(entry) => entry.1 = label,
+                None => labels.push((candidate.clone(), label)),
+            }
+            write_labels(&self.names_path(), &labels)?;
+        }
+        Ok(candidate)
+    }
+
+    /// a folder id for the account made from its e-mail, which no other account has as id or name; None when the
+    /// e-mail makes none
+    fn free_id(&self, email: &str, account: &str) -> Option<String> {
+        let local = email.split_once('@').map_or(email, |(l, _)| l);
         let mut base = String::new();
         let mut in_run = false;
         for c in local.chars() {
@@ -624,34 +780,26 @@ impl Accounts {
                 in_run = true;
             }
         }
-        let mut base: String = base
+        let base: String = base
             .trim_matches(['.', '-', '_'])
             .chars()
             .take(28)
             .collect();
-        if base.is_empty() {
-            base = account.into();
-        }
         if !id_ok(&base) || base == account {
-            return Ok(account.into());
+            return None;
         }
-        let ids = self.ids();
+        // an id wins over a name in `resolve`, and macOS and Windows take two ids that differ in case for one folder
+        let labels = self.labels().into_iter().filter(|(k, _)| k != account);
+        let taken: HashSet<String> = (self.ids().iter())
+            .map(|id| py::casefold(id))
+            .chain(labels.map(|(_, label)| py::casefold(&label)))
+            .collect();
         let (mut candidate, mut n) = (base.clone(), 2);
-        while ids.contains(&candidate) {
+        while taken.contains(&py::casefold(&candidate)) || sys::lexists(&self.at(&candidate)) {
             candidate = format!("{base}-{n}");
             n += 1;
         }
-        fs::rename(self.at(account), self.at(&candidate))?;
-        let mut labels = self.labels();
-        if let Some(i) = labels.iter().position(|(k, _)| k == account) {
-            let (_, label) = labels.remove(i);
-            match labels.iter_mut().find(|(k, _)| *k == candidate) {
-                Some(entry) => entry.1 = label,
-                None => labels.push((candidate.clone(), label)),
-            }
-            write_labels(&self.names_path(), &labels)?;
-        }
-        Ok(candidate)
+        Some(candidate)
     }
 
     /// of several folders of one Claude account, the one to keep: the default, then a named one, a signed-in one, an
@@ -706,27 +854,46 @@ impl Accounts {
         !email.is_empty() && email == self.email(b).to_lowercase()
     }
 
-    /// folders signed in to the login of the shared login: they only repeat it
+    /// folders signed in to the login of the shared login: they only repeat it. The config still names a login the
+    /// shared folder signed out of, and then such a folder holds the only copy
     pub fn shared_twins(&self) -> Vec<String> {
         self.ids()
             .into_iter()
             .skip(1)
-            .filter(|a| self.same_login(a, "default"))
+            .filter(|a| self.same_login(a, "default") && self.repeats(a, "default"))
+            .collect()
+    }
+
+    /// the shared login and the folders of its Claude account, which share one quota: those that only repeat it and
+    /// those with a later login of it. A folder whose login the shared one cannot stand for is not among them
+    fn shared_group(&self) -> Vec<String> {
+        let mut group = vec!["default".to_string()];
+        group.extend(self.shared_twins());
+        let later = self.ids().into_iter().filter(|a| self.holds_later(a));
+        group.extend(later);
+        group
+    }
+
+    /// what `tidy` lists: (id, reason)
+    pub fn extras(&self) -> Vec<(String, String)> {
+        let reason = |keep: Option<&str>| match keep {
+            None => "never signed in".to_string(),
+            Some("default") => "same Claude account as the shared login".to_string(),
+            Some(keep) => format!("same Claude account as {keep}"),
+        };
+        self.doubles()
+            .into_iter()
+            .map(|(account, keep)| (account, reason(keep.as_deref())))
             .collect()
     }
 
     /// folders that only repeat another (same Claude account, the shared login's included) or were never signed in:
-    /// (id, reason)
-    pub fn extras(&self) -> Vec<(String, String)> {
+    /// (id, the folder that holds its login too; None: it never held one)
+    fn doubles(&self) -> Vec<(String, Option<String>)> {
         let twins = self.shared_twins();
-        let mut found: Vec<(String, String)> = twins
+        let mut found: Vec<(String, Option<String>)> = twins
             .iter()
-            .map(|a| {
-                (
-                    a.clone(),
-                    "same Claude account as the shared login".to_string(),
-                )
-            })
+            .map(|a| (a.clone(), Some("default".to_string())))
             .collect();
         let mut groups: Vec<(String, Vec<String>)> = Vec::new();
         for account in self.ids().into_iter().skip(1) {
@@ -734,8 +901,8 @@ impl Accounts {
             if twins.contains(&account) {
                 continue;
             }
-            if !self.signed_in(&account) && email.is_empty() {
-                found.push((account, "never signed in".into()));
+            if self.never_signed_in(&account) {
+                found.push((account, None));
             } else if !email.is_empty() {
                 let identity = self.identity(&account);
                 match groups.iter_mut().find(|(k, _)| *k == identity) {
@@ -749,22 +916,128 @@ impl Accounts {
                 let keep = self.keeper(&ids);
                 found.extend(
                     ids.iter()
-                        .filter(|o| **o != keep)
-                        .map(|o| (o.clone(), format!("same Claude account as {keep}"))),
+                        .filter(|o| **o != keep && self.repeats(o, &keep))
+                        .map(|o| (o.clone(), Some(keep.clone()))),
                 );
             }
         }
         found
     }
 
+    /// no mark, no account named, and no file of a sign-in that lost its mark or of one to an MCP server
+    fn never_signed_in(&self, account: &str) -> bool {
+        !self.signed_in(account)
+            && self.email(account).is_empty()
+            && !sys::lexists(&self.credential_file(account))
+            && self.api_key(account).is_none()
+    }
+
+    /// What `tidy` calls once its question is answered, which may be long after its list was made: the folder goes
+    /// only while it is still on that list
+    pub fn remove_extra(&self, account: &str) -> std::io::Result<i32> {
+        let other = "its folder no longer only repeats another login (ai-dev-team list shows what it holds)";
+        self.remove_while(account, other, || {
+            let (_, keep) = self.doubles().into_iter().find(|(a, _)| a == account)?;
+            Some(move || match &keep {
+                Some(keep) => self.repeats(account, keep),
+                None => self.never_signed_in(account),
+            })
+        })
+    }
+
+    /// What `login` calls at a "no" or a stop, which may be long after its sign-in: the new folder goes only while
+    /// the shared folder holds a login of the same Claude account, or when it holds none itself. `place` is where the
+    /// launcher found the shared login, since a keychain is nothing to see here
+    pub fn remove_dropped(&self, account: &str, place: &str) -> std::io::Result<i32> {
+        let spare = std::cell::Cell::new(false);
+        let goes = || {
+            let key = self.login_key("default");
+            let shared = place == "keychain" || matches!(self.shared_login(), "file" | "key");
+            if shared && !key.is_empty() && key == self.login_key(account) {
+                spare.set(true);
+                return true;
+            }
+            // a config that names an account may stand for a login in a keychain
+            matches!(self.login(account), Ok(None))
+                && self.api_key(account).is_none()
+                && self.recorded(account).is_empty()
+        };
+        let other = "it may hold the only login of its Claude account";
+        let done = self.remove_while(account, other, || Some(goes))?;
+        if done == 0 && spare.get() {
+            println!("ai-dev-team: the new login was dropped, plain claude keeps the login it had");
+        }
+        Ok(done)
+    }
+
+    /// Removes the folder under the swap lock, so no change of the default account moves a login into it meanwhile.
+    /// `rule` gives what must hold right before, asked again once the credential file is out; None: the folder stays
+    fn remove_while<G: Fn() -> bool>(
+        &self,
+        account: &str,
+        other: &str,
+        rule: impl FnOnce() -> Option<G>,
+    ) -> std::io::Result<i32> {
+        let kept = |why: &dyn std::fmt::Display| {
+            Err(std::io::Error::other(format!(
+                "{account} was not removed: {why}"
+            )))
+        };
+        let lock = match self.swap_lock() {
+            Ok(lock) => lock,
+            Err(e) => return kept(&e),
+        };
+        if self.unfinished().iter().any(|a| a == account) {
+            return kept(
+                &"a change of the default account is not finished: run ai-dev-team default first",
+            );
+        }
+        if account == "default" || !self.ids().iter().any(|a| a == account) {
+            return kept(&"there is no such account folder (ai-dev-team list shows the accounts)");
+        }
+        let Some(goes) = rule() else {
+            return kept(&other);
+        };
+        // a linked folder is unlinked whole: its credential file is never taken out through the link
+        let gone = if sys::is_link(&self.at(account)) {
+            swap::go_on(&lock).map(|()| goes())
+        } else {
+            self.emptied_while(account, &lock, goes)
+        };
+        match gone {
+            Ok(true) => self.remove(account),
+            Ok(false) => kept(&other),
+            Err(e) => kept(&e),
+        }
+    }
+
     pub fn remove(&self, account: &str) -> std::io::Result<i32> {
         if account == "default" || !self.ids().iter().any(|a| a == account) {
             return Ok(1);
         }
-        if self.default() == account {
-            self.set_default("default")?;
+        if sys::is_link(&self.at(account)) {
+            sys::unlink_link(&self.at(account))?;
+            self.forget(account)?;
+            return Ok(0);
+        }
+        // the mark first: `tidy` offers what a stopped deletion leaves only when it does not count as signed in
+        match fs::remove_file(self.at(account).join(MARK)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
         }
         sys::remove_folder(&self.at(account))?;
+        self.forget(account)?;
+        Ok(0)
+    }
+
+    /// what is kept beside a folder that is gone: its quota note, name, last switch and default mark
+    fn forget(&self, account: &str) -> std::io::Result<()> {
+        if self.read_trimmed(".default").as_deref() == Some(account) {
+            self.set_default("default")?;
+        }
+        self.edit_tried(|tried| {
+            tried.shift_remove(account);
+        })?;
         match fs::remove_file(self.note_path(account)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -778,7 +1051,7 @@ impl Accounts {
                 .collect();
             write_json(&self.names_path(), &Value::Object(map))?;
         }
-        Ok(0)
+        Ok(())
     }
 
     /// what `ai-dev-team list` shows: the id beside a name more than one account carries; a folder of the shared
@@ -822,6 +1095,8 @@ impl Accounts {
             }
             if !self.signed_in(account) {
                 line += ", not signed in";
+            } else if self.merges(account) {
+                line += ", a later login of the shared login's account (ai-dev-team default moves it there)";
             }
             // the star row shows the newest note of the shared login and its folders: they share one quota
             let mut sources = vec![account.clone()];
@@ -1010,9 +1285,9 @@ fn window_load(accounts: &Accounts, account: &str, now: f64) -> f64 {
     worst
 }
 
-/// the signed-in accounts to move to from <account>, best first: the same company's first, then one whose quota note
-/// is current, then the one with the most quota left; skip(other) and a load at or past `limit` rule one out, and of
-/// several folders of one Claude account only the best ranked is kept (they share one quota)
+/// the signed-in accounts to move to from <account>, best first: the same company, a current quota note, the most quota
+/// left; skip(other) and a load at or past `limit` rule one out. Folders of one Claude account share one quota, so only
+/// the best ranked is kept, and one with a later login than the shared one stands for both
 fn ranked_others(
     accounts: &Accounts,
     account: &str,
@@ -1024,7 +1299,7 @@ fn ranked_others(
     // another folder signed in to the same login shares its quota: moving there gains nothing (one e-mail in another
     // organization has a quota of its own)
     let company = accounts.company(account);
-    let twins = accounts.shared_twins();
+    let shared = accounts.shared_group();
     for other in accounts.ids() {
         if other == account
             || !accounts.signed_in(&other)
@@ -1034,7 +1309,7 @@ fn ranked_others(
             continue;
         }
         // the shared login and its folders are one login
-        let identity = if other == "default" || twins.contains(&other) {
+        let identity = if shared.contains(&other) {
             "shared".into()
         } else {
             accounts.identity(&other)
@@ -1057,14 +1332,17 @@ fn ranked_others(
         found.push((rank, other, identity));
     }
     found.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let later = found.iter().map(|f| &f.1).find(|a| accounts.holds_later(a));
+    let later = later.cloned();
     let mut seen = HashSet::new();
     let mut ranked = Vec::new();
     for (_, other, identity) in found {
         if !identity.is_empty() && seen.contains(&identity) {
             continue;
         }
+        let stand_in = later.clone().filter(|_| identity == "shared");
         seen.insert(identity);
-        ranked.push(other);
+        ranked.push(stand_in.unwrap_or(other));
     }
     ranked
 }
@@ -1149,18 +1427,22 @@ fn start_offer(accounts: &Accounts, account: &str, now: f64) -> Option<(String, 
     if others.is_empty() {
         return None;
     }
-    let twins = accounts.shared_twins();
+    let shared = accounts.shared_group();
     let mut rows = Vec::new();
     for other in others {
-        if other == "default" || twins.contains(&other) {
-            // a folder of the shared login is offered as the shared login, with the newest note of the two
-            let mut sources = vec!["default".to_string()];
-            sources.extend(twins.iter().cloned());
-            let note = newest(sources.iter().map(|a| accounts.note(a)).collect());
+        if shared.contains(&other) {
+            // a folder that only repeats the shared login is offered as the shared login; either way the newest note
+            // of them all is shown
+            let note = newest(shared.iter().map(|a| accounts.note(a)).collect());
+            let (id, star) = if accounts.holds_later(&other) {
+                (other.as_str(), "")
+            } else {
+                ("default", " \u{2b50}")
+            };
             rows.push([
-                "default".into(),
-                accounts.name("default") + " \u{2b50}",
-                quota_text(&note, &accounts.email("default"), now),
+                id.into(),
+                accounts.name(id) + star,
+                quota_text(&note, &accounts.email(id), now),
             ]);
         } else {
             rows.push([
@@ -1231,10 +1513,82 @@ pub fn run(argv: &[String]) -> i32 {
     let accounts = Accounts {
         state: argv[0].clone(),
         shared_global: argv[1].clone(),
+        shared: match std::env::var("CLAUDE_CONFIG_DIR") {
+            Ok(dir) if !dir.is_empty() => PathBuf::from(dir),
+            _ => home_dir().join(".claude"),
+        },
     };
     let (command, args) = (argv[2].as_str(), &argv[3..]);
     let n = args.len();
+    // in a shell inside a session the account's own folder counts as the shared one, and its login as repeated there
+    if matches!(command, "extras" | "remove") {
+        if let Err(e) = accounts.outside() {
+            return failed(e);
+        }
+    }
+    // these name or delete account folders: one of an unfinished change may hold the only copy of a login
+    if matches!(command, "extras" | "remove" | "rename") {
+        let _ = accounts.recover();
+    }
+    if command == "extras" {
+        accounts.sweep();
+    }
     match command {
+        "shared-login" => match accounts.outside() {
+            Ok(()) => {
+                println!("{}", accounts.shared_login());
+                0
+            }
+            Err(e) => failed(e),
+        },
+        "default-offers" if n == 1 => {
+            for account in accounts.offers(&args[0]) {
+                println!(
+                    "{account}\x1f{}\x1f{}",
+                    accounts.name(&account),
+                    accounts.email(&account)
+                );
+            }
+            0
+        }
+        "default-check" if n == 2 => match accounts.can_adopt(&args[0], &args[1]) {
+            Ok((moves, sessions)) => {
+                println!("{}", if moves { "move" } else { "keep" });
+                for session in sessions {
+                    println!("{session}");
+                }
+                0
+            }
+            Err(e) => failed(e),
+        },
+        "adopt" if n == 1 => match accounts.adopt(&args[0]) {
+            Ok(parked) => {
+                println!("{parked}");
+                0
+            }
+            Err(e) => failed(e),
+        },
+        "recover" => match accounts.recover() {
+            Ok(moved) => {
+                if moved {
+                    println!("{}", accounts.name("default"));
+                }
+                0
+            }
+            Err(e) => failed(e),
+        },
+        "absorb" => code(accounts.absorb_signed_in().map(|()| 0)),
+        "hold" if n == 2 => match accounts.hold(&args[0], args[1].parse().unwrap_or(0)) {
+            Ok(id) => {
+                println!("{id}");
+                0
+            }
+            Err(e) => failed(e),
+        },
+        "release" if n == 1 => {
+            accounts.drop_run(args[0].parse().unwrap_or(0));
+            0
+        }
         "resolve" => {
             let query = args.join(" ");
             if let Some(found) = accounts.resolve(&query) {
@@ -1307,11 +1661,14 @@ pub fn run(argv: &[String]) -> i32 {
             }
             Err(e) => failed(e),
         },
-        "new-id" => {
-            println!("{}", accounts.new_id());
-            0
-        }
-        "settle" if n > 0 => match accounts.settle(&args[0]) {
+        "new-id" => match accounts.make_id() {
+            Ok(id) => {
+                println!("{id}");
+                0
+            }
+            Err(e) => failed(e),
+        },
+        "settle" if n > 0 => match accounts.settle(&args[0], args.get(1).map(String::as_str)) {
             Ok(id) => {
                 println!("{id}");
                 0
@@ -1332,10 +1689,22 @@ pub fn run(argv: &[String]) -> i32 {
             0
         }
         "extras" => {
+            let unfinished = accounts.unfinished();
             for (account, why) in accounts.extras() {
-                println!("{account}\x1f{}\x1f{why}", accounts.name(&account));
+                if !unfinished.contains(&account) {
+                    println!("{account}\x1f{}\x1f{why}", accounts.name(&account));
+                }
             }
             0
+        }
+        "remove" if n == 2 && args[1] == "extra" => code(accounts.remove_extra(&args[0])),
+        "remove" if n == 3 && args[1] == "dropped" => {
+            code(accounts.remove_dropped(&args[0], &args[2]))
+        }
+        "remove" if n == 1 && accounts.unfinished().contains(&args[0]) => {
+            failed(std::io::Error::other(
+                "a change of the default account is not finished: run ai-dev-team default first",
+            ))
         }
         "remove" if n == 1 => code(accounts.remove(&args[0])),
         "watch-limit" if n == 5 || n == 6 => {
