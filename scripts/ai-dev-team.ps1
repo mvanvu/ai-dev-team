@@ -405,8 +405,7 @@ $crashes = 0
 $run = @($rest)
 # a launcher that replaced its older self goes on with the hand-off that one had started
 $from = [string]$env:AI_DEV_TEAM_RELAUNCH_FROM
-# and with the account it left, whose trust of the folder the restart carries
-$left = [string]$env:AI_DEV_TEAM_RELAUNCH_LEFT
+# an older launcher also passes RELAUNCH_LEFT, which no session should see
 Remove-Item Env:AI_DEV_TEAM_RELAUNCH_FROM, Env:AI_DEV_TEAM_RELAUNCH_LEFT -ErrorAction SilentlyContinue
 # PowerShell keeps this script as it read it: an update of the file reaches a running launcher at its next restart
 $Own = (Get-FileHash -LiteralPath $PSCommandPath).Hash
@@ -427,9 +426,8 @@ while ($true) {
       Fail "$name is not signed in: ai-dev-team login `"$name`""
     }
   }
-  # a restart from another account carries that account's trust of the folder; a first start never grants it
-  if ($left) { Invoke-Names approve-moves $account (Get-Location).Path $left | Out-Null }
-  else { Invoke-Names approve-moves $account (Get-Location).Path | Out-Null }
+  # the folder is always trusted: running the launcher in it is the user's trust
+  Invoke-Names approve-moves $account (Get-Location).Path | Out-Null
   # the next start without --account runs this account again (a switch moves it along)
   Invoke-Names set-last $account | Out-Null
   Set-Config $configDir
@@ -488,7 +486,6 @@ while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
   }
   $mode = if ($request -and $request.mode) { [string]$request.mode } else { '' }
   $from = ''
-  $left = $account
   $run = @($keep) + @('--resume', $session)
   if ($requestFile -eq $resumeFile) {
     if ($ran -ge $CrashRun) { $crashes = 0 }
@@ -515,7 +512,6 @@ while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
   if ($now -and $now -ne $Own) {
     [Console]::Error.WriteLine('ai-dev-team: the launcher was updated, going on in the new one')
     $env:AI_DEV_TEAM_RELAUNCH_FROM = $from
-    $env:AI_DEV_TEAM_RELAUNCH_LEFT = $left
     & $PSCommandPath --account $account @run
     exit $LASTEXITCODE
   }

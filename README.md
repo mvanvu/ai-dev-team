@@ -59,6 +59,7 @@ ai-dev-team update              # update the plugin and this launcher
 ```
 
 - When a turn ends on a usage limit or a failed sign-in, the launcher moves the session to another signed-in account and continues.
+- The launcher trusts the folder it is started in, on every account, so Claude Code does not show its trust dialog there. Start it only in folders you trust. In your home folder itself Claude Code still asks.
 - `/ai-dev-team:account Work` switches the current session and resumes the same conversation.
 - `/ai-dev-team:account auto on|off` turns the automatic switch on or off.
 - `/ai-dev-team:account rename <name>` names the current account.

@@ -65,26 +65,6 @@ pub fn normpath(path: &str) -> String {
     }
 }
 
-/// Python's `os.path.dirname` of a normalized absolute path.
-pub fn dirname(path: &str) -> String {
-    #[cfg(windows)]
-    {
-        Path::new(path)
-            .parent()
-            .map_or_else(|| path.to_string(), |p| p.to_string_lossy().into_owned())
-    }
-    #[cfg(not(windows))]
-    {
-        let i = path.rfind('/').map_or(0, |i| i + 1);
-        let head = &path[..i];
-        if !head.is_empty() && !head.chars().all(|c| c == '/') {
-            head.trim_end_matches('/').to_string()
-        } else {
-            head.to_string()
-        }
-    }
-}
-
 /// Python's `os.path.realpath`: symbolic links resolved where the path exists, the rest kept as written.
 pub fn realpath(path: &str) -> String {
     let abs = abspath(path);
@@ -112,10 +92,17 @@ pub fn realpath(path: &str) -> String {
 }
 
 fn strip_verbatim(p: PathBuf) -> String {
-    let s = p.to_string_lossy().into_owned();
+    plain_path(p.to_string_lossy().into_owned())
+}
+
+/// a Windows path without the `\\?\` that canonicalize puts before it
+fn plain_path(s: String) -> String {
     match s.strip_prefix(r"\\?\") {
-        Some(rest) if !rest.starts_with("UNC\\") => rest.to_string(),
-        _ => s,
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => rest.to_string(),
+        },
+        None => s,
     }
 }
 
@@ -335,4 +322,19 @@ pub fn write_private(path: &Path, text: &str, exclusive: bool) -> io::Result<()>
 
 pub fn pid() -> u32 {
     std::process::id()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn plain_path_drops_the_verbatim_prefix() {
+        for (path, plain) in [
+            (r"\\?\C:\work\x", r"C:\work\x"),
+            (r"\\?\UNC\server\share\x", r"\\server\share\x"),
+            (r"\\server\share\x", r"\\server\share\x"),
+            ("/home/x", "/home/x"),
+        ] {
+            assert_eq!(super::plain_path(path.into()), plain);
+        }
+    }
 }

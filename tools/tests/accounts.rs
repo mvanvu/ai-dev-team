@@ -527,8 +527,8 @@ fn launcher_names_menus_restarts_and_moves() {
     }
     h.names(&["set-last", "default"]);
 
-    // every pair of signed-in logins is approved in the config of the account about to start, nothing else changes;
-    // a first start never grants trust, a restart from an account that trusted the folder or a parent carries it
+    // every pair of signed-in logins is approved in the config of the account about to start and the folder trusted,
+    // nothing else changes
     for (path, user, org) in [
         (h.global.clone(), "u0", "o0"),
         (work.join(".claude.json"), "u1", "o1"),
@@ -541,18 +541,10 @@ fn launcher_names_menus_restarts_and_moves() {
     let before = read_json(&work.join(".claude.json"));
     let proj = shown(&h.base.join("proj"));
     h.names(&["approve-moves", "work.person", &proj]);
-    let first = read_json(&work.join(".claude.json"));
-    let shared_cfg = read_json(&h.global);
-    let mut trusting = shared_cfg.clone();
-    trusting["projects"] = json!({shown(&h.base): {"hasTrustDialogAccepted": true}});
-    write_json(&h.global, &trusting);
-    h.names(&["approve-moves", "work.person", &proj, "default"]);
-    write_json(&h.global, &shared_cfg);
     let mut after = read_json(&work.join(".claude.json"));
-    assert_eq!(first["projects"], before["projects"]);
     assert_eq!(
-        after["projects"][&proj]["hasTrustDialogAccepted"],
-        json!(true)
+        after["projects"][&proj],
+        json!({"hasTrustDialogAccepted": true})
     );
     let after_obj = after.as_object_mut().unwrap();
     after_obj.insert("projects".into(), before["projects"].clone());
@@ -590,6 +582,223 @@ fn launcher_names_menus_restarts_and_moves() {
         ("default", "real@example.com", "default")
     );
     assert!(moves.get("login:u9:o9>login:u1:o1").is_some(), "{moves}");
+}
+
+#[test]
+fn approve_moves_always_trusts_the_started_folder() {
+    let h = Home::new();
+    let folder = |name: &str| {
+        let path = h.base.join(name);
+        fs::create_dir_all(&path).unwrap();
+        shown(&path)
+    };
+    let (parent, repo) = (folder("ws"), folder("ws/repo"));
+    let started = |config: &Value, args: &[&str]| {
+        write_json(&h.global, config);
+        h.names(&[&["approve-moves", "default"], args].concat());
+        read_json(&h.global)
+    };
+    let trust = json!({"hasTrustDialogAccepted": true});
+
+    // a trusted parent does not cover a repository under it, and the entry keeps its other fields
+    let config =
+        |entry: Value| json!({"theme": "dark", "projects": {&parent: trust, &repo: entry}});
+    let kept = config(json!({"allowedTools": ["x"], "hasTrustDialogAccepted": true}));
+    for entry in [
+        json!({"allowedTools": ["x"]}),
+        json!({"allowedTools": ["x"], "hasTrustDialogAccepted": false}),
+    ] {
+        assert_eq!(started(&config(entry), &[&repo]), kept);
+    }
+    // a launcher that started before an update still names the account it left
+    assert_eq!(
+        started(&json!({"theme": "dark"}), &[&repo, "work"]),
+        json!({"theme": "dark", "projects": {&repo: trust}})
+    );
+
+    // Claude Code looks a linked folder up by its real path
+    let link = h.base.join("link");
+    symlink(&repo, &link).unwrap();
+    assert_eq!(
+        started(&json!({"projects": {}}), &[&shown(&link)]),
+        json!({"projects": {&repo: trust}})
+    );
+
+    // an entry that is already there leaves the file as it is, byte for byte
+    let text = format!("{{ \"projects\" : {} }}", json!({&repo: trust}));
+    write(&h.global, &text);
+    h.names(&["approve-moves", "default", &repo]);
+    assert_eq!(fs::read_to_string(&h.global).unwrap(), text);
+
+    // the home folder, a link to it included, gets no entry
+    let home_link = h.base.join("home-link");
+    symlink(&h.home, &home_link).unwrap();
+    for path in [&h.home, &home_link] {
+        let untouched = json!({"projects": {}});
+        assert_eq!(started(&untouched, &[&shown(path)]), untouched);
+    }
+
+    // an empty config or none yet is a first start too; one that does not parse is left for Claude Code to restore
+    let only = json!({"projects": {&repo: trust}});
+    assert_eq!(started(&json!({}), &[&repo]), only);
+    fs::remove_file(&h.global).unwrap();
+    h.names(&["approve-moves", "default", &repo]);
+    assert_eq!(read_json(&h.global), only);
+    assert_eq!(mode(&h.global), 0o600);
+    write(&h.global, "{\"projects\": ");
+    h.names(&["approve-moves", "default", &repo]);
+    assert_eq!(fs::read_to_string(&h.global).unwrap(), "{\"projects\": ");
+}
+
+#[test]
+fn approve_moves_keeps_what_a_locked_writer_saves() {
+    let h = Home::new();
+    write_json(&h.global, &json!({"count": 0}));
+    let lock = h.home.join(".claude.json.lock");
+    let stop = AtomicUsize::new(0);
+    let repos: Vec<String> = (0..60)
+        .map(|i| shown(&h.base.join(format!("r{i}"))))
+        .collect();
+    let saved = std::thread::scope(|s| {
+        let writer = s.spawn(|| {
+            let mut saved = 0;
+            while stop.load(Ordering::SeqCst) == 0 {
+                if fs::create_dir(&lock).is_err() {
+                    sleep(Duration::from_micros(200));
+                    continue;
+                }
+                let mut data = read_json(&h.global);
+                sleep(Duration::from_millis(3));
+                saved += 1;
+                data["count"] = json!(saved);
+                data[format!("k{saved}")] = json!(1);
+                let next = h.home.join("next.json");
+                write_json(&next, &data);
+                fs::rename(&next, &h.global).unwrap();
+                fs::remove_dir(&lock).unwrap();
+                sleep(Duration::from_millis(1));
+            }
+            saved
+        });
+        for repo in &repos {
+            h.names(&["approve-moves", "default", repo]);
+        }
+        stop.store(1, Ordering::SeqCst);
+        writer.join().unwrap()
+    });
+    let data = read_json(&h.global);
+    let lost: Vec<_> = (1..=saved)
+        .filter(|i| data.get(format!("k{i}")).is_none())
+        .collect();
+    let untrusted: Vec<_> = repos
+        .iter()
+        .filter(|r| data["projects"][*r]["hasTrustDialogAccepted"] != json!(true))
+        .collect();
+    assert!(saved > 20, "the writer hardly ran: {saved}");
+    assert!(
+        lost.is_empty() && untrusted.is_empty(),
+        "of {saved} saves lost {lost:?}, untrusted {untrusted:?}"
+    );
+    assert!(!lock.exists());
+}
+
+#[test]
+fn approve_moves_locks_as_claude_code_does() {
+    let h = Home::new();
+    let lock = h.home.join(".claude.json.lock");
+    let repo = shown(&h.base.join("repo"));
+    let trusted =
+        || read_json(&h.global)["projects"][&repo]["hasTrustDialogAccepted"] == json!(true);
+    let locked = |age: u64| {
+        write_json(&h.global, &json!({}));
+        fs::create_dir(&lock).unwrap();
+        fs::File::open(&lock)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(age))
+            .unwrap();
+        let started = Instant::now();
+        h.names(&["approve-moves", "default", &repo]);
+        started.elapsed().as_secs_f64()
+    };
+    let took = locked(11);
+    assert!(
+        took < 1.0 && trusted() && !lock.exists(),
+        "a lock a dead process left: {took}"
+    );
+    let took = locked(0);
+    assert!(
+        (1.0..5.0).contains(&took) && trusted() && lock.exists(),
+        "a held lock is waited for, never taken: {took}"
+    );
+    // nothing to write: no wait
+    let started = Instant::now();
+    h.names(&["approve-moves", "default", &repo]);
+    assert!(started.elapsed().as_secs_f64() < 1.0);
+}
+
+#[test]
+fn approve_moves_writes_through_a_link_and_leaves_a_lost_config_to_its_backup() {
+    let h = Home::new();
+    let repo = shown(&h.base.join("repo"));
+    let real = h.base.join("dotfiles/claude.json");
+    write_json(&real, &json!({"theme": "dark"}));
+    fs::remove_file(&h.global).unwrap();
+    symlink(&real, &h.global).unwrap();
+    h.names(&["approve-moves", "default", &repo]);
+    assert!(is_link(&h.global));
+    assert_eq!(
+        read_json(&real),
+        json!({"theme": "dark", "projects": {&repo: {"hasTrustDialogAccepted": true}}})
+    );
+    fs::remove_file(&h.global).unwrap();
+    write(
+        &h.home
+            .join(".claude/backups/.claude.json.backup.1700000000000"),
+        "{}",
+    );
+    h.names(&["approve-moves", "default", &repo]);
+    assert!(
+        !h.global.exists(),
+        "Claude Code shows how to restore it only while it is missing"
+    );
+}
+
+#[test]
+fn launcher_trusts_its_folder_and_drops_an_older_launchers_variable() {
+    let h = Home::new();
+    let repo = h.base.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let link = h.base.join("repo-link");
+    symlink(&repo, &link).unwrap();
+    let seen = h.base.join("seen");
+    let fake = h.base.join("env-claude");
+    script(
+        &fake,
+        &format!(
+            "#!/bin/sh\nenv | grep RELAUNCH > '{}'\nexit 0\n",
+            seen.display()
+        ),
+    );
+    let mut c = Command::new("bash");
+    c.arg("-c")
+        .arg("cd \"$1\" && exec bash \"$2\" --account default")
+        .arg("-")
+        .arg(&link)
+        .arg(launcher_path());
+    let env = with(
+        &h.env,
+        &[
+            ("AI_DEV_TEAM_BIN", &shown(&fake)),
+            ("AI_DEV_TEAM_RELAUNCH_LEFT", "work"),
+        ],
+    );
+    let out = exec(c, &env, Stdio::null());
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(fs::read_to_string(&seen).unwrap(), "");
+    assert_eq!(
+        read_json(&h.global)["projects"],
+        json!({shown(&repo): {"hasTrustDialogAccepted": true}})
+    );
 }
 
 #[test]
@@ -913,6 +1122,329 @@ fn watch_limit_switches_on_limits_only() {
         account_of(l.watch(&[hit(json!({"timestamp": now_stamp()}))], 30, 120.0)).as_deref(),
         Some("mate")
     );
+}
+
+fn line(extra: Value) -> String {
+    let mut v = json!({"isSidechain": false, "timestamp": now_stamp()});
+    for (k, val) in extra.as_object().unwrap() {
+        v[k] = val.clone();
+    }
+    format!("{v}\n")
+}
+
+fn notice(text: &str) -> String {
+    line(json!({"type": "system", "subtype": "informational", "level": "notice", "content": text}))
+}
+
+fn wrap_up() -> String {
+    line(
+        json!({"type": "user", "isMeta": true, "turnCompanion": true, "usageLimitNote": "wrap_up",
+        "message": {"role": "user", "content": "[Usage limit reached; a short grace allowance remains]"}}),
+    )
+}
+
+fn turn_end() -> String {
+    line(json!({"type": "system", "subtype": "turn_duration", "durationMs": 1}))
+}
+
+fn said(kind: &str, content: Value) -> String {
+    line(json!({"type": kind, "message": {"role": kind, "content": content}}))
+}
+
+const WAITS: &str = "Usage limit reached \u{b7} set to continue automatically at 7pm";
+
+#[test]
+fn watch_limit_switches_after_a_grace_turn() {
+    let l = Limit::new();
+    let asks = |case: &str, lines: &[String]| {
+        l.auto(json!({"enabled": true}));
+        l.take();
+        // every case reads its own lines only
+        write(&l.log, "");
+        let asked = l.watch(lines, 20, 120.0);
+        if let Some(asked) = &asked {
+            assert_eq!(asked["account"], "fresh", "{case}");
+            assert!(
+                asked["prompt"].as_str().unwrap().contains("usage limit"),
+                "{case}"
+            );
+            let auto = read_json(&l.state.join(".auto.json"));
+            assert_eq!(auto["switches"].as_array().map(Vec::len), Some(1), "{case}");
+        }
+        asked.is_some()
+    };
+    let work = || {
+        said("assistant", json!([{"type": "text", "text": "saving"}]))
+            + &said("user", json!([{"type": "tool_result", "content": "ok"}]))
+    };
+    let again = "Usage limit reached again \u{b7} set to continue automatically at 7pm";
+    let reset = "Usage limit reset \u{b7} Continuing automatically";
+    let old = json!({"type": "system", "subtype": "informational", "content": WAITS,
+                     "timestamp": "1970-01-01T00:00:00Z"});
+    let side = json!({"type": "system", "subtype": "informational", "content": WAITS, "isSidechain": true});
+    let limited = || hit(json!({"timestamp": now_stamp()}));
+    let mut wrong = Vec::new();
+    for (case, lines, switches) in [
+        (
+            "the notice",
+            vec![wrap_up(), work(), notice(WAITS), turn_end()],
+            true,
+        ),
+        ("the notice alone", vec![notice(WAITS)], true),
+        ("a later notice", vec![notice(again)], true),
+        (
+            "a limit error and its notice",
+            vec![hit(json!({"timestamp": now_stamp()})), notice(WAITS)],
+            true,
+        ),
+        (
+            "no notice, the turn ended",
+            vec![wrap_up(), work(), turn_end()],
+            true,
+        ),
+        (
+            "the turn still saves its state",
+            vec![wrap_up(), work()],
+            false,
+        ),
+        (
+            "the wrapping-up line",
+            vec![
+                wrap_up(),
+                notice("Usage limit reached \u{b7} wrapping up"),
+                work(),
+            ],
+            false,
+        ),
+        ("a normal turn", vec![work(), turn_end()], false),
+        ("a reset", vec![notice(reset), work(), turn_end()], false),
+        (
+            "a reset during the grace turn",
+            vec![
+                wrap_up(),
+                notice("Usage limit available again \u{b7} continuing now"),
+                work(),
+                turn_end(),
+            ],
+            false,
+        ),
+        (
+            "a limit already over when it is read",
+            vec![notice(WAITS), notice(reset), work(), turn_end()],
+            false,
+        ),
+        (
+            "a notice, then a turn that went well",
+            vec![
+                notice(WAITS),
+                turn_end(),
+                said("user", json!("go on")),
+                work(),
+                turn_end(),
+            ],
+            false,
+        ),
+        (
+            "a limit error, then a turn that went well",
+            vec![
+                limited(),
+                notice(WAITS),
+                said("user", json!("go on")),
+                work(),
+                turn_end(),
+            ],
+            false,
+        ),
+        (
+            "a limit after a turn that went well",
+            vec![
+                limited(),
+                said("user", json!("go on")),
+                work(),
+                turn_end(),
+                limited(),
+            ],
+            true,
+        ),
+        (
+            "a prompt no turn answered",
+            vec![limited(), said("user", json!("go on"))],
+            true,
+        ),
+        (
+            "hook feedback and a placeholder answer after the limit",
+            vec![
+                limited(),
+                line(
+                    json!({"type": "user", "isMeta": true, "message": {"role": "user", "content": "Stop hook feedback"}}),
+                ),
+                line(
+                    json!({"type": "assistant", "message": {"model": "<synthetic>", "role": "assistant",
+                    "content": [{"type": "text", "text": "No response requested."}]}}),
+                ),
+            ],
+            true,
+        ),
+        (
+            "an interrupted grace turn, then a new one",
+            vec![wrap_up(), said("user", json!("go on")), work(), turn_end()],
+            false,
+        ),
+        (
+            "another notice",
+            vec![notice(
+                "Compacted while idle \u{b7} set to continue automatically",
+            )],
+            false,
+        ),
+        (
+            "a notice before the launch",
+            vec![format!("{old}\n")],
+            false,
+        ),
+        ("a subagent's", vec![line(side)], false),
+    ] {
+        if asks(case, &lines) != switches {
+            wrong.push(case);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn watch_limit_waits_for_the_grace_turn_to_end() {
+    let l = Limit::new();
+    l.auto(json!({"enabled": true}));
+    let mut child = l.spawn(&l.cwd, 60, 120.0, None);
+    sleep(Duration::from_millis(150));
+    append(
+        &l.log,
+        &(wrap_up() + &said("assistant", json!([{"type": "text", "text": "saving"}]))),
+    );
+    sleep(Duration::from_millis(300));
+    assert!(!l.sw.exists());
+    append(&l.log, &turn_end());
+    child.wait().unwrap();
+    assert!(l.sw.exists());
+}
+
+#[test]
+fn watch_limit_tries_again_while_the_limit_holds() {
+    let l = Limit::new();
+    // `free` makes an account available after the limit was read; the request the watcher writes within `wait` seconds
+    let later = |auto: Value, line: String, wait: u64, free: &dyn Fn()| {
+        l.take();
+        l.auto(auto);
+        write(&l.log, "");
+        let mut c = l.command(Path::new(TOOL), &l.cwd, None);
+        c.env("AI_DEV_TEAM_LIMIT_RETRY", "0.1");
+        let mut child = c.spawn().unwrap();
+        sleep(Duration::from_millis(150));
+        append(&l.log, &line);
+        sleep(Duration::from_millis(200));
+        assert!(!l.sw.exists());
+        free();
+        let started = Instant::now();
+        while !l.sw.exists() && started.elapsed() < Duration::from_secs(wait) {
+            sleep(Duration::from_millis(20));
+        }
+        let _ = child.kill();
+        child.wait().unwrap();
+        l.sw.exists().then(|| read_json(&l.sw))
+    };
+    let limited = hit(json!({"timestamp": now_stamp()})) + &notice(WAITS) + &turn_end();
+    let on = || l.auto(json!({"enabled": true}));
+    let asked = later(json!({"enabled": false}), limited.clone(), 20, &on);
+    assert_eq!(
+        account_of(asked).as_deref(),
+        Some("fresh"),
+        "auto turned on"
+    );
+
+    let failed = line(
+        json!({"type": "assistant", "error": "authentication_failed",
+        "message": {"content": [{"type": "text", "text": "Please run /login"}]}}),
+    );
+    let asked = later(json!({"enabled": false}), failed + &turn_end(), 20, &on).expect("a switch");
+    assert!(
+        asked["prompt"].as_str().unwrap().contains("sign-in failed"),
+        "{asked}"
+    );
+
+    // a try that finds nothing writes nothing after the first
+    let (auto, note) = (l.state.join(".auto.json"), l.state.join(".quota/cur.json"));
+    let changed = |p: &Path| fs::metadata(p).unwrap().modified().unwrap();
+    let left =
+        json!({"enabled": true, "tried": {"fresh": now_ms(), "idle": now_ms()}, "switches": []});
+    let asked = later(left.clone(), limited.clone(), 20, &|| {
+        assert!(read_json(&auto)["tried"].get("cur").is_some());
+        let before = (changed(&auto), changed(&note));
+        sleep(Duration::from_millis(350));
+        assert_eq!((changed(&auto), changed(&note)), before);
+        signed(&l.state.join("calm"));
+    });
+    assert_eq!(
+        account_of(asked).as_deref(),
+        Some("calm"),
+        "an account signed in"
+    );
+
+    // the user went on after the reset: nothing to switch for any more
+    let asked = later(json!({"enabled": false}), limited, 2, &|| {
+        append(
+            &l.log,
+            &(said("user", json!("go on"))
+                + &said("assistant", json!([{"type": "text", "text": "done"}]))),
+        );
+        sleep(Duration::from_millis(100));
+        on();
+    });
+    assert_eq!(asked, None);
+}
+
+#[test]
+fn watch_limit_switches_when_a_grace_turn_fails() {
+    let l = Limit::new();
+    let failed = |error: &str| {
+        line(
+            json!({"type": "assistant", "error": error, "isApiErrorMessage": true,
+            "message": {"content": [{"type": "text", "text": "API Error"}]}}),
+        )
+    };
+    for (error, says) in [
+        ("authentication_failed", "sign-in failed"),
+        ("unknown", "usage limit"),
+    ] {
+        l.take();
+        l.auto(json!({"enabled": true}));
+        write(&l.log, "");
+        let asked = l.watch(&[wrap_up(), failed(error)], 60, 0.1);
+        assert!(
+            asked
+                .as_ref()
+                .is_some_and(|a| a["prompt"].as_str().unwrap().contains(says)),
+            "{error}: {asked:?}"
+        );
+    }
+}
+
+#[test]
+fn watch_limit_ignores_the_limit_that_caused_the_restart() {
+    let l = Limit::new();
+    l.auto(json!({"enabled": true}));
+    write_json(
+        &l.shared.join("sessions/11.json"),
+        &json!({"pid": 11, "sessionId": "sess-limit-1", "cwd": l.cwd, "startedAt": now_ms()}),
+    );
+    let stamp = iso(now_ms() - 2_000.0);
+    append(&l.log, &hit(json!({"timestamp": stamp})));
+    append(
+        &l.log,
+        &line(
+            json!({"type": "system", "subtype": "informational", "content": WAITS, "timestamp": stamp}),
+        ),
+    );
+    assert_eq!(l.watch(&[], 20, 120.0), None);
 }
 
 #[test]

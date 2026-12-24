@@ -14,10 +14,12 @@
 //! the credential cannot be read (a keychain).
 
 mod clock;
+mod lock;
 mod py;
 mod sys;
 mod watch;
 
+use lock::Lock;
 use py::{dumps, load_obj, Obj};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
@@ -53,16 +55,16 @@ usage: ai-dev-team-tool accounts <state> <shared global config> <command> [args]
                               make the shared folders Claude Code fills, and merge a real folder of the account folder
                               into the shared one of the same name, so the launcher links it
   read-switch <file>          print the switch request's account, session, prompt and mode, one per line
-  approve-moves <id> [folder] [<left id>]
-                              let a session another of the accounts started go on in <id> without Claude Code asking;
-                              on a restart from <left id>, copy that account's trust of the folder (default: the
-                              current one), so no dialog stops it; a first start (no <left id>) never grants trust
+  approve-moves <id> [folder]
+                              before a start on <id>: let it go on with a session another of the accounts started and
+                              trust the folder (default: the current one; never the home folder), so Claude Code asks
+                              about neither
   watch-limit <id> <switch file> <cwd> <shared Claude folder> <since ms> [<launcher pid>]
                               run beside the session the launcher started (until it is stopped or the launcher is
                               gone): when a turn of that session ends on a usage limit or a failed sign-in, pick the
                               signed-in account with the most quota left (the same company's first, a current quota
-                              note before a stale one) and write the switch request; the launcher then resumes the
-                              conversation on it
+                              note before a stale one) and write the switch request (while the limit holds and no
+                              account is free, again every minute); the launcher then resumes the conversation on it
   plugin-version <installed_plugins.json> <plugin@marketplace>
                               print the installed version of the plugin
 ";
@@ -367,13 +369,10 @@ impl Accounts {
         }
     }
 
-    /// Before the launcher starts Claude Code on the account: a switch resumes a session another of the user's logins
-    /// started, and Claude Code asks before it goes on under the new login; no one answers while the user is away, so
-    /// the "don't ask again" choice is recorded for every pair of the accounts the user signed in (the user chose
-    /// this, knowing each organization's admins may read what moves). On a restart from the account `left`, the
-    /// folder's trust is copied from that account's config when it trusted the folder (or a parent), so no trust
-    /// dialog stops it either; a first start never grants trust: Claude Code asks then, as it always does.
-    pub fn approve_moves(&self, account: &str, folder: Option<&str>, left: Option<&str>) {
+    /// Before the launcher starts Claude Code on the account, the answers it would wait for while no one is there: the
+    /// user chose to move sessions between all signed-in accounts (each organization's admins may read what moves) and
+    /// to trust every folder the launcher is started in.
+    pub fn approve_moves(&self, account: &str, folder: Option<&str>) {
         let path = self.config(account);
         let keys: BTreeSet<String> = self
             .ids()
@@ -389,64 +388,92 @@ impl Accounts {
                     .map(move |d| format!("{s}>{d}"))
             })
             .collect();
-        let folder = sys::abspath(
-            &folder
-                .filter(|f| !f.is_empty())
-                .map_or_else(sys::cwd, str::to_string),
-        );
-        let trusted = left.is_some_and(|l| {
-            !l.is_empty() && l != account && trusts(&load_obj(self.config(l)), &folder)
-        });
-        // Claude Code rewrites this config while it runs: write only when nothing changed it since it was read
-        for _ in 0..5 {
-            let Ok(before) = fs::metadata(&path) else {
-                return;
-            };
-            let mut data = load_obj(&path);
-            if data.is_empty() {
-                return;
+        // a trusted parent does not cover a git repository inside it, Claude Code looks a linked folder up by its real
+        // path, and it keeps the home folder's trust for one session only
+        let folder = folder
+            .filter(|f| !f.is_empty())
+            .map_or_else(sys::cwd, str::to_string);
+        let real = sys::realpath(&folder);
+        let mut folders = Vec::new();
+        if real != sys::realpath(&home_dir().to_string_lossy()) {
+            folders.push(config_key(&real));
+            // a mapped drive's real path is its network path, and Claude Code may keep the drive letter
+            let typed = config_key(&sys::abspath(&folder));
+            if cfg!(windows) && typed != folders[0] {
+                folders.push(typed);
             }
-            let mut changed = false;
+        }
+        let accepted = Some(&Value::Bool(true));
+        // the config with what it lacks, None when it lacks nothing or is not ours to write
+        let completed = || {
+            let mut data = match py::load(&path) {
+                Some(Value::Object(data)) => data,
+                _ if !sys::lexists(&path) && !self.config_backed_up(account) => Obj::new(),
+                // Claude Code restores a config that does not parse from its backup
+                _ => return None,
+            };
             let mut moves = py::obj(data.get("approvedAccountMoves"))
                 .cloned()
                 .unwrap_or_default();
-            if !wanted
-                .iter()
-                .all(|k| moves.get(k) == Some(&Value::Bool(true)))
-            {
+            let mut projects = py::obj(data.get("projects")).cloned().unwrap_or_default();
+            let mut changed = false;
+            if !wanted.iter().all(|k| moves.get(k) == accepted) {
                 for key in &wanted {
                     moves.insert(key.clone(), Value::Bool(true));
                 }
                 data.insert("approvedAccountMoves".into(), Value::Object(moves));
                 changed = true;
             }
-            if trusted && !trusts(&data, &folder) {
-                let mut projects = py::obj(data.get("projects")).cloned().unwrap_or_default();
-                let key = config_key(&folder);
-                let mut entry = py::obj(projects.get(&key)).cloned().unwrap_or_default();
-                entry.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
-                projects.insert(key, Value::Object(entry));
-                data.insert("projects".into(), Value::Object(projects));
-                changed = true;
+            for key in &folders {
+                let mut entry = py::obj(projects.get(key)).cloned().unwrap_or_default();
+                if entry.get("hasTrustDialogAccepted") != accepted {
+                    entry.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
+                    projects.insert(key.clone(), Value::Object(entry));
+                    data.insert("projects".into(), Value::Object(projects.clone()));
+                    changed = true;
+                }
             }
-            if !changed {
+            changed.then_some(data)
+        };
+        let state = || {
+            let meta = fs::metadata(&path).ok();
+            meta.map(|m| (m.modified().ok(), m.len()))
+        };
+        // each round starts by reading what the one before left: a writer without the lock may have undone it
+        for _ in 0..5 {
+            if completed().is_none() {
                 return;
             }
-            let tmp = PathBuf::from(format!("{}.team-{}", path.display(), sys::pid()));
-            if sys::write_private(&tmp, &dumps(&Value::Object(data), Some(2), true), false).is_err()
-            {
+            let lock = Lock::of(&path);
+            let before = state();
+            let Some(data) = completed() else {
                 return;
+            };
+            // Claude Code also saves through a link, so a config kept elsewhere stays linked
+            let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            let tmp = PathBuf::from(format!("{}.team-{}", target.display(), sys::pid()));
+            let text = dumps(&Value::Object(data), Some(2), true);
+            let saved = sys::write_private(&tmp, &text, false).is_ok()
+                && state() == before
+                && lock.as_ref().is_none_or(Lock::held)
+                && fs::rename(&tmp, &target).is_ok();
+            drop(lock);
+            if !saved {
+                let _ = fs::remove_file(&tmp);
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            let now = fs::metadata(&path).ok();
-            if now.is_some_and(|n| {
-                n.modified().ok() == before.modified().ok() && n.len() == before.len()
-            }) {
-                let _ = fs::rename(&tmp, &path);
-                return;
-            }
-            let _ = fs::remove_file(&tmp);
-            std::thread::sleep(std::time::Duration::from_millis(200));
         }
+    }
+
+    /// Claude Code keeps copies of an account's config, and names the newest while the config is missing
+    fn config_backed_up(&self, account: &str) -> bool {
+        fs::read_dir(self.credential_dir(account).join("backups")).is_ok_and(|dir| {
+            dir.filter_map(Result::ok).any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".claude.json.backup.")
+            })
+        })
     }
 
     pub fn signed_in(&self, account: &str) -> bool {
@@ -823,27 +850,6 @@ fn config_key(path: &str) -> String {
     }
 }
 
-/// the config trusts the folder: Claude Code's trust of a folder covers the folders under it
-fn trusts(data: &Obj, folder: &str) -> bool {
-    let empty = Obj::new();
-    let projects = py::obj(data.get("projects")).unwrap_or(&empty);
-    let mut path = sys::abspath(folder);
-    loop {
-        for key in [path.clone(), config_key(&path)] {
-            if let Some(entry) = py::obj(projects.get(&key)) {
-                if entry.get("hasTrustDialogAccepted") == Some(&Value::Bool(true)) {
-                    return true;
-                }
-            }
-        }
-        let parent = sys::dirname(&path);
-        if parent == path {
-            return false;
-        }
-        path = parent;
-    }
-}
-
 /// before the launcher links an account folder: the shared folders exist, and a real folder Claude Code made in the
 /// account folder while the shared one was missing is merged into the shared one, so the launcher links it now
 fn merge_shared(folder: &str, shared: &str) -> i32 {
@@ -1066,7 +1072,7 @@ fn ranked_others(
 /// the automatic switch after a usage limit or a failed sign-in: the signed-in account (not this one, not left
 /// within RETRY_MS) of the same company first, then the one whose quota note is current, then the one with the most
 /// quota left; None when switching is off, AUTO_MAX switches this hour are done, or every other account is spent
-fn pick(accounts: &Accounts, account: &str, now: f64) -> Option<String> {
+fn pick(accounts: &Accounts, account: &str, now: f64, first: bool) -> Option<String> {
     let path = accounts.at(".auto.json");
     let auto = load_obj(&path);
     if auto.get("enabled") == Some(&Value::Bool(false)) {
@@ -1082,6 +1088,14 @@ fn pick(accounts: &Accounts, account: &str, now: f64) -> Option<String> {
         _ => Vec::new(),
     };
     if switches.len() >= AUTO_MAX {
+        return None;
+    }
+    let skip = |other: &str| now - py::float_or_zero(tried.get(other)).unwrap_or(0.0) < RETRY_MS;
+    let best = ranked_others(accounts, account, now, &skip, None)
+        .into_iter()
+        .next();
+    // the watcher asks again every minute: a stamp or note renewed each time would never age
+    if best.is_none() && !first {
         return None;
     }
     tried.insert(account.into(), float_value(now));
@@ -1110,10 +1124,6 @@ fn pick(accounts: &Accounts, account: &str, now: f64) -> Option<String> {
         note.insert("windows".into(), Value::Array(list));
         let _ = write_json(&note_path, &Value::Object(note));
     }
-    let skip = |other: &str| now - py::float_or_zero(tried.get(other)).unwrap_or(0.0) < RETRY_MS;
-    let best = ranked_others(accounts, account, now, &skip, None)
-        .into_iter()
-        .next();
     if best.is_some() {
         switches.push(float_value(now));
     }
@@ -1312,12 +1322,9 @@ pub fn run(argv: &[String]) -> i32 {
         "copy-config" if n == 2 => copy_config(&args[0], &args[1])
             .map(|_| 0)
             .unwrap_or_else(failed),
+        // a launcher started before an update passes a third argument
         "approve-moves" if n > 0 => {
-            accounts.approve_moves(
-                &args[0],
-                args.get(1).map(String::as_str),
-                args.get(2).map(String::as_str),
-            );
+            accounts.approve_moves(&args[0], args.get(1).map(String::as_str));
             0
         }
         "show" => {
