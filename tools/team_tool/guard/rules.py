@@ -18,7 +18,7 @@ from .session import (
     hotfix_active, join_names, launcher_handoff, launcher_prompt, launcher_switch, leader_transcript, leading_run,
     prompt_check, read_optional, report_events, running_agents, running_work, session, since_final, spawned_agents,
     team_off_denied, team_prompt, team_session, team_switch, transcript_context, unpruned, user_messages, workflow_runs,
-    write_hangup)
+    wake_up_note, write_hangup)
 from .shell import NODE_EVAL, PY_INLINE
 
 ALLOWED_DIRS = (".ai-dev-team", ".claude")
@@ -2230,9 +2230,14 @@ def user_prompt(data, out):
     state = prompt_check(data)
     if state and find_run_root(data) and (team_session(data) or dev_team_prompt(data)):
         notes.append(HOTFIX_NOTE_ON if state == "on" else HOTFIX_NOTE_OFF)
+    woken = wake_up_note(data, bool(find_run_root(data) and team_session(data)))
+    notes.append(woken)
     text = "\n\n".join(note for note in notes if note is not None)
     if text:
-        out.emit({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}})
+        said = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}
+        if woken:
+            said["systemMessage"] = woken
+        out.emit(said)
 
 
 def denial(data):

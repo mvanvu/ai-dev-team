@@ -115,8 +115,102 @@ def default_switch():
     return "on" if rt.env("AI_DEV_TEAM_LAUNCHER") == "1" else "off"
 
 
+_REMINDERS = Re(r"\s*(?:<system-reminder\b[^>]*>.*?</system-reminder>\s*)*", "S")
+_MACHINE = Re(
+    r"<(?:agent-message|cross-session-message|teammate-message|task-notification|system-reminder"
+    r"|bash-stdout|bash-stderr|local-command-stdout|local-command-stderr)(?![\w-])"
+    r"|(?:Another Claude session|A peer session|The coordinator|The [\w.-]+ plugin) sent a message\b"
+    r"|Activity was observed in the bound conversation\b|watchdog checkpoint\b|# Autonomous loop\b",
+    "I",
+)
+_MACHINE_ORIGINS = ("peer", "task-notification", "plugin", "auto-continuation")
+_QUOTED_TAGS = ("agent-message", "cross-session-message", "teammate-message", "task-notification")
+_COMMAND = Re(
+    r"\s*<command-message>[^<]*</command-message>\s*<command-name>([^<]*)</command-name>"
+    r"(?:\s*<command-args>(.*?)</command-args>)?",
+    "S",
+)
+
+
+def _without_quoted(text):
+    """`text` without the messages it quotes. Each cut runs to the last closing tag: a message that holds its own
+    closing tag must not leave its rest behind as the user's words."""
+    for tag in _QUOTED_TAGS:
+        start, end = text.find("<%s" % tag), text.rfind("</%s>" % tag)
+        if 0 <= start < end:
+            text = text[:start] + text[end + len(tag) + 3:]
+    return text
+
+
+def _typed_text(text):
+    """`text` without the reminders before it; "" when a machine wrote it (an agent, another session, a background
+    task, a plugin, a wake-up, a command's output), which is told by how it opens: a tag the user names later in a
+    prompt is theirs."""
+    text = text[_REMINDERS.match(text).end():]
+    return "" if _MACHINE.match(text) else text
+
+
+def _plain_prompt(text):
+    """The words of a prompt, the same for a slash command and for what Claude Code makes of it."""
+    text = _typed_text(text)
+    command = _COMMAND.match(text)
+    if command:
+        text = " ".join((command.group(1), command.group(2) or "", text[command.end():]))
+    return " ".join(text.split()).replace("/ai-dev-team:", "/", 1)
+
+
+def _wake_up(data, prompt):
+    """True when this very prompt is that of the transcript's newest ScheduleWakeup call (a later one replaces or
+    stops it) or of any CronCreate call: the model words those itself, and one that comes due looks like a typed
+    prompt. Limit: one armed before a `/clear`, by a cron of another session or by a subagent stands in another
+    transcript and is not seen."""
+    try:
+        raw = rt.read_bytes(str_of_or_empty(data.get("transcript_path")))
+    except Fail:
+        return False
+    wanted = _plain_prompt(prompt)
+    for tool in ("ScheduleWakeup", "CronCreate"):
+        found = False
+        for line in _lines_with(raw, b'"%s"' % tool.encode()):
+            try:
+                entry = rt.loads(line.decode("utf-8", "replace"))
+            except Fail:
+                continue
+            # request copies (`api-request-blob`) repeat earlier calls after newer ones
+            if _field(entry, "type") != "assistant":
+                continue
+            content = _field(_field(entry, "message"), "content")
+            for block in content if isinstance(content, list) else ():
+                if _field(block, "type") == "tool_use" and block.get("name") == tool:
+                    armed = _field(block.get("input"), "prompt")
+                    same = isinstance(armed, str) and _plain_prompt(armed) == wanted
+                    found = same or (found and tool == "CronCreate")
+        if found:
+            return True
+    return False
+
+
+WAKE_UP_NOTE = (
+    "ai-dev-team: this text equals a wake-up scheduled in this session, so it changed no mode (team, hang-up, hotfix). "
+    "If the user typed it: send it again with any word added, for example `now`."
+)
+
+
 def _prompt_of(data):
-    return str_of_or_empty(data.get("prompt"))
+    """The prompt as the user typed it, "" for one a machine sent: Claude Code fires UserPromptSubmit for both. The
+    transcript is read only for a prompt that would change a mode."""
+    prompt = _typed_text(str_of_or_empty(data.get("prompt")))
+    modes = _COMMANDS + (HOTFIX_ON, HOTFIX_OFF, DEV_TEAM_PROMPT)
+    return "" if any(mode.search(prompt) for mode in modes) and _wake_up(data, prompt) else prompt
+
+
+def wake_up_note(data, leads):
+    """UserPromptSubmit: the note for a prompt left without effect because it equals a wake-up, so a user who typed
+    it knows the way out. One that only names a hotfix gets it in a team session (`leads`) alone."""
+    prompt = _typed_text(str_of_or_empty(data.get("prompt")))
+    if not prompt or not (leads or any(command.search(prompt) for command in _COMMANDS)):
+        return None
+    return None if _prompt_of(data) else WAKE_UP_NOTE
 
 
 def launcher_prompt(data):
@@ -124,7 +218,9 @@ def launcher_prompt(data):
     prompt itself is /ai-dev-team:on or /ai-dev-team:off. Returns the note to add, or None."""
     marker = team_marker(data)
     prompt = _prompt_of(data)
-    if not marker or default_switch() != "on" or exists(marker) or TEAM_ON.search(prompt) or TEAM_OFF.search(prompt):
+    if not marker or not prompt or default_switch() != "on" or exists(marker):
+        return None
+    if TEAM_ON.search(prompt) or TEAM_OFF.search(prompt):
         return None
     rt.makedirs(team_dir())
     _write_json(marker, {"state": "on", "since": _now_int(), "by": "launcher"})
@@ -331,7 +427,7 @@ def prompt_check(data):
             return None
         rt.remove(marker)
         return "off"
-    if HOTFIX_ON.search(prompt):
+    if HOTFIX_ON.search(_without_quoted(prompt)):
         rt.write_text(marker, str(_now_int()))
         return "on"
     return None
@@ -343,6 +439,7 @@ def dev_team_prompt(data):
 
 HANGUP_ON = Re(_TYPED + r"(?:<command-name>)?/(?:ai-dev-team:)?hangs-up\b")
 HANGUP_OFF = Re(_TYPED + r"(?:<command-name>)?/(?:ai-dev-team:)?iam-back\b")
+_COMMANDS = (TEAM_ON, TEAM_OFF, HANGUP_ON, HANGUP_OFF)
 HANGUP_NOTE_HANDOFF = (
     "ai-dev-team: the user typed /hangs-up. Follow the `ai-dev-team:hangs-up` skill now: ask every open requirement, "
     "in the language of the user's own messages (not English unless they write English), in one round "
@@ -355,6 +452,7 @@ HANGUP_NOTE_STILL = (
     "message as a request relayed while the user is away: act on it with the Recommended reading, log the choice in "
     "decisions.md, and never answer with a question or a wait for the user."
 )
+HANGUP_NOTE_ON = "ai-dev-team: hang-up mode is still ON; only the user's own /iam-back ends it."
 HANGUP_NOTE_OFF = (
     "ai-dev-team: the user typed /iam-back — hang-up mode is OFF. Follow the `ai-dev-team:iam-back` skill: the "
     "return message in the user's language (board line, decisions taken while away, held items) before anything else. "
@@ -399,7 +497,7 @@ def hangup_prompt(data):
         return HANGUP_NOTE_OFF
     state = hangup_state(data)
     if state == "active":
-        return HANGUP_NOTE_STILL
+        return HANGUP_NOTE_STILL if prompt else HANGUP_NOTE_ON
     if HANGUP_ON.search(prompt):
         write_hangup(data, "handoff")
         return HANGUP_NOTE_HANDOFF
@@ -1012,9 +1110,9 @@ def user_messages(transcript):
         return None
     out = []
 
-    def add(said):
-        # an agent's report arrives as a prompt too
-        if not said.lstrip().startswith("<task-notification"):
+    def add(said, human=False):
+        said = said if human else _typed_text(said)
+        if said:
             out.append(" ".join(plain_words(said)) + " \n ")
 
     for line in text.split("\n"):
@@ -1026,18 +1124,24 @@ def user_messages(transcript):
             continue
         if not isinstance(entry, dict) or entry.get("isMeta") or entry.get("isSidechain"):
             continue
+        if entry.get("isCompactSummary"):
+            continue
         attachment = entry.get("attachment")
+        origin = _field(entry.get("origin") or _field(attachment, "origin"), "kind")
+        if origin in _MACHINE_ORIGINS:
+            continue
+        human = origin == "human"
         content = None
         if _field(attachment, "type") == "queued_command":
             content = attachment.get("prompt")
         elif entry.get("type") == "user":
             content = _field(entry.get("message"), "content")
         if isinstance(content, str):
-            add(content)
+            add(content, human)
         for block in content if isinstance(content, list) else ():
             said = _field(block, "text")
             if isinstance(said, str):
-                add(said)
+                add(said, human)
                 continue
             answer = _field(block, "content")
             if answer:

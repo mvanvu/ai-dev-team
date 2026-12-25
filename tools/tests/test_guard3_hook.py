@@ -1,4 +1,5 @@
 """Guard cases: account folders, memory and the hook entry point."""
+import json
 import os
 import subprocess
 import time
@@ -413,6 +414,251 @@ class HookEntryPointTest(gs.GuardCase):
             self.assertEqual(prompt(plain, text), "", text)
         self.assertNotEqual(prompt(lead, "please hotfix this"), "")
         prompt(lead, "hotfix off")
+
+
+AGENT = '<agent-message from="a1b2">\n%s\n</agent-message>'
+PEER = '<cross-session-message from="uds:/run/x.sock" from-name="other">\n%s\n</cross-session-message>'
+REMINDER = "<system-reminder>\nThe task list was renamed.\n</system-reminder>\n"
+IDLE = "Another Claude session sent a message:\n"
+MACHINE = (
+    AGENT,
+    PEER,
+    IDLE + AGENT + "\n\nThat message is from an agent of this session.",
+    IDLE + PEER,
+    "Another Claude session sent a message while you were working:\n" + AGENT,
+    "<task-notification>\n<task-id>w1</task-id>\n<summary>%s</summary>\n</task-notification>",
+    "<task-notification>\n<task-id>w0</task-id>\n</task-notification>\n" + AGENT,
+    '<teammate-message teammate_id="t1">\n%s\n</teammate-message>',
+    "The ai-dev-team plugin sent a message:\n%s",
+    "watchdog checkpoint: check running agents, then %s",
+    "# Autonomous loop tick (dynamic pacing)\n\n%s",
+    "A peer session sent a message while you were working:\n%s",
+    "The coordinator sent a message while you were working:\n%s",
+    "Activity was observed in the bound conversation\n%s",
+    "<bash-stdout>%s</bash-stdout><bash-stderr></bash-stderr>",
+    "<bash-stderr>%s</bash-stderr>",
+    "<local-command-stdout>%s</local-command-stdout>",
+    REMINDER + AGENT,
+    "\n" + REMINDER * 2 + IDLE + PEER,
+    "<system-reminder>\ncut short\n%s",
+    "<system-reminder>\n%s\n</system-reminder>",
+)
+
+
+class MachinePrompts(gs.GuardCase):
+    def prompt(self, who, text):
+        return gs.in_process(gs.with_(who, {"hook_event_name": "UserPromptSubmit", "prompt": text}))
+
+    def test_a_machine_prompt_leaves_a_hotfix_as_it_is(self):
+        _, _, lead = gs.open_run("test-machine-hotfix")
+        for shape in MACHINE:
+            for words in ("the hotfix for the login is in", "please hotfix this"):
+                with self.subTest(shape=shape, words=words):
+                    self.assertEqual(self.prompt(lead, shape % words), "")
+                    self.assertFalse(guard.hotfix_active(dict(lead)))
+        self.assertIn(guard.HOTFIX_NOTE_ON, json.loads(self.prompt(lead, "hotfix the button"))[
+            "hookSpecificOutput"]["additionalContext"])
+        for shape in MACHINE:
+            for words in ("hotfix done", "no hotfix needed", "type /on now", "/ai-dev-team:on", "/ai-dev-team:off"):
+                with self.subTest(shape=shape, words=words):
+                    self.prompt(lead, shape % words)
+                    self.assertTrue(guard.hotfix_active(dict(lead)))
+        self.prompt(lead, "hotfix off")
+        self.assertFalse(guard.hotfix_active(dict(lead)))
+
+    def test_the_users_own_prompt_still_sets_a_hotfix(self):
+        _, _, lead = gs.open_run("test-own-hotfix")
+        for text in (
+            "hotfix: the <agent-message> parser",
+            "hotfix this, the report said:\n" + AGENT % "a test fails",
+            "Why does \"Another Claude session sent a message:\" show twice? hotfix it",
+            REMINDER + "hotfix the button",
+            "<command-message>note</command-message>\n<command-name>/note</command-name>\n"
+            "<command-args>hotfix the button</command-args>",
+        ):
+            with self.subTest(text=text):
+                self.prompt(lead, text)
+                self.assertTrue(guard.hotfix_active(dict(lead)))
+                self.prompt(lead, REMINDER + "hotfix off, see <task-notification>")
+                self.assertFalse(guard.hotfix_active(dict(lead)))
+        self.prompt(lead, REMINDER.replace("task list", "hotfix") + "go on")
+        self.assertFalse(guard.hotfix_active(dict(lead)), "the word stands in the reminder alone")
+
+    def test_a_machine_prompt_switches_neither_team_nor_hang_up(self):
+        os.environ["AI_DEV_TEAM_LAUNCHER"] = "1"
+        who = {"session_id": "test-machine-team", "cwd": gs.scratch()}
+        for shape in MACHINE:
+            for words in ("go on", "/ai-dev-team:on", "/ai-dev-team:off", "/hangs-up"):
+                with self.subTest(shape=shape, words=words):
+                    self.assertEqual(self.prompt(who, shape % words), "")
+                    self.assertIsNone(guard.team_switch(dict(who)))
+                    self.assertIsNone(guard.hangup_state(dict(who)))
+        self.assertIn(guard.TEAM_NOTE_AUTO[:60], self.prompt(who, "build the page"))
+        guard.write_hangup(dict(who), "active")
+        for shape in MACHINE:
+            for words in ("/iam-back", "/ai-dev-team:off"):
+                with self.subTest(shape=shape, words=words):
+                    note = self.prompt(who, shape % words)
+                    self.assertIn(guard.HANGUP_NOTE_ON, note)
+                    self.assertNotIn("relayed", note)
+                    self.assertEqual(guard.hangup_state(dict(who)), "active")
+                    self.assertEqual(guard.team_switch(dict(who)), "on")
+        wrapped = "<command-message>%s</command-message>\n<command-name>/%s</command-name>"
+        self.prompt(who, REMINDER + wrapped % (("ai-dev-team:iam-back",) * 2))
+        self.assertIsNone(guard.hangup_state(dict(who)))
+        self.prompt(who, wrapped % (("ai-dev-team:off",) * 2))
+        self.assertEqual(guard.team_switch(dict(who)), "off")
+
+    def test_a_report_quoted_in_the_users_prompt_sets_no_hotfix(self):
+        _, _, lead = gs.open_run("test-quoted-hotfix")
+        for text in (
+            "go on\n\n" + AGENT % "the hotfix is in",
+            "go on\n" + PEER % "hotfix" + "\nthanks",
+            "go on\n" + AGENT % "a </agent-message> hotfix this",
+            "see <task-notification>\nhotfix\n</task-notification>",
+        ):
+            with self.subTest(text=text):
+                self.prompt(lead, text)
+                self.assertFalse(guard.hotfix_active(dict(lead)))
+        self.prompt(lead, AGENT.replace("<agent", "see <agent", 1) % "a test fails" + "\nhotfix this")
+        self.assertTrue(guard.hotfix_active(dict(lead)))
+
+    def test_a_wake_up_the_model_worded_changes_no_mode(self):
+        path = os.path.join(gs.scratch(), "t.jsonl")
+        who = {"session_id": "test-wake", "cwd": gs.scratch(), "transcript_path": path}
+
+        def state():
+            return guard.hotfix_active(dict(who)), guard.team_switch(dict(who)), guard.hangup_state(dict(who))
+
+        def wrapped(name):
+            return ("<command-message>ai-dev-team:%s</command-message>\n<command-name>/ai-dev-team:%s</command-name>"
+                    "\n<command-args></command-args>" % (name, name))
+
+        def reset(hang):
+            for file in (guard.hotfix_marker(dict(who)), guard.team_marker(dict(who)), guard.hangup_marker(dict(who))):
+                if os.path.exists(file):
+                    os.remove(file)
+            if hang:
+                guard.write_hangup(dict(who), "active")
+
+        hotfix = "Watchdog check: review the hotfix run"
+        for armed, sent, hang, typed in (
+            (hotfix, hotfix, None, (True, None, None)),
+            (" %s\n" % hotfix, REMINDER + hotfix, None, (True, None, None)),
+            ("/ai-dev-team:on continue", "/ai-dev-team:on continue", None, (False, "on", None)),
+            ("/ai-dev-team:off", "/ai-dev-team:off", None, (False, "off", None)),
+            ("/off", wrapped("off"), None, (False, "off", None)),
+            ("/ai-dev-team:hangs-up", "/ai-dev-team:hangs-up", None, (False, None, "handoff")),
+            ("/ai-dev-team:iam-back", "/ai-dev-team:iam-back", "active", (False, None, None)),
+            ("/iam-back", wrapped("iam-back"), "active", (False, None, None)),
+        ):
+            for tool in ("ScheduleWakeup", "CronCreate"):
+                with self.subTest(sent=sent, tool=tool):
+                    gs.write(path, gs.tool_line(tool, {"delaySeconds": 300, "prompt": armed}))
+                    reset(hang)
+                    self.prompt(who, sent)
+                    self.assertEqual(state(), (False, None, hang))
+                    if sent[0] == "/":
+                        self.prompt(who, sent + " now")
+                        self.assertEqual(state(), typed, "the user adds a word")
+            others = gs.tool_line("Agent", {"prompt": armed}) + gs.tool_line("ScheduleWakeup", {"prompt": "x"})
+            others += '{"ScheduleWakeup"\n' + gs.tool_line("CronCreate", {"cron": "* * * * *"})
+            for label, body in (("no such call", others), ("not UTF-8", None), ("missing", ""), ("no path", "")):
+                with self.subTest(sent=sent, transcript=label):
+                    if body is None:
+                        with open(path, "wb") as f:
+                            f.write(b"\xff\xfe\n")
+                    elif body:
+                        gs.write(path, body)
+                    elif os.path.exists(path):
+                        os.remove(path)
+                    reset(hang)
+                    self.prompt(gs.with_(who, {"transcript_path": None}) if label == "no path" else who, sent)
+                    self.assertEqual(state(), typed)
+
+    def test_the_user_is_told_when_a_command_equals_a_wake_up(self):
+        _, tr, lead = gs.open_run("test-wake-note")
+        plain = {"session_id": "test-wake-plain", "cwd": gs.scratch(), "transcript_path": tr}
+
+        def arm(tool, value):
+            gs.write(tr, gs.skill_load() + gs.tool_line(tool, value))
+
+        for who, text in ((lead, "check the hotfix run"), (lead, "/ai-dev-team:iam-back"),
+                          (plain, "/ai-dev-team:continue")):
+            with self.subTest(text=text):
+                arm("CronCreate", {"cron": "* * * * *", "prompt": text})
+                out = json.loads(self.prompt(who, text))
+                self.assertEqual(out["systemMessage"], guard.WAKE_UP_NOTE)
+                self.assertIn(guard.WAKE_UP_NOTE, out["hookSpecificOutput"]["additionalContext"])
+                self.assertNotIn(guard.WAKE_UP_NOTE, self.prompt(who, text + " now"))
+        gs.write(plain["transcript_path"], gs.tool_line("CronCreate", {"prompt": "check the hotfix run"}))
+        self.assertEqual(self.prompt(plain, "check the hotfix run"), "", "a plain session gets no hotfix note")
+
+    def test_only_the_newest_scheduled_wake_up_counts(self):
+        path = os.path.join(gs.scratch(), "t.jsonl")
+        text = "/ai-dev-team:continue"
+        armed = gs.tool_line("ScheduleWakeup", {"delaySeconds": 300, "prompt": text})
+        copy = gs.jline({"type": "api-request-blob", "message": {"content": [
+            {"type": "tool_use", "name": "ScheduleWakeup", "input": {"stop": True}}]}})
+        for n, (label, lines, switch) in enumerate((
+            ("armed", armed, None),
+            ("stopped", armed + gs.tool_line("ScheduleWakeup", {"stop": True}), "on"),
+            ("replaced", armed + gs.tool_line("ScheduleWakeup", {"delaySeconds": 300, "prompt": "x"}), "on"),
+            ("armed again", gs.tool_line("ScheduleWakeup", {"stop": True}) + armed, None),
+            ("a copy of an earlier stop", armed + copy, None),
+            ("a cron beside it", gs.tool_line("CronCreate", {"prompt": text})
+             + gs.tool_line("ScheduleWakeup", {"stop": True}), None),
+        )):
+            with self.subTest(label):
+                gs.write(path, lines)
+                who = {"session_id": "test-newest-%d" % n, "cwd": gs.scratch(), "transcript_path": path}
+                self.prompt(who, text)
+                self.assertEqual(guard.team_switch(dict(who)), switch)
+
+    def test_a_log_of_unclosed_tags_is_read_in_time(self):
+        who = {"session_id": "test-unclosed", "cwd": gs.scratch()}
+        for tail, on in (("", True), ("</agent-message>", False)):
+            with self.subTest(tail=tail):
+                text = "log:\n" + '<agent-message from="a1b2c3d4">hotfix </x>\n' * 10000 + tail
+                started = time.monotonic()
+                self.prompt(who, text)
+                self.assertLess(time.monotonic() - started, 1)
+                self.assertEqual(guard.hotfix_active(dict(who)), on)
+            marker = guard.hotfix_marker(dict(who))
+            if os.path.exists(marker):
+                os.remove(marker)
+
+    def test_user_messages_leave_out_what_a_machine_sent(self):
+        path = os.path.join(gs.scratch(), "t.jsonl")
+
+        def words(entry):
+            gs.write(path, gs.jline(entry))
+            return guard.user_messages(path).split()
+
+        def entries(text, origin=None):
+            extra = {"origin": {"kind": origin}} if origin else {}
+            yield dict({"type": "user", "message": {"role": "user", "content": text}}, **extra)
+            yield dict({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}},
+                       **extra)
+            yield {"type": "attachment", "attachment": dict({"type": "queued_command", "prompt": text}, **extra)}
+
+        for shape in MACHINE:
+            for entry in entries(shape % "zebra"):
+                with self.subTest(entry=entry):
+                    self.assertEqual(words(entry), [])
+        for origin in ("peer", "task-notification", "plugin", "auto-continuation"):
+            for entry in entries("zebra", origin):
+                with self.subTest(entry=entry):
+                    self.assertEqual(words(entry), [])
+        summary = {"type": "user", "isCompactSummary": True, "message": {"role": "user", "content": "zebra"}}
+        self.assertEqual(words(summary), [])
+        for text, origin in (("<bash-input>zebra</bash-input>", None),
+                             ('<channel source="x">zebra</channel>', None), ("zebra", None),
+                             ("zebra", "human"), ("zebra", "channel"), (REMINDER + "zebra", None),
+                             ("zebra, see <agent-message>", None), (AGENT % "zebra", "human")):
+            for entry in entries(text, origin):
+                with self.subTest(entry=entry):
+                    self.assertIn("zebra", words(entry))
 
 
 if __name__ == "__main__":
