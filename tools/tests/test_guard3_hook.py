@@ -182,6 +182,33 @@ class AccountsAndMemoryTest(gs.GuardCase):
 
 
 class HookEntryPointTest(gs.GuardCase):
+    def test_only_writing_tools_are_the_leaders_edits(self):
+        tmp = gs.scratch()
+        root = os.path.join(tmp, "repo")
+        gs.write(f"{root}/.ai-dev-team/workspace/02_tasks.md", "# board\n")
+        os.makedirs(f"{root}/.git", exist_ok=True)
+        lead_tx = os.path.join(tmp, "lead.jsonl")
+        gs.write(lead_tx, gs.skill_load())
+        gs.team_on("test-reads")
+        lead = {"cwd": root, "transcript_path": lead_tx, "session_id": "test-reads"}
+        md, code = f"{root}/skills/pause/SKILL.md", f"{root}/src/a.py"
+        accounts = "/home/u/.local/state/ai-dev-team/accounts/work/.claude.json"
+        for tool, tool_input, denied in (
+            ("Read", {"file_path": md}, False),
+            ("Read", {"file_path": code}, False),
+            ("Grep", {"pattern": "x", "path": f"{root}/src"}, False),
+            ("Glob", {"pattern": "**/*.py", "path": root}, False),
+            ("Read", {"file_path": accounts}, True),
+            ("Edit", {"file_path": code, "old_string": "a", "new_string": "b"}, True),
+            ("Edit", {"file_path": md, "old_string": "a", "new_string": "b"}, False),
+            ("Write", {"file_path": code, "content": "x"}, True),
+            ("MultiEdit", {"file_path": code, "edits": [{"old_string": "a", "new_string": "b"}]}, True),
+            ("NotebookEdit", {"notebook_path": f"{root}/src/a.ipynb", "new_source": "x"}, True),
+        ):
+            with self.subTest(tool=tool, tool_input=tool_input):
+                call = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input}
+                gs.expect_hook(gs.with_(lead, call), denied, f"leader {tool}")
+
     def test_hook_entry_point(self):
         tmp = gs.scratch()
         root = os.path.join(tmp, "repo")

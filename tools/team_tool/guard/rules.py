@@ -266,6 +266,8 @@ def in_team_dirs(target, root):
 
 def edit_denied(data, root):
     target = edited_path(data)
+    if data.get("tool_name") not in EDITS + ("NotebookEdit",):
+        return False
     if not target:
         return False
     target = rt.abspath(rt.join(cwd_or(data, root), str_or(target, "")))
