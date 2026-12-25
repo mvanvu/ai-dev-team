@@ -1114,7 +1114,7 @@ _EXPANSION = Re(r"\$\{[^{}]*\}")
 _REDIRECT = Re(r"&>>?|[<>]{1,3}[&|]?")
 _JOB_PROGRAM = Re(
     r"(?:ba|z|da|k)?sh|python[\d.]*|node|deno|bun|perl|ruby|php|.*\.(?:sh|bash|py|js|mjs|cjs|ts|pl|rb)")
-# where installed programs stand: a path anywhere else counts as a script of the project or the run
+# where installed programs stand, besides any `bin` or `.bin` folder; other paths count as scripts
 _SYSTEM_FOLDER = Re(r"/(?:usr|bin|sbin|opt|snap|nix)/")
 # an interpreter asked only for the syntax of a file: too light to queue
 _SYNTAX_CHECK = Re(
