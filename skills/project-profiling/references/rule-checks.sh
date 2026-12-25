@@ -200,7 +200,7 @@ check_arch() {
 }
 
 # E2E-7: fixed waits, focused tests, forced actions, XPath and .nth( in added lines of e2e spec files, drafts under
-# .ai-dev-team/**/qa-artifacts/ included. The patterns live in the tool (tools/src/snippets/lint.rs).
+# .ai-dev-team/**/qa-artifacts/ included. The patterns live in the tool (tools/team_tool/snippets/lint.py).
 check_e2e_lint() {
   local diff
   diff=$(added_diff e2e-lint ${@+"$@"}) || return 64
@@ -564,7 +564,7 @@ added_diff() {
   printf '%s\n' "$diff"
 }
 
-# The tags come from tools/src/snippets/lint.rs, which the guard's edit check shares.
+# The tags come from tools/team_tool/snippets/lint.py, which the guard's edit check shares.
 check_comments() {
   local diff hits
   diff=$(added_diff comments ${@+"$@"}) || return 64

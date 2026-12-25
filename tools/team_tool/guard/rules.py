@@ -1,0 +1,2384 @@
+"""The guard's checks, their reason texts, and the flow per hook event (`handle`).
+
+A check raises on malformed input or a file it cannot read; that ends the hook call and lets the tool call through.
+Paths are in the `/` form on every system.
+"""
+import os
+import re
+from posixpath import basename, dirname
+
+from . import rt, shell
+from ..programs import program
+from .rt import Fail, Re, str_or
+from .session import (
+    ARCHIVE_STAMP, CONTEXT_LIMIT, CONTEXT_PREFIX, DRAIN_REASON, HANGUP_PREFIX, HOTFIX_PREFIX, RECENT, RESUME_AGENTS,
+    TEAM_NOTE_OFF, TEAM_PREFIX, agent_brief, agent_context, archive_settle, checkpoint_armed, dev_team_prompt,
+    drain_denied, end_clean_ran, final_text, handoff_nudge, handoff_reminded, hangup_carry, hangup_prompt, hangup_state,
+    hotfix_active, join_names, launcher_handoff, launcher_prompt, launcher_switch, leader_transcript, leading_run,
+    prompt_check, read_optional, report_events, running_agents, running_work, session, since_final, spawned_agents,
+    team_off_denied, team_prompt, team_session, team_switch, transcript_context, unpruned, user_messages, workflow_runs,
+    write_hangup)
+from .shell import NODE_EVAL, PY_INLINE
+
+ALLOWED_DIRS = (".ai-dev-team", ".claude")
+EDITS = ("Edit", "Write", "MultiEdit")
+DIALOGS = ("AskUserQuestion", "EnterPlanMode", "ExitPlanMode")
+
+IN_PLACE = Re(r"\bsed\s+(-[a-zA-Z]*\s+)*-i|\bperl\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*i")
+GIT_WRITES = Re(
+    r"\bgit\s+(checkout\s+--|restore\s+(?!--staged)|stash\b(?!\s+(list|show)\b)|apply\b(?!\s+--(check|stat|numstat"
+    r"|summary)\b))")
+PY_HEREDOC = Re(r"\bpython3?\s+(-[A-Za-z]+\s+)*-\s*<<")
+PY_WRITES = Re(r'''\.write\(|open\([^)]*['\"][wa]\+?['\"]''')
+PY_RETYPE = Re(r"\.replace\(|\bre\.sub\(")
+RETYPE_REASON = (
+    "ai-dev-team guard (COST-8): a `python3 -` heredoc that re-types old and new text into files is not allowed. Use "
+    "the Edit tool (all changes to one file in one pass), `perl -pi -e` for one substitution across many files, or "
+    "`git apply` with a unified diff; a python script only for real logic, saved as a file under $TEAM_WS.")
+SHARED_TREE = Re(
+    r"(?P<BASE_11>\bgit\s+(checkout\s+(--|-p\b|\S+\s+--|[^-\s]\S*[./])|restore\s+(?!--staged)"
+    r"|stash\b(?!\s+(list|show)\b)|clean\b|reset\s+--(hard|keep|merge)\b)"
+    r"|\bgit\s+(rebase|pull|merge)\b[^;&|\n]*--autostash)"
+    r"|(?P<BASE_15>\bpkill\b|\bkillall\b)"
+    r"|(?P<BASE_14>\bnohup\b|(^|[^&|>])&\s*($|;|\n|\))|\bsetsid\b|\bdisown\b)")
+SHARED_RULES = ("BASE_11", "BASE_15", "BASE_14")
+SHARED_ADVICE = {
+    "BASE-11": (
+        "it can discard or hide other people's work on the shared tree. Copy a file to $TEAM_WS/ and back instead of "
+        "checkout/restore/stash (a branch switch is `git switch`; `git stash list` / `show` are allowed)."),
+    "BASE-14": (
+        "it detaches a process from the harness. Run a long command with run_in_background (through run-heavy.sh) and "
+        "end your turn; never nohup, setsid, disown or a trailing &."),
+    "BASE-15": "it stops processes by name or pattern. Stop only your own background task with TaskStop <id>.",
+    "BASE-24": (
+        "only the leader stages and commits, at commit time. After resolving a conflict, report `DONE merge: <files>` "
+        "and the leader stages them."),
+}
+LOOP_WORD = Re(r"\b(?:while|until|for)\b")
+LOOP_STEP = Re(r"do\b|\bdone\b|\bsleep\b")
+# only the last newline of a run starts a match: from every one the time grows with the square of the run
+WAIT_SLEEP = Re(
+    r"(?:(?:^|[;&|(]|\bthen\b|\bdo\b)\s*|\n[^\S\n]*)sleep\s+(?:0*(?:[3-9]\d|[1-9]\d{2,})(?:\.\d+)?s?"
+    r"|\d+(?:\.\d+)?[mhd](?:\d+(?:\.\d+)?[smhd])*|inf(?:inity)?)(?=$|[\s;&|)])", 'S')
+WAIT_REASON = (
+    "ai-dev-team guard (BASE-14, COST-3): a loop with `sleep`, or a `sleep` of 30 s or more, that waits on another "
+    "process or a file is not allowed: each poll re-reads the whole context, and a `pgrep -f` loop can match its own "
+    "command line and never end. A script that needs a long sleep is written with the Write tool. Run the command "
+    "itself through $TEAM_BIN/run-heavy.sh (it applies a timeout) in the foreground, or with run_in_background and "
+    "end your turn: you are resumed when it finishes; a shorter sleep repeated call after call is the same poll. "
+    "Send no hand-back or report while it runs. The leader waits with one ScheduleWakeup checkpoint.")
+AGENT_GIT = Re(
+    r"\bgit\s+(switch|checkout\b|branch\s+-[dD]|commit|add|rm\b|mv\b|reset\b|restore\b"
+    r"|update-index\b|read-tree\b|write-tree\b|commit-tree\b|update-ref\b)")
+# an agent's file move / delete / add: point to plain mv / rm
+FILE_GIT = Re(r"git\s+(add|rm|mv)\b")
+SHARED_REASON = (
+    "ai-dev-team guard ({rule}): denied at `{fragment}` - {advice} Words only searched, listed or stored (a grep "
+    "pattern, `command -v` / `which` names, a `for` list, a note heredoc, a python string) are not matched. After "
+    "this denial stop that step and report it; never reach the same effect with another command such as `git "
+    "update-index` (BASE-34).")
+TEAM_WRITE = Re(
+    r"(?:>|\btee\b)[^;&|\n>]*(?:\.ai-dev-team|TEAM_WS|TEAM_STATE)"
+    r"|\.ai-dev-team[^;&|\n]*&&[^;|\n]*(?:>|\btee\b)")
+QUOTED_HEREDOC = Re(r'''<<-?\s*(['\"])(\w+)\1.*?\n\2[ \t]*(\n|$)''', 'S')
+SINGLE_QUOTED = Re(r"'[^']*'")
+SUBST_REASON = (
+    "ai-dev-team guard: this command writes into the team files while the shell still expands a backtick in it, so "
+    "`...` runs as a command and its output (a whole git diff, for example) lands in the board. Write board, notes "
+    "and decisions with the Edit tool, or a heredoc with a quoted delimiter (<<'EOF'); put a time from `date` in a "
+    'variable first: t=$(date +%H:%M); then use "$t" outside the quoted text.')
+SCRIPT_TARGET = Re(r"(?:>\s*|\btee\s+(?:-a\s+)?)([^\s;&|<>]+\.(?:mjs|cjs|js|ts|py))\b")
+BROWSER_SCRIPT = Re(r"playwright|chromium\.launch|webkit\.launch")
+SCRIPT_REASON = (
+    "ai-dev-team guard (COST-13, qa-verification browser-testing P.1): this task folder already has browser scripts "
+    "written in the last 90 minutes. Extend one of them to take a list of flows or states (one browser launch, one "
+    "result line per flow) and run it with arguments, instead of writing a new script and launching a browser per "
+    "check.")
+STAGE_ALL = Re(
+    r"\bgit\s+add\b[^;&|\n]*?\s(-[a-zA-Z]*[Au][a-zA-Z]*\b|--all\b|--update\b|\.(?=\s|$)"
+    r'''|['\"]?:(?:/|\(top\))['\"]?(?=\s|$))''')
+COMMIT_ALL = Re(r"\bgit\s+commit\b[^;&|\n]*?\s(-[a-zA-Z]*a[a-zA-Z]*\b|--all\b)")
+QUOTE = Re(r"['\"]")
+IN_DOUBLE_QUOTES = Re(r'(?:[^"\\]|\\.)*')
+STAGE_LIST = Re(r"\bgit\s+add\b[^;&|\n]*--pathspec-from-file|\bxargs\b[^|;&\n]*\bgit\s+add\b")
+GIT_GLOBAL = Re(
+    r"\bgit((?:\s+(?:-C\s+\S+|-c\s+\S+|--git-dir(?:=|\s+)\S+|--work-tree(?:=|\s+)\S+|--no-pager|-P"
+    r"|--literal-pathspecs))+)(?=\s)")
+GIT_C_DIR = Re(r"-C\s+(\S+)")
+STAGE_STATUS = Re(
+    r"\bgit\s+(status|diff\s+--name-only|ls-files)\b.*(\bgit\s+add\s+[^\n]*--pathspec-from-file"
+    r"|\|\s*(xargs\s+)?git\s+add\b)", 'S')
+GIT_ADD_ARGS = Re(r"\bgit\s+add\s+([^;&|\n]+)")
+GLOB_ARG = Re(r"[*?]")
+
+
+def plugin_root():
+    path = rt.abspath(rt.to_slashes(__file__))
+    for _ in range(4):
+        path = dirname(path)
+    return path
+
+
+def team_bin():
+    return plugin_root() + "/skills/project-profiling/references"
+
+
+def reason():
+    return (
+        "ai-dev-team leader guard: during a dev-team run the leader does not change project files (dev-team SKILL, "
+        "first paragraph). Make it a board task for a developer, or a one-line text fix with Edit on a .md file. "
+        "Files under .ai-dev-team/ and .claude/ stay writable. Only the user turns this off (`leader_guard: off` in "
+        ".ai-dev-team/local.md), or allows direct edits for this session by asking for a hotfix (a prompt with the "
+        "word `hotfix`; `hotfix off` ends it) - tell the user, never write the marker yourself. Installed plugin: "
+        "TEAM_BIN={} - use it in every brief; if the board notes hold another TEAM_BIN, load the dev-team skill again "
+        "(Phase 0 step 4) instead of searching the disk.").format(team_bin())
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# input access
+
+
+def tool_input(data):
+    return data.get("tool_input") or {}
+
+
+def command_of(data):
+    return str_or(tool_input(data).get("command"), "")
+
+
+def edited_path(data):
+    ti = tool_input(data)
+    return ti.get("file_path") or ti.get("notebook_path")
+
+
+def cwd_or(data, default=""):
+    return str_or(data.get("cwd"), default)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# the run root and project files
+
+
+def find_root(start):
+    path = rt.abspath(start)
+    while not os.path.isfile(rt.join(path, ".ai-dev-team/workspace/02_tasks.md")):
+        parent = dirname(path)
+        if parent == path:
+            return None
+        path = parent
+    return path
+
+
+ABS_PATH = Re(r'''(?<![\w.])(/[^\s'\"`;&|()<>]+)''')
+
+
+def find_run_root(data):
+    """The run's root from the session directory, else from the paths the call names.
+
+    A session whose start directory was renamed or moved keeps the old path as its directory,
+    so the paths in the call are the only link to the workspace.
+    """
+    root = find_root(cwd_or(data))
+    if root:
+        return root
+    ti = tool_input(data)
+    for path in [str_or(ti.get("file_path"), "")] + ABS_PATH.findall(str_or(ti.get("command"), "")):
+        if rt.isabs(path):
+            while path and not os.path.isdir(path):
+                # its own parent: a drive that is not there, or slashes past the longest path
+                path = dirname(path) if dirname(path) != path else ""
+            root = find_root(path) if path else None
+            if root:
+                return root
+    return None
+
+
+GUARD_OFF = Re(r"^leader_guard:\s*off\b", 'M')
+
+
+def guard_off(root):
+    """The user's `leader_guard: off` switch in local.md."""
+    return bool(GUARD_OFF.search(read_optional(rt.join(root, ".ai-dev-team/local.md")) or ""))
+
+
+def inside(path, root):
+    path = rt.abspath(path)
+    return path == root or path.startswith(root + "/")
+
+
+def git_toplevel(path):
+    """The working tree that holds `path` (a `.git` directory or worktree file above it), else None."""
+    start = dirname(path)
+    while not (os.path.isdir(start) and os.path.exists(rt.join(start, ".git"))):
+        parent = dirname(start)
+        if parent == start:
+            return None
+        start = parent
+    return start
+
+
+GITDIR_LINE = Re(r"gitdir:\s*(.+)")
+
+
+def git_common(tree):
+    """The git common directory of a working tree (the main repository's for a linked worktree), else None."""
+    dot = rt.join(tree, ".git")
+    if os.path.isdir(dot):
+        return rt.abspath(dot)
+    found = GITDIR_LINE.match((read_optional(dot) or "").strip())
+    if not found:
+        return None
+    gitdir = rt.abspath(rt.join(tree, found[1]))
+    common = read_optional(rt.join(gitdir, "commondir"))
+    return None if common is None else rt.abspath(rt.join(gitdir, common.strip()))
+
+
+def run_worktree(tree, root):
+    """True for a linked worktree of the run's own repository (its `.git` file points into the root's git dir)."""
+    if not tree or tree == root or not os.path.isfile(rt.join(tree, ".git")):
+        return False
+    common = git_common(root)
+    return common is not None and git_common(tree) == common
+
+
+def project_file(target, root, worktrees_ok=False):
+    """True for an absolute path the leader may not change.
+
+    That is one under the run's root, or in a sibling git repository (a run's tasks may change one; its files are
+    agent work too), outside `.ai-dev-team/` and `.claude/`. With `worktrees_ok`, a linked worktree of the run's
+    repository is open (worktrees.md: the leader prepares it, links a checkout into it and resets its team files).
+    """
+    if worktrees_ok and run_worktree(git_toplevel(target), root):
+        return False
+    base = root
+    if not inside(target, root):
+        base = git_toplevel(target)
+        if base is None or inside(target, rt.expanduser("~/.claude")):
+            return False
+    return not in_team_dirs(target, base)
+
+
+def in_team_dirs(target, root):
+    return rt.relpath(target, root).split("/")[0] in ALLOWED_DIRS
+
+
+def edit_denied(data, root):
+    target = edited_path(data)
+    if not target:
+        return False
+    target = rt.abspath(rt.join(cwd_or(data, root), str_or(target, "")))
+    if not project_file(target, root):
+        return False
+    if data.get("tool_name") == "Edit" and target.endswith(".md"):
+        ti = tool_input(data)
+        return len(ti.get("old_string", "")) + len(ti.get("new_string", "")) > 400
+    return True
+
+
+def tool_target(data):
+    target = edited_path(data)
+    return rt.abspath(rt.join(cwd_or(data), str(target))) if target else None
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# accounts and state files
+
+ACCOUNTS_PATH = Re(r"ai-dev-team[\\/]+accounts(?![\w-])")
+# the launcher's variables read as values (a bare name, such as a grep pattern over its scripts, is no read)
+ACCOUNTS_ENV = Re(
+    r'''(?:\$\{?|\bprintenv\s+|\benviron\b[^\n]{0,8}?[\'"]|\bgetenv\s*\(\s*[\'"]|\benv\.)AI_DEV_TEAM_(?:SWITCH|ROOT'''
+    r"|STATE)\b")
+# an account's links to the shared Claude folder: plugin scripts (a skill's base directory) and the session's memory
+ACCOUNTS_SHARED = Re(r"[\\/]+[A-Za-z0-9][A-Za-z0-9_.-]{0,31}[\\/]+(?:plugins|projects)(?:[\\/]|$)")
+# what climbs from a shared link back into the account folder: a `..` path step (a `./...` package pattern is none)
+ACCOUNTS_CLIMB = Re(r'''(?:^|(?<=[\s/\\\'"=:;(]))\.\.(?=$|[\s/\\\'";)&|])|\bdirname\b''')
+STATE_DIRS = Re(r"\.local[\\/]+state[\\/]+ai-dev-team[\\/]+(?:team|hang-up)(?![\w.-])")
+
+STATE_REASON = (
+    "ai-dev-team guard: the session's team switch and hang-up marker are set only by the user's own /ai-dev-team:on, "
+    "/ai-dev-team:off, /hangs-up and /iam-back; no tool call may create, change or remove them.")
+ACCOUNTS_REASON = (
+    "ai-dev-team guard: the account folders (~/.local/state/ai-dev-team/accounts) hold the logins of the user's "
+    "Claude accounts; no tool call reads, lists, changes or removes anything there. Accounts are the user's: "
+    "/ai-dev-team:account in the session, `ai-dev-team login|list|remove` in a terminal.")
+TEAM_OFF_REASON = (
+    "ai-dev-team guard: the user turned the team off in this session with /ai-dev-team:off, so the dev-team skill "
+    "and the team agents (ai-dev-team:developer, reviewer, qc) are not used. Do the work directly, or tell the user "
+    "that /ai-dev-team:on brings the team back.")
+TEAM_DEFAULT_OFF_REASON = (
+    "ai-dev-team guard: the team is off in a session started with plain `claude`, so the dev-team skill and the team "
+    "agents (ai-dev-team:developer, reviewer, qc) are not used. Do the work directly, or tell the user that "
+    "/ai-dev-team:on (or starting the session with the `ai-dev-team` launcher) turns the team on.")
+MARKER_REASON = (
+    "ai-dev-team guard: the hotfix marker is set only by the user's own prompt (the word `hotfix`); no tool call may "
+    "create, change or remove it. Ask the user if a direct edit is needed.")
+HOTFIX_NOTE_ON = (
+    "ai-dev-team: the user asked for a hotfix. Until the user says `hotfix off` (or types /ai-dev-team:on), the "
+    "leader guard lets this session change project files directly, with no board task, agents or watchdog required. "
+    "Normal care still applies: keep the change small, run the related tests and verify the fix; when a run is open, "
+    "add one line to decisions.md naming the hotfix and its files.")
+HOTFIX_NOTE_OFF = "ai-dev-team: hotfix ended; the leader guard applies again for this session."
+
+
+def joined_fields(ti, *keys):
+    return " ".join(str(ti.get(key) or "") for key in keys)
+
+
+def accounts_touched(data):
+    ti = data.get("tool_input")
+    if not isinstance(ti, dict):
+        return False
+    text = joined_fields(ti, "command", "file_path", "notebook_path", "path", "pattern")
+    if ACCOUNTS_ENV.search(text):
+        return True
+    found = list(ACCOUNTS_PATH.finditer(text))
+    return bool(found) and (
+        bool(ACCOUNTS_CLIMB.search(text)) or not all(ACCOUNTS_SHARED.match(text[m.end():]) for m in found))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# memory: kept in the project, so a clone on another machine carries it
+
+MISPLACED_MEMORY = Re(r"(?:/\.claude|/ai-dev-team/accounts/[^/]+)/projects/[^/]+/memory(?:/|$)|/\.claude/memory(?:/|$)")
+MEMORY_REASON = (
+    "ai-dev-team guard: memory is kept in the project's .ai-dev-team/memory/, so the work continues on another "
+    "machine from a clone; no other memory folder (outside the project, or .claude/memory/) is written, whatever the "
+    "session's own memory instructions say. Write it now, in plain English and with nobody's words quoted, with the "
+    "Write or Edit tool to `{path}` (index: `{dir}/MEMORY.md`); no prompt appears there. Do not ask the user for the "
+    "other path and do not try it another way, a script included. Committing these files is approved: commit them by "
+    "name in the checkout that holds them, on their own when no other commit is due (a team agent leaves that to the "
+    "leader and names the file in its report), with no passwords, tokens or other secrets in them. To move old "
+    "notes, write them there, point the `@` line of CLAUDE.md at the new index and remove the old copy only inside "
+    "the project. Then, with the Read tool only (no command, which would prompt), look at the project's CLAUDE.md, "
+    ".gitignore files and .git/info/exclude, and tell the user in one line when the folder is ignored (another "
+    "machine will not get it) or no `@` line imports the index (sessions will not load it).")
+
+
+def memory_dir(data):
+    """The memory folder of the session's project and the checkout that holds it (the main one's for a worktree).
+
+    None in the home folder, which is no project. `CLAUDE_PROJECT_DIR` stays put when the session changes folder.
+    """
+    start = rt.env_path("CLAUDE_PROJECT_DIR")
+    start = rt.abspath(start) if start else project_cwd(data)
+    root = git_toplevel(rt.join(start, ".")) or start
+    common = git_common(root)
+    if common and basename(common) == ".git":
+        root = dirname(common)
+    if root == rt.abspath(rt.expanduser("~")):
+        return None
+    shown = "<project>" if misplaced_memory(root) else root
+    return rt.join(shown, ".ai-dev-team/memory"), root
+
+
+def real_path(path):
+    """`path` with every symlink followed; the part that does not exist yet stays as written. None for a broken link."""
+    found = path
+    while not os.path.lexists(found):
+        parent = dirname(found)
+        if parent == found:
+            return None
+        found = parent
+    if not os.path.exists(found):
+        return None
+    real = rt.to_slashes(os.path.realpath(found))
+    rest = path[len(found):].strip("/")
+    return rt.join(real, rest) if rest else real
+
+
+def in_project_memory(target, root):
+    """True when `target` really lies in the project's memory folder, with no symlink leading out of the project."""
+    if misplaced_memory(root):
+        return False
+    target, root = real_path(target), real_path(root)
+    return target is not None and root is not None and inside(target, rt.join(root, ".ai-dev-team/memory"))
+
+
+def misplaced_memory(target):
+    if MISPLACED_MEMORY.search(target):
+        return True
+    config = rt.env_path("CLAUDE_CONFIG_DIR")
+    if config is None:
+        return False
+    projects = rt.join(rt.abspath(config), "projects")
+    return inside(target, projects) and rt.relpath(target, projects).split("/")[1:2] == ["memory"]
+
+
+def inline_code_writes(command):
+    return bool(
+        (PY_INLINE.search(command) or NODE_EVAL.search(command) or PERL_EVAL.search(command))
+        and CODE_CHANGES.search(command))
+
+
+def command_writes(command, cwd, assigned):
+    """The files a Bash command writes, each under the `cd`s in force and with the variables of `assigned` filled in."""
+    out = []
+    for folders, raw in shell.placed_write_targets(command, [], 0):
+        if raw:
+            at = cwd
+            for step in [*folders, raw]:
+                at = rt.join(at, rt.expanduser(fill_vars(step, assigned)))
+            out.append(rt.abspath(at) if cwd else at)
+    return out
+
+
+def memory_denied(data):
+    """The deny text for a call that writes memory anywhere but the project's memory folder, else None."""
+    cwd = project_cwd(data)
+    targets = []
+    tool = data.get("tool_name")
+    if tool == "Bash":
+        command = command_of(data)
+        assigned = assignments(command)
+        code_writes = inline_code_writes(command)
+        for folders, raw in shell.placed_write_targets(command, [], 0):
+            if raw or code_writes:
+                at = cwd
+                for step in [*folders, raw]:
+                    at = rt.join(at, rt.expand(fill_vars(step, assigned)))
+                targets.append(rt.abspath(at))
+        if code_writes:
+            targets += [rt.abspath(rt.expand(path)) for path in CODE_PATH.findall(command)]
+    elif tool in EDITS + ("NotebookEdit",):
+        targets = [target for target in [tool_target(data)] if target]
+    for target in targets:
+        if not misplaced_memory(target):
+            continue
+        place = memory_dir(data)
+        if place is None or guard_off(place[1]):
+            return None
+        folder, root = place
+        if in_project_memory(target, root):
+            continue
+        name = basename(target)
+        path = rt.join(folder, name if name.endswith(".md") else "<name>.md")
+        return MEMORY_REASON.format(path=path, dir=folder)
+    return None
+
+
+def memory_allowed(data):
+    """True for an edit of a Markdown file in the project's memory folder, which needs no permission prompt."""
+    if data.get("tool_name") not in EDITS:
+        return False
+    target, place = tool_target(data), memory_dir(data)
+    if target is None or place is None:
+        return False
+    return target.endswith(".md") and not guard_off(place[1]) and in_project_memory(target, place[1])
+
+
+def marker_touched(data):
+    """A tool call that names the hotfix marker: only the user's prompt may set or clear it."""
+    return HOTFIX_PREFIX in joined_fields(tool_input(data), "command", "file_path", "notebook_path")
+
+
+def hangup_marker_touched(data):
+    # malformed input is judged by the rules below
+    ti = data.get("tool_input")
+    if not isinstance(ti, dict):
+        return False
+    text = joined_fields(ti, "command", "file_path", "notebook_path")
+    return HANGUP_PREFIX in text or TEAM_PREFIX in text or bool(STATE_DIRS.search(text))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# COST-16: an agent past ~250k tokens
+
+CONTEXT_REASON = (
+    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~250k, and every further turn re-reads all of "
+    "it. Start no new step: finish only an edit you are in the middle of, write your notes or report file in full "
+    "now (done, left, failing, the next step, and `unverified: tree not compiled since <step>` when it applies), "
+    "then end with `HANDOVER T<id>` and the notes path as your final message; the leader briefs a fresh agent from "
+    "the notes. Only this call was refused; the next ones go through.")
+CONTEXT_WORKFLOW_REASON = (
+    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~250k, and every further turn re-reads all of "
+    "it. Read nothing more: return your structured answer now, with what you verified so far. Name what you were "
+    "asked to review and did not get to (files, or a part of the dimension) in its `notReviewed` field, or in the "
+    "answer's text when it has none; a verdict you could not reach is `uncertain`. Another agent takes the rest from "
+    "that answer, so write no notes file and no hand-over message. Only this call was refused; the next ones go "
+    "through.")
+
+
+def context_nudge(data):
+    """COST-16: the first call of a team agent past CONTEXT_LIMIT is refused once, so it writes its notes and hands
+    over.
+
+    An agent of a Workflow run returns what it has. A write into the team files (the notes themselves) passes.
+    Returns the deny text, or None.
+    """
+    ti = data.get("tool_input")
+    path = ti.get("file_path") if isinstance(ti, dict) else None
+    if data.get("tool_name") in EDITS and "/.ai-dev-team/" in str(path or ""):
+        return None
+    marker = rt.join(rt.gettempdir(), "%s%s-%s" % (CONTEXT_PREFIX, session(data), data.get("agent_id")))
+    if os.path.exists(marker):
+        return None
+    size, in_workflow = agent_context(data)
+    if size < CONTEXT_LIMIT:
+        return None
+    try:
+        rt.write_text(marker, "")
+    except Fail:
+        return None
+    return (CONTEXT_WORKFLOW_REASON if in_workflow else CONTEXT_REASON).format(k=size // 1000)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# shared tree
+
+
+def strip_git_globals(command):
+    """`git -C dir add …` must match the same rules as `git add …`; returns the command and the last -C dir."""
+    cdir = None
+    for found in GIT_GLOBAL.finditer(command):
+        dirs = GIT_C_DIR.findall(found[1])
+        if dirs:
+            cdir = dirs[-1].strip("'\"")
+    return GIT_GLOBAL.sub("git", command), cdir
+
+
+def shared_tree_match(data, agent):
+    """(rule, fragment) of the first shared-tree pattern the command matches once its data text is dropped."""
+    command = shell.strip_data(strip_git_globals(command_of(data))[0])
+    found = SHARED_TREE.search(command)
+    if found:
+        rule = next((name for name in SHARED_RULES if found[name] is not None), "BASE_11").replace("_", "-")
+        if found[0].rstrip(" \t\n;)").endswith("&"):
+            line = command[:found.start() + found[0].rindex("&") + 1].rpartition("\n")[2]
+            return rule, line[-60:].strip()
+        end = found.end()
+        while end < len(command) and command[end] not in " \t\n;&|)":
+            end += 1
+        return rule, command[found.start():end].strip(" \t\n;)")
+    found = AGENT_GIT.search(command) if agent else None
+    return ("BASE-24", found[0]) if found else None
+
+
+def waits_in_loop(command):
+    """Whether a `while`, `until` or `for` loop holds a `sleep` between its `do` and the next `done`."""
+    looping = False
+    read = 0  # before it no loop word of the current command stands
+    split = 0  # before it every `;` and newline is taken into account
+    for step in LOOP_STEP.finditer(command):
+        if step[0] == "sleep":
+            if looping:
+                return True
+        elif step[0] == "done":
+            looping = False
+        elif not looping:
+            end = step.start()
+            while end > read and command[end - 1].isspace():
+                end -= 1
+            if end > read and command[end - 1] == ";":
+                end -= 1
+            read = max(read, command.rfind(";", split, end) + 1, command.rfind("\n", split, end) + 1)
+            split = end
+            word = LOOP_WORD.search(command, read, end)
+            looping = bool(word) and word.end() < step.start()  # `fordo` is a word of its own
+            read = word.start() if looping else end
+    return False
+
+
+def empty_quotes(command):
+    """`command` with every quoted text emptied; a quote that never closes stays."""
+    out = []
+    kept = at = unclosed = 0
+    while True:
+        quote = QUOTE.search(command, at)
+        if not quote:
+            return "".join(out) + command[kept:]
+        start = quote.start()
+        end = -1
+        if quote[0] == "'":
+            end = command.find("'", start + 1)
+        elif start >= unclosed:
+            end = IN_DOUBLE_QUOTES.match(command, start + 1).end()
+            if command[end:end + 1] != '"':
+                # nor does any `"` up to there close: it is an escaped one of this text
+                unclosed, end = end, -1
+        at = start + 1
+        if end >= 0:
+            out += command[kept:start], "''"
+            kept = at = end + 1
+
+
+def shared_tree_denied(data, agent):
+    return shared_tree_match(data, agent) is not None
+
+
+def shared_reason(found):
+    rule, fragment = found
+    advice = SHARED_ADVICE[rule]
+    if rule == "BASE-24" and FILE_GIT.match(fragment):
+        advice += " To move, delete or add files, use plain mv/rm with an explicit file list (BASE-11)."
+    return SHARED_REASON.format(rule=rule, fragment=fragment.replace("`", "'"), advice=advice)
+
+
+def stage_denied(data, root):
+    """Leader `git add` of everything or of a folder: only a task's own files are staged (BASE-7)."""
+    command, cdir = strip_git_globals(command_of(data))
+    if STAGE_ALL.search(command) or STAGE_STATUS.search(command) or STAGE_LIST.search(command):
+        return True
+    if COMMIT_ALL.search(empty_quotes(command)):
+        return True  # `git commit -a` / `-am` stages every tracked change
+    base = cwd_or(data, root)
+    if cdir is not None:
+        base = rt.join(base, cdir)
+    for args in GIT_ADD_ARGS.findall(command):
+        for arg in args.split():
+            if arg.startswith(("-", "$(")):
+                continue
+            literal = rt.join(base, arg.strip("'\""))
+            if GLOB_ARG.search(arg) or ("[" in arg and not os.path.exists(literal)):
+                return True  # a glob (shell or git pathspec) picks up other tasks' files; `app/[id]/x` is a path
+            path = rt.join(base, arg)
+            rel = rt.relpath(rt.abspath(path), root)
+            if os.path.isdir(path) and (rel.startswith("..") or rel.split("/")[0] not in ALLOWED_DIRS):
+                return True
+    return False
+
+
+STAGE_REASON = (
+    "ai-dev-team leader guard: stage only the task's own files by name (BASE-7), never `git add -A`, `git add .`, "
+    "`-u` / `--update`, `:/`, a glob, `git commit -a` / `-am`, a whole folder, the whole `git status` list, a "
+    "`--pathspec-from-file` list or `xargs git add` (also through `git -C <dir>` or a list built in an earlier "
+    "call); other tasks' unreviewed changes would ride along. Stage named files, or `git add -- "
+    "$($TEAM_BIN/rule-checks.sh task-diff <id> --name-only)`. Reaching a denied effect another way counts as "
+    "resending the denied call (BASE-34).")
+
+MERGE_STEP = Re(r"\bgit\s+merge(?![-\w])(?!\s+--(?:abort|quit|continue)\b)")
+CHAINED_MERGE_REASON = (
+    "ai-dev-team leader guard: one `git merge` per command (verdict gate item 32). Merge the main branch into the "
+    "worktree first, check it exited clean (`git -C <worktree> diff --name-only --diff-filter=U` empty, merge check "
+    "green), and only then merge the branch into the main branch in a separate call; a conflict in the worktree goes "
+    "to a developer who removes the markers.")
+
+
+def chained_merge_denied(data):
+    """Two merges in one leader command: the merge into the main branch would run before the worktree
+    merge was checked."""
+    return len(MERGE_STEP.findall(shell.strip_data(strip_git_globals(command_of(data))[0]))) > 1
+
+
+LEADER_CD = Re(r"(?:^|&&|\|\||;|\n|\{|\b(?:then|else|do)\b)[^\S\n]*cd(?:\s|$)")
+SUBSHELL = Re(r"\([^()]*\)")
+CD_REASON = (
+    "ai-dev-team leader guard: the leader never `cd`s — its shell keeps the directory between calls and the user's "
+    "`!` commands run in it. Use absolute paths, `git -C <dir>`, a tool's own directory flag, or a subshell `( cd "
+    "<dir> && … )`.")
+
+
+def cd_denied(data):
+    """A leader `cd` outside a subshell changes the directory the user's commands run in."""
+    # a heredoc body, quoted text and a `( … )` / `$( … )` body run in another shell or never run: dropped first
+    command = empty_quotes(shell.ANY_HEREDOC.sub("", command_of(data)))
+    dropped = None
+    while dropped != command:
+        dropped, command = command, SUBSHELL.sub(" ", command)
+    return bool(LEADER_CD.search(command))
+
+
+def bash_denied(data, root):
+    """What in a leader shell command changes a project file, or ''.
+
+    Each write target is judged on its own (a redirect, tee, cp / mv / install, dd, truncate, an in-place sed / perl),
+    plus `git apply` / restore and an inline python write. A target the shell computes (`$(…)`) counts as a project
+    file; one behind an unknown variable is left alone.
+    """
+    command = command_of(data)
+    found = GIT_WRITES.search(shell.strip_data(strip_git_globals(command)[0]))
+    if found:
+        return found[0]
+    if shell.py_write_denied(command):
+        return "an inline python write"
+    targets, unread = shell.bash_write_targets(command, 0, False)
+    found = IN_PLACE.search(command) if unread else None
+    if found:
+        return found[0]
+    cwd = cwd_or(data, root)
+    for raw in targets:
+        target = rt.expand(raw)
+        if "__SUBST__" in target:
+            return "a write to a path built by $(…)"
+        if target and "$" not in target and project_file(rt.abspath(rt.join(cwd, target)), root, True):
+            return "a write to " + raw
+    return ""
+
+
+def retype_denied(data):
+    """Agent edits that re-type text through a python heredoc (COST-8)."""
+    command = command_of(data)
+    return bool(PY_HEREDOC.search(command) and PY_WRITES.search(command) and PY_RETYPE.search(command))
+
+
+WRITE_REASON = (
+    "ai-dev-team guard (COST-8): an inline node or python script that writes project files, or `sed -i` over several "
+    "files, is not allowed. Use the Edit tool (all changes to one file in one pass), `perl -pi -e` for one "
+    "substitution across many files, or `git apply` with a unified diff; `sed -i` on one file stays allowed; a "
+    "script only for real logic, saved as a file under $TEAM_WS. Inline scripts may write only under .ai-dev-team/, "
+    "$TEAM_WS, $TEAM_STATE or /tmp/.")
+
+
+def inline_write_denied(data):
+    """Agent edits through inline node / python scripts or a fanned-out `sed -i` (COST-8)."""
+    command = command_of(data)
+    if NODE_EVAL.search(command) and shell.NODE_WRITES.search(command):
+        return True
+    return shell.py_write_denied(command) or shell.sed_fanout_denied(command)
+
+
+def substitution_denied(data):
+    """A shell write into the team files that still expands a backtick (board pasted with command output)."""
+    command = command_of(data)
+    if "`" not in command or not TEAM_WRITE.search(command):
+        return False
+    return "`" in SINGLE_QUOTED.sub("", QUOTED_HEREDOC.sub("", command))
+
+
+LEAD_CD = Re(r"\s*cd\s+([^\s;&|]+)\s*(&&|;)")
+SCRIPT_EXTS = (".mjs", ".cjs", ".js", ".ts", ".py")
+
+
+def extra_script_denied(data):
+    """An agent writing yet another browser script into a task's qa-artifacts folder."""
+    cwd = cwd_or(data)
+    if data.get("tool_name") == "Write":
+        ti = tool_input(data)
+        target, body = str_or(ti.get("file_path"), ""), str_or(ti.get("content"), "")
+    else:
+        body = command_of(data)
+        found = SCRIPT_TARGET.search(body)
+        if not found:
+            return False
+        target = found[1]
+        lead = LEAD_CD.match(body)
+        if lead:
+            cwd = rt.join(cwd, rt.expanduser(lead[1]))
+    if not target.endswith(SCRIPT_EXTS) or not BROWSER_SCRIPT.search(body):
+        return False
+    target = rt.abspath(rt.join(cwd, rt.expanduser(target)))
+    folder = dirname(target)
+    if "qa-artifacts" not in folder.split("/") or os.path.exists(target):
+        return False
+    recent = 0
+    now = rt.now()
+    for name in rt.listdir(folder):
+        path = rt.join(folder, name)
+        if name.endswith(SCRIPT_EXTS) and now - rt.getmtime(path) <= 5400:
+            recent += bool(BROWSER_SCRIPT.search(rt.read_text_ignore(path)[:20000]))
+    return recent >= 2
+
+
+RAW_TAB_REASON = (
+    "ai-dev-team guard (COST-5, qa-verification browser-testing A.3): `{call}` opens a tab in the team Chrome's own "
+    "profile, which stays open when the script dies. Open it with openTab from $TEAM_BIN/team-tab.mjs (`const tab = "
+    "await openTab(browser, size)`, then tab.page and tab.resize: one tab for all flows and sizes); for another "
+    "role, seeded storage or offline checks use a context of the script's own (browser.newContext(), or openCopy "
+    "with the sign-in), under a name no line gives to contexts()[0].")
+CD_INTO = Re(r'''(?:^|[;&|(\n])[^\S\n]*cd\s+("[^"]*"|'[^']*'|[^\s;&|)]+)''')
+TEAM_VAR = Re(r"\$\{?TEAM_(WS|STATE)\b[^}/]*\}?")
+
+NODE_WORD = Re(r"(?<![\w./-])node(?![\w./-])")
+NODE_TEXT = Re(r'''(?<![\w./-])node\s[^\n;&|]{0,300}?-(?:e|p|pe|-eval|-print)[\s=]+('[^']*'|"(?:\\.|[^"\\])*")''')
+
+
+def heredoc_scripts(data, root, command):
+    """(file, text now, text after the call) of each script a heredoc of the command writes or feeds to node.
+
+    The file is None for code node gets inline.
+    """
+    assigned = assignments(shell.code_heredocs(command))
+
+    def path(raw, base):
+        filled = fill_vars(raw.strip("\"'"), assigned)
+        team = TEAM_VAR.sub(lambda m: root + "/.ai-dev-team" + ("/workspace" if m[1] == "WS" else ""), filled)
+        full = rt.expand(team)
+        # a folder only the shell knows stays as written
+        return full if full.startswith("$") else rt.abspath(rt.join(base, full))
+
+    for m in shell.SUBST_HEREDOC.finditer(command):
+        before = command[:m.start()]
+        head = before.rpartition("\n")[2] + " " + (m[4] or "")
+        body = m[5] or ""
+        script = SCRIPT_TARGET.search(head)
+        if not script:
+            if NODE_WORD.search(head):
+                yield None, "", body
+            continue
+        base = cwd_or(data, root)
+        folders = CD_INTO.findall(shell.code_heredocs(before))
+        if folders:
+            base = path(folders[-1], base)
+        target = path(script[1], base)
+        current = current_text(target)
+        adds = ">>" in head or " -a " in head
+        yield target, current, current + "\n" + body if adds else body
+
+
+def raw_tab(data, root):
+    """The first tab a script would newly open in the team Chrome's profile without openTab, else None.
+
+    The script is a file outside the project's own files, or code node gets inline.
+    """
+    from . import tabs
+    written = []
+    if data.get("tool_name") == "Bash":
+        command = command_of(data)
+        if "newPage" not in command:
+            return None
+        for text in NODE_TEXT.findall(command):
+            if text.startswith('"'):
+                text = text.replace('\\"', '"')
+            written.append((None, "", text[1:-1]))
+        written += heredoc_scripts(data, root, command)
+    else:
+        target = tool_target(data)
+        if target:
+            current = current_text(target)
+            written.append((target, current, edited_text(data, current)))
+    for target, current, text in written:
+        if target is not None and (
+                not target.endswith(SCRIPT_EXTS) or (not target.startswith("$") and project_file(target, root))):
+            continue
+        new = tabs.raw_tabs(text)
+        if not new:
+            continue
+        old = tabs.raw_tabs(current)
+        if len(new) > len(old):
+            return next((call for call in new if call not in old), new[-1])
+    return None
+
+
+QC_WRITE_REASON = (
+    "ai-dev-team guard (BASE-50): a verifier adds, edits or removes no project file while another team agent works "
+    "on the tree ({others}). Put the harness under $TEAM_WS/qa-artifacts/<task>/, run a check that needs code inside "
+    "the project after the review verdict or in your own copy of the tree, and hand a test worth keeping to the "
+    "leader as a proposed file in your report.")
+
+SUBAGENT_REASON = (
+    "ai-dev-team guard (BASE-18): a team agent starts no agents of its own (Agent, Workflow): only the leader "
+    "spawns, so heavy slots, context and hand-backs stay counted. Do the work yourself one part after another, or "
+    "report to the leader which parts could run in parallel and stop there.")
+
+
+def qc_write_denied(data, root):
+    """The other agents' types when a qc agent edits a project file while a reviewer or developer runs, else None."""
+    if str(data.get("agent_type") or "").rpartition(":")[2] != "qc":
+        return None
+    target = edited_path(data)
+    if not target:
+        return None
+    target = rt.abspath(rt.join(cwd_or(data, root), str_or(target, "")))
+    if not inside(target, root) or in_team_dirs(target, root):
+        return None
+    # An agent's hook input may carry the leader's transcript or the agent's own one under `<leader>/subagents/`.
+    transcript = str(data.get("transcript_path") or "").split("/subagents/")[0]
+    if not transcript.endswith(".jsonl"):
+        transcript += ".jsonl"
+    kinds = {str(agent.meta.get("agentType") or "") for agent in running_agents(transcript)}
+    return ", ".join(sorted(kinds & {"ai-dev-team:reviewer", "ai-dev-team:developer"})) or None
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# BASE-6 and E2E-7: what an edit adds
+
+COMMENT_LINE = Re(
+    r"^\s*(//|#(?![!\[{]|include\b|define\b|if|endif|else|pragma\b)|/\*|\*\s|--|<!--)"
+    r"|\s(//|#|--)\s")
+PROSE_EXT = (
+    ".md", ".mdx", ".txt", ".rst", ".json", ".lock", ".csv", ".svg", ".snap", ".golden", ".log", ".patch", ".diff")
+HISTORY_REASON = (
+    "ai-dev-team guard (BASE-6): this edit adds a comment that tells history: {line!r}. A comment describes only "
+    "what the code does now, and only where it hides a trap (a non-obvious invariant, a required order, an outside "
+    "quirk). Drop the comment, or rewrite it about the current behaviour without previously / now uses / fixed / "
+    "task or round IDs; if the word is not history (a `T1` type name), rephrase the comment.")
+
+
+def edits_of(data):
+    """The edits of an Edit / MultiEdit call (`tool_input` itself for Edit), as the dicts among them."""
+    ti = tool_input(data)
+    edits = (ti.get("edits") or []) if data.get("tool_name") == "MultiEdit" else [ti]
+    return [edit for edit in edits if isinstance(edit, dict)]
+
+
+def edited_text(data, current):
+    """The file text an Edit / Write / MultiEdit call would leave, from the current text."""
+    if data.get("tool_name") == "Write":
+        return str(tool_input(data).get("content") or "")
+    text = current
+    for edit in edits_of(data):
+        old, new = str(edit.get("old_string") or ""), str(edit.get("new_string") or "")
+        text = text.replace(old, new, -1 if edit.get("replace_all") else 1)
+    return text
+
+
+def old_lines(data, current):
+    old = set(current.splitlines())
+    for edit in edits_of(data):
+        old.update(str(edit.get("old_string") or "").splitlines())
+    return old
+
+
+def current_text(target):
+    try:
+        return rt.read_text_ignore(target)
+    except Fail:
+        return ""
+
+
+USER_WORDS_REASON = (
+    "ai-dev-team guard (BASE-52; BASE-6: notes in English): this team note is not in plain English ({why}), {lines}. "
+    "When the meaning is clear (a memory note being moved), only rewrite the line in English. Otherwise what the "
+    "user means is never guessed and never kept in their own words: ask them now with AskUserQuestion, one question "
+    "per unclear point with the readings you see as options (a team agent reports the point to the leader instead), "
+    'then write the line in plain English. Literals stay quoted after the word naming them (on-screen text "…", '
+    'error message "…") or in backticks; captured output goes between a ```output line and a ``` line of a '
+    "developer, review or QC note, unless the user typed it in this session or the note says the user said it; a "
+    "text of the product passes in quotes as the project's language files hold it (a file under a `locales`, `lang`, "
+    "`i18n` or `l10n` folder, or named so). While the user is away, that part waits as `blocked: needs user` on the "
+    "board and other work goes on.")
+USER_ENTRY = Re(r"^[\s\-*|>#]*(?:\d+\.\s+)?(?:\d\d:\d\d\s+)?(?:REQ|USER)-\d+")
+# a source tag right after the entry ID, `(user)` or `(user, 15:40)`
+SOURCE_TAG = Re(r"^\s*(?:\([^)]*\))?\s*:?")
+GUESSED_READING = Re(
+    r"\breading\s*:|\binterpreted as\b|\bprobably (?:means|wants)\b|\bmost likely\b|\bmy guess\b"
+    r"|\bhiểu là\b|\bcó lẽ\b|\bchắc là\b|\bđoán\b", 'I')
+QUOTED_SPAN = Re(r'`([^`\n]*)`|["“«]([^"”»\n]*)["”»]')
+LITERAL_KIND = Re(
+    r"\b(?:text|label|message|error|title|button|toast|string|placeholder|heading|caption|banner|copy|value"
+    r"|name)\s*:?\s*$", 'I')
+
+
+def foreign_words(text):
+    count = 0
+    for word in text.split():
+        letters = [c for c in word if c.isalpha()]
+        count += len(letters) >= 2 and not "".join(letters).isascii()
+    return count
+
+
+def note_text_of_command(command):
+    """The text a shell command writes into a team note, as `marked_lines` gives it.
+
+    Heredoc bodies and `echo` / `printf` arguments whose target is a Markdown file under the team folders.
+    """
+    lines = command.splitlines()
+    out = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        target = TEAM_NOTE_TARGET.search(line)
+        edits = list(SED_INPLACE.finditer(line))
+        if not target and not edits:
+            continue
+        heredoc = HEREDOC_START.search(line)
+        if heredoc:
+            start = i
+            while i < len(lines) and lines[i].strip() != heredoc[1]:
+                i += 1
+            out += marked_lines(lines[start:i], target[0] if target else "")
+        elif edits:
+            out += [(text, None) for edit in edits for text in SED_REPLACEMENT.findall(edit[0])]
+        else:
+            for arg in ECHO_ARG.findall(line):
+                arg = arg.strip()
+                if len(arg) >= 2 and arg[0] == arg[-1] and arg[0] in "'\"":
+                    arg = arg[1:-1]
+                out.append((arg.replace('\\"', '"').replace("\\'", "'"), None))
+    return out
+
+
+def marked_lines(lines, path):
+    """The lines of a note at `path`; one of captured output the note may hold comes with the line above its block."""
+    from . import notes
+    marks = notes.output_lines(lines) if notes.is_role_note(path) else [None] * len(lines)
+    return list(zip(lines, marks))
+
+
+def new_note_lines(data, root):
+    """The lines the call adds to team notes, as `marked_lines` gives them."""
+    if data.get("tool_name") == "Bash":
+        command = command_of(data)
+        return note_text_of_command(command) if ".ai-dev-team" in command or "TEAM_" in command else []
+    target = tool_target(data)
+    if not target or not inside(target, root) or not in_team_dirs(target, root) or not target.endswith(".md"):
+        return []
+    current = current_text(target)
+    old = old_lines(data, current)
+    lines = marked_lines(edited_text(data, current).splitlines(), target)
+    return [(line, above) for line, above in lines if line not in old]
+
+
+def user_words_lines(data, root):
+    """The new lines of a team note, each with why it is refused.
+
+    Refused are lines not in English outside literals, the user's words or a long unnamed non-English sentence quoted,
+    and a `REQ-n` / `USER-n` entry opened with a guessed reading. A quote found in the project's language files and
+    captured output that is not the user's words pass.
+    """
+    from . import notes
+    texts = typed = None
+
+    def translated(span):
+        nonlocal texts
+        if texts is None:
+            roots = [root]
+            try:
+                # a task branch in a worktree can hold a text the main checkout does not have yet
+                tree = project_root(data)
+                if run_worktree(tree, root):
+                    roots.append(tree)
+            except Exception:
+                pass
+            texts = notes.language_texts(roots)
+        return any(span.strip() in text for text in texts)
+
+    found = []
+    for line, above in new_note_lines(data, root):
+        the_users = None
+        if above is not None and foreign_words(line):
+            if typed is None:
+                typed = (user_messages(leader_transcript(data)),)
+            the_users = notes.users_words(line, above, typed[0])
+            if the_users is None:
+                continue
+        entry = USER_ENTRY.match(line)
+        body = line
+        if entry:
+            body = line[entry.end():]
+            tag = SOURCE_TAG.match(body)
+            if tag and USER_TAG.search(tag[0]):
+                body = body[tag.end():]
+        quoted = None
+        outside = QUOTED_SPAN.sub(" ", body)
+        for span in QUOTED_SPAN.finditer(body):
+            before = body[:span.start()]
+            backtick = span[1] is not None
+            text = span[1] if backtick else span[2]
+            words = foreign_words(text)
+            if words >= 2 and USER_QUOTE.search(before):
+                quoted = "the user's words quoted"
+            elif LITERAL_KIND.search(before) or len(text.split()) < 8:
+                continue
+            elif backtick:
+                # a long backtick span with no code characters is the writer's own prose, held to the English rule
+                if not any(c in text for c in "(=/{") and not (words and not entry and translated(text)):
+                    outside += " " + text
+            elif words and (entry or not translated(text)):
+                quoted = "the user's message quoted"
+        shown = line.strip()[:160]
+        if entry and GUESSED_READING.search(outside):
+            found.append((shown, "a guessed reading"))
+        elif foreign_words(outside) >= 3:
+            found.append((shown, the_users or "not in English"))
+        elif quoted:
+            found.append((shown, the_users or quoted))
+    return found
+
+
+# a line that writes a Markdown file under the team folders
+TEAM_NOTE_TARGET = Re(
+    r'''(?:>>?\s*|\btee\s+(?:-a\s+)?)["']?(?:\S*\.ai-dev-team/|\$\{?TEAM_(?:WS|STATE)\}?/)\S*\.md\b''')
+HEREDOC_START = Re(r'''(?<!<)<<(?!<)-?\s*["']?(\w+)["']?''')
+# an in-place edit of a team note: its whole line is judged, the replacement text included
+SED_INPLACE = Re(
+    r"\b(?:sed|perl)\s+(?:-[a-zA-Z]+\s+)*(?:-[a-zA-Z]*i\b|--in-place)"
+    r"[^;&|]*?(?:\.ai-dev-team/|\$\{?TEAM_(?:WS|STATE)\}?/)[^\s;&|]*\.md\b")
+# the replacement of an `s/old/new/` expression: only the new text lands in the note
+SED_REPLACEMENT = Re(r"\bs/(?:[^/\\]|\\.)*/((?:[^/\\]|\\.)*)/")
+ECHO_ARG = Re(
+    r'''\b(?:echo|printf)\s+(?!\s)(?:-[a-zA-Z]+\s+)*(.*?)>>?\s*["']?'''
+    r"(?:\S*\.ai-dev-team/|\$\{?TEAM_(?:WS|STATE)\}?/)\S*\.md")
+# a source tag that names the user, `(user)` or `(user, 15:40)`
+USER_TAG = Re(r"\buser\b", 'I')
+# the text right before a quote that attributes it to the user: `user: "`, `(user, verbatim): "`, `the user said "`
+USER_QUOTE = Re(
+    r"(?:\buser\b|\bngười dùng\b)(?:\s*\([^)]*\))?\s*(?:[:,]\s*)?$|\((?=[^)]*\buser\b)[^)]*\)\s*(?::\s*)?$"
+    r"|\b(?:said|asked|wrote|verbatim|relayed)\s*(?:[:,]\s*)?$"
+    r"|\buser(?:'s)?\s+(?:request|prompt|message|words)\s*(?:[:,]\s*)?$|(?:\bnói|\byêu cầu)\s*(?:[:,]\s*)?$", "I")
+
+
+def shown_line(text):
+    """`text` in double quotes, with quotes, backslashes and characters a terminal would not show escaped."""
+    from unicodedata import category
+    named = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\0": "\\0"}
+    return '"%s"' % "".join(
+        named.get(c) or (c if c.isprintable() and category(c) not in ("Mn", "Me") else "\\u{%x}" % ord(c))
+        for c in text)
+
+
+def judged_code(target, root):
+    """Whether the comment rules hold for a file: any in the project or another repository but a team file."""
+    if inside(target, root):
+        return not in_team_dirs(target, root)
+    return git_toplevel(target) is not None
+
+
+def added_lines(data, target):
+    current = current_text(target)
+    old = old_lines(data, current)
+    return [line for line in edited_text(data, current).splitlines() if line not in old]
+
+
+def history_comment(data, root):
+    """The first added comment line of an Edit / Write / MultiEdit on a code file that tells history, else None."""
+    from ..snippets import HISTORY_COMMENT
+    from ..snippets.lint import as_words
+    target = tool_target(data)
+    if not target or target.lower().endswith(PROSE_EXT) or not judged_code(target, root):
+        return None
+    history = Re(HISTORY_COMMENT)
+    for line in added_lines(data, target):
+        mark = COMMENT_LINE.search(line)
+        if mark and history.search(as_words(line[mark.start():])):
+            return line.strip()[:160]
+    return None
+
+
+RESTATE_REASON = (
+    "ai-dev-team guard (BASE-6): this edit adds a comment that breaks the comment rule ({tag}: {why}): {line!r}. A "
+    "comment is written only where the code hides a trap (a non-obvious invariant, a required order, an outside "
+    "quirk), in at most 3 lines, and never opens with the name of what it documents. Drop it, or keep only the trap "
+    "sentence.")
+
+
+def restating_comment(data, root):
+    """(tag, line) of the first added comment that opens with the name it documents or runs long, else None."""
+    from ..snippets import lines_of, restating
+    target = tool_target(data)
+    if not target or not judged_code(target, root):
+        return None
+    current = current_text(target)
+    old = {line.strip() for line in old_lines(data, current)}
+    text = edited_text(data, current)
+    lines = lines_of(text)
+    hits = restating(target, text, lambda n: n < len(lines) and lines[n].strip() not in old)
+    return (hits[0].tag, hits[0].text) if hits else None
+
+
+# E2E-7: new lines of an e2e spec file may not add a fixed wait, a focused test or a forced action.
+# Keep in step with BAD in snippets/lint.py (its patterns up to `force`).
+# Drafts under .ai-dev-team/**/qa-artifacts/ count as specs too; the path is matched relative to the repository.
+E2E_SPEC = Re(
+    r"(^|/)(e2e|playwright|cypress|integration_test)(/|$)|[._-](spec|test|e2e|cy)\.[cm]?[jt]sx?$|_test\.dart$")
+E2E_ACTION = r"\.(click|dblclick|check|uncheck|fill|tap|hover|selectOption|press)\s*\("
+E2E_LINT = Re(
+    r"\bwaitForTimeout\s*\(|\bpage\.waitFor\s*\(\s*\d|\bcy\.wait\s*\(\s*\d"
+    r"|\b(test|it|describe|context|suite)\.only\s*\(|(^|[^\w.])f(it|describe)\s*\(|\bsolo\s*:\s*true"
+    rf"|{E2E_ACTION}(?:(?!{E2E_ACTION})[^)\n])*\bforce\s*:\s*true")
+SPEC_COMMENT = Re(r"\s*(//|\*|/\*|#)")
+CLEAN_SWITCH = Re(r"\bAI_DEV_TEAM_(?:ARCHIVE_SETTLE_MIN|PROC_DIR)=")
+CLEAN_SWITCH_REASON = (
+    "ai-dev-team guard (COST-22): AI_DEV_TEAM_ARCHIVE_SETTLE_MIN and AI_DEV_TEAM_PROC_DIR are for the plugin's own "
+    "tests; they switch off what keeps files changed minutes ago and a Claude config in use. Run the command without "
+    "them.")
+RM_REASON = (
+    "ai-dev-team guard (BASE-13): this `rm` removes `{target}`, whose path is not known before the command runs. "
+    "Claude Code can stop such an `rm` with a permission prompt, which fails the command in an unattended session. "
+    "Write {fix}. A variable passes too when the same command set it once to a literal absolute path in a plain "
+    "statement of its own (`D=/tmp/x; rm …`), ahead of any loop, branch, group or function.")
+E2E_REASON = (
+    "ai-dev-team guard (E2E-7, qa-verification e2e-quality.md): this edit adds {line!r} to an e2e spec. Specs wait "
+    "for a visible condition or a response (expect(...).toBeVisible(), waitForResponse, pumpAndSettle), never a "
+    "fixed time; a focused test (.only, fit, fdescribe, solo: true) skips the rest of the suite; a forced action "
+    "hides a real overlap or disabled state. Rewrite the line that way.")
+
+
+def e2e_lint_line(data, root):
+    """The first added line of an Edit / Write / MultiEdit on an e2e spec file that E2E_LINT matches, else None."""
+    target = tool_target(data)
+    if not target:
+        return None
+    rel = rt.relpath(target, root) if inside(target, root) else target
+    if not E2E_SPEC.search(rel) or (rel.split("/")[0] in ALLOWED_DIRS and "/qa-artifacts/" not in rel):
+        return None
+    for line in added_lines(data, target):
+        if not SPEC_COMMENT.match(line) and E2E_LINT.search(line):
+            return line.strip()[:160]
+    return None
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# note times, spawns, the team Chrome
+
+NOTE_FILES = ("02_tasks.md", "decisions.md")
+NOTE_TIME = Re(r"(?:^|\n|\\n|[/^|'\x22])[ \t]*-[ \t]+([01]\d|2[0-3]):([0-5]\d)\b")
+NOTE_WRITE = Re(r">>?|\btee\b|\b(?:perl|sed)\b[^\n]*\s-[A-Za-z]*i")
+NOTE_SLACK = 2  # minutes a literal note time may run ahead of the clock
+TIME_REASON = (
+    "ai-dev-team leader guard (dev-team SKILL, Progress to the user): a board note or decision line starts with a "
+    "time later than the clock now ({now}). Note times come from `date +%H:%M` run at that moment, never estimated: "
+    "write `- $(date +%H:%M) …` in an unquoted heredoc or echo, or run `date +%H:%M` first and use what it prints.")
+
+
+def future_note_time(data, now=None):
+    """The clock when a leader write to the board or decisions adds a note line whose `HH:MM` is ahead of it, else None.
+
+    Only times not already at the start of a line in the target file count, so moving or correcting an existing
+    line passes; earlier times (a verdict or user message recorded late) always pass.
+    """
+    ti = tool_input(data)
+    if data.get("tool_name") == "Bash":
+        text = str_or(ti.get("command"), "")
+        names = [name for name in NOTE_FILES if name in text]
+        if not names or not NOTE_WRITE.search(text):
+            return None
+        targets = [path for path in ABS_PATH.findall(text) if basename(path) in names]
+    else:
+        target = str_or(ti.get("file_path"), "")
+        if basename(target) not in NOTE_FILES:
+            return None
+        new, old = str_or(ti.get("new_string") or ti.get("content"), ""), str_or(ti.get("old_string"), "")
+        text = "\n".join(line for line in new.split("\n") if line not in old)
+        targets = [target]
+    existing = "".join(current_text(path) for path in targets)
+    clock = rt.localtime(rt.now() if now is None else now)
+    for hour, minute in NOTE_TIME.findall(text):
+        ahead = (int(hour) * 60 + int(minute) - clock.hour * 60 - clock.min) % 1440
+        if NOTE_SLACK < ahead < 720 and not re.search(r"^[ \t]*-[ \t]+%s:%s\b" % (hour, minute), existing, re.M):
+            return "%02d:%02d" % (clock.hour, clock.min)
+    return None
+
+
+MODEL_REASON = (
+    "ai-dev-team leader guard: every spawn of a team agent passes `model` explicitly, taken from the Model per role "
+    "table (dev-team SKILL); an omitted model inherits the session's model instead of the task's.")
+RESUME_REASON = (
+    "ai-dev-team leader guard (dev-team Phase 4, COST-16): task {task} already has developer notes at {notes}, so "
+    "this developer continues where the last one stopped, never from the start. Put the notes path in the brief with "
+    "the step to resume from (the notes' last done step, the `resume:` note of the board), then spawn again. Notes "
+    "of an older task that had the same ID mean the new task takes a new ID (technical-design board rules).")
+TASK_WORD = Re(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*")
+
+
+def has_text(path):
+    try:
+        return rt.getsize(path) > 0
+    except Fail:
+        return False
+
+
+def leading_parts(word):
+    """`T1-api-resume` as T1-api-resume, T1-api, T1: a suffix such as `-resume` is not part of a task's ID."""
+    parts = word.split("-")
+    return ["-".join(parts[:n]) for n in range(len(parts), 0, -1)]
+
+
+def resume_denied(data, root):
+    """(task, notes path) of a developer spawn for a task with notes that the prompt does not name, or None."""
+    ti = tool_input(data)
+    if not root or ti.get("subagent_type") != "ai-dev-team:developer":
+        return None
+    prompt = str(ti.get("prompt") or "")
+    for word in TASK_WORD.findall(str(ti.get("description") or "")):
+        for task in leading_parts(word):
+            name = "04_dev_%s.md" % task
+            notes = rt.join(root, ".ai-dev-team/workspace/" + name)
+            if os.path.exists(notes):
+                if has_text(notes) and name not in prompt:
+                    return task, notes
+                break
+    return None
+
+
+NEW_WORK_REASON = (
+    "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~250k, so this session "
+    "starts nothing new, and {what} is new. First, a task that is built or in review goes on now where an agent for "
+    "it exists: {resume} Without such an agent its review, qc or fix round may still be spawned. The rest stays on "
+    "the board, and the next session starts it. Once no agent runs, write the board's `resume:` note (dev-team "
+    "`references/hand-off.md` §1) and end the turn with a message that opens with `🔄`.")
+
+
+class BoardRow:
+    """A row of a board table whose first column is `ID`.
+
+    `open` is None when the table or the row does not tell the status and the counts of fix rounds and quick passes
+    for sure, else whether the task is in its first build.
+    """
+
+    def __init__(self, id, open, line):
+        self.id = id
+        self.open = open
+        self.line = line
+
+
+def first_build(header, cells):
+    if len(header) != len(cells):
+        return None
+    row = {}
+    for name, cell in zip(header, cells):
+        row.setdefault(name.lower(), cell)
+    if "status" not in row:
+        return None
+    fresh = row["status"].lower().startswith(("todo", "in progress", "in-progress", "in_progress", "building"))
+    return fresh and all(row.get(name, "") in ("", "0", "-") for name in ("rounds", "qp"))
+
+
+def read_board(root):
+    """The task rows of the board and its lines outside every table."""
+    rows, notes = [], []
+    header = None
+    for line in current_text(rt.join(root, ".ai-dev-team/workspace/02_tasks.md")).split("\n"):
+        row = line.strip()
+        if not row.startswith("|"):
+            header = None
+            notes.append(line)
+            continue
+        row = row[1:]
+        if row.endswith("|"):
+            row = row[:-1]
+        cells = [cell.strip(" *`~") for cell in row.split("|")]
+        if header is None:
+            header = cells
+        elif header[0] == "ID":
+            rows.append(BoardRow(cells[0], first_build(header, cells), line))
+    return rows, notes
+
+
+def named_tasks(text, rows):
+    """The board tasks `text` names, in its order: the longest leading part of a word that is an ID of the board."""
+    ids = {row.id for row in rows}
+    found = []
+    for word in TASK_WORD.findall(text):
+        task = next((task for task in leading_parts(word) if task in ids), None)
+        if task is not None and task not in found:
+            found.append(task)
+    return found
+
+
+def new_task(data, root):
+    """The first board task a developer spawn's description names, when that task has no developer notes yet."""
+    ti = tool_input(data)
+    if ti.get("subagent_type") != "ai-dev-team:developer":
+        return None
+    named = named_tasks(str(ti.get("description") or ""), read_board(root)[0])
+    if not named or has_text(rt.join(root, ".ai-dev-team/workspace/04_dev_%s.md" % named[0])):
+        return None
+    return named[0]
+
+
+PREPARE_QC_REASON = (
+    "ai-dev-team leader guard (dev-team Phase 4 step 1, COST-19): {built} no qc spawned, so the check set would only "
+    "be written once the code is done. In this turn, for {each}: spawn the qc in prepare mode (description `Prepare "
+    "QC {first}`), or write why not as a board note: `- HH:MM {first} single-verifier: <reason>`, `- HH:MM {first} "
+    "no qc slot: <reason>` or, for a qc of an earlier session, `- HH:MM {first} qc already prepared`. Asked once per "
+    "task.")
+OTHER_MODE = Re(
+    r"\b(fix\w*|quick[ -]?pass|escalat\w*|rounds?|finish\w*|env|environment|docs?|documentation|design|wireframes?"
+    r"|merg\w*|conflicts?|re-?baseline|bug|hotfix|rework)\b", 'I')
+OTHER_MODE_BRIEF = Re(
+    r"\bmode\b\W{0,6}(fix|quick[ -]?pass|escalation|finish|env|ui design|bug|environment|docs?)\b"
+    r"|\b(fix|quick[ -]?pass|escalation|finish|env|ui design|bug|environment|docs?)\W{1,4}(mode\b|task\b|T-?\d)", 'I')
+SINGLE_VERIFIER = Re(r"(?<!not )(?<!no )(?<!not a )\bsingle[- ]verifier\b", 'I')
+NO_QC_SLOT = Re(r"\bno qc slot\b", 'I')
+LIGHT_ROUTE = Re(r"\broute(?=\W*:)\W+((small change|layout complaint)\W+)?light\b", "I")
+TASK_SHAPED = Re(r"\b[A-Z]{1,8}-?\d")
+NOT_YET = Re(r"\b(not|never|to be|will be)\s+(yet\s+|be\s+)?(prepar|spawn|start|resum|runn)\w*", 'I')
+QC_PREPARED = Re(r"\b(PREPARED|PLAN_READY)\b")
+QC_WORD = Re(r"\bqc\b", 'I')
+QC_SURE = Re(r"\b(prepar\w*|verify\w*|(spawned|started|resumed) at \d\d?:\d\d)\b", 'I')
+QC_AT_WORK = Re(r"\b(spawn\w*|resum\w*|start\w*|running|runs)\b", 'I')
+QC_LATER = Re(r"\b(not|no|never|later|after|waits?|until|once|queued|pending|at|when|gets)\b", 'I')
+SPAWNED = Re(r"\bspawned\b", 'I')
+SIGN_OFF = Re(r"\bsign[- ]?off\b", 'I')
+MAX_VERIFIERS = Re(r"^max_verifiers:\s*(\d+)", 'M')
+
+
+def qc_accounted(root, task, rows, notes):
+    """Whether the run's files say that `task` has its qc or gets none beside the developer.
+
+    They say it by the check set in its folder (a brief there is the leader's), its row, the route note of a light-tier
+    run, or a note that names it.
+    """
+    try:
+        made = rt.listdir(rt.join(root, ".ai-dev-team/workspace/qa-artifacts/" + task))
+    except Fail:
+        made = []
+    if any(not name.startswith("brief-") for name in made):
+        return True
+    if any(row.id == task and SINGLE_VERIFIER.search(row.line) for row in rows):
+        return True
+    for note in notes:
+        named = named_tasks(note, rows)
+        if not named and LIGHT_ROUTE.search(note) and not TASK_SHAPED.search(note):
+            return True
+        if task not in named:
+            continue
+        if SINGLE_VERIFIER.search(note) or NO_QC_SLOT.search(note):
+            return True
+        note = NOT_YET.sub("", note)
+        if QC_PREPARED.search(note):
+            return True
+        spawned = SPAWNED.search(note)
+        for clause in re.split(r"[.;,|\u2014]", note):
+            if QC_WORD.search(clause) and (
+                    QC_SURE.search(clause)
+                    or ((spawned or QC_AT_WORK.search(clause)) and not QC_LATER.search(clause))):
+                return True
+    return False
+
+
+def free_verifiers(root, running):
+    """How many more verifiers may run. A machine without a recorded cap counts with the lowest one Phase 0 sets."""
+    cap = MAX_VERIFIERS.search(read_optional(rt.join(root, ".ai-dev-team/local.md")) or "")
+    busy = sum(agent.meta.get("agentType") != "ai-dev-team:developer" for agent in running)
+    return max(0, (int(cap[1]) if cap else 3) - busy)
+
+
+def tasks_without_qc(data, root, transcript, running):
+    """The tasks a running developer builds for the first time while no qc was spawned for them.
+
+    At most as many as verifiers may still start. Whatever does not tell its task or mode for sure counts as fine, as
+    does a turn that hands off, reports, or could not spawn.
+    """
+    if (final_text(data, transcript).lstrip().startswith(("🏁", "🔄", "✅", "⏳"))
+            or hangup_state(data) == "handoff"
+            or any(agent.meta.get("type") == "workflow" for agent in running)
+            or drain_denied(data) is not None):
+        return []
+    asked = read_blocks(data).split()
+    rows, notes = read_board(root)
+    tasks = []
+    for agent in running:
+        if agent.meta.get("agentType") != "ai-dev-team:developer":
+            continue
+        description = str(agent.meta.get("description") or "")
+        named = named_tasks(description, rows)
+        if (len(named) != 1 or "qc:" + named[0] in asked or OTHER_MODE.search(description)
+                or OTHER_MODE_BRIEF.search(agent_brief(agent.log)[:600])):
+            continue
+        task = named[0]
+        if (all(row.open for row in rows if row.id == task) and task not in tasks
+                and not qc_accounted(root, task, rows, notes)):
+            tasks.append(task)
+    if not tasks:
+        return []
+    for description, log in spawned_agents(transcript, "ai-dev-team:qc"):
+        named = named_tasks(description, rows) or named_tasks(agent_brief(log), rows)
+        if not named and not SIGN_OFF.search(description):
+            return []
+        tasks = [task for task in tasks if task not in named]
+    order = [row.id for row in rows]
+    return sorted(tasks, key=order.index)[:free_verifiers(root, running)]
+
+
+def prepare_qc_missing(data, root, transcript, running):
+    """The send-back for those tasks, once per task, or None."""
+    asked = [task for task in tasks_without_qc(data, root, transcript, running) if may_block(data, "qc:" + task, 1)]
+    if not asked:
+        return None
+    if len(asked) == 1:
+        built, each = asked[0] + " is being built and has", "it"
+    else:
+        built, each = ", ".join(asked) + " are being built and have", "each of these tasks"
+    return PREPARE_QC_REASON.format(built=built, each=each, first=asked[0])
+
+
+def resumes_workflow(data):
+    """A Workflow call that goes on with an earlier run: only the session that started the run can resume it."""
+    return data.get("tool_name") == "Workflow" and bool(tool_input(data).get("resumeFromRunId"))
+
+
+def resume_agents(root):
+    return RESUME_AGENTS.format(bin=team_bin(), root=root)
+
+
+def new_work_denied(data, root):
+    """A leader past CONTEXT_LIMIT starts no Workflow run and no developer for a task without notes, so the running
+    agents drain. Returns the deny text, or None.
+
+    Only where the launcher can restart the session and the Stop reminder, which lifts this, is still to come
+    (stop_check sends none while hotfix_active).
+    """
+    if launcher_switch() is None or hotfix_active(data) or handoff_reminded(data):
+        return None
+    if data.get("tool_name") == "Workflow":
+        what = "a Workflow run"
+    else:
+        task = new_task(data, root)
+        if task is None:
+            return None
+        what = task + " (a task with no developer notes yet)"
+    size = transcript_context(str(data.get("transcript_path") or ""))
+    if size < CONTEXT_LIMIT:
+        return None
+    return NEW_WORK_REASON.format(k=size // 1000, what=what, resume=resume_agents(root))
+
+
+def spawn_denied(data):
+    """A leader Agent call for an ai-dev-team agent without an explicit model."""
+    ti = tool_input(data)
+    return str(ti.get("subagent_type") or "").startswith("ai-dev-team:") and not ti.get("model")
+
+
+TEAM_CHROME_REASON = (
+    "ai-dev-team leader guard (COST-5, dev-team final report): this project's team Chrome still runs at the final "
+    "report. Close it first: `$TEAM_BIN/team-browser.sh stop` (with TEAM_STATE exported; the profile keeps its "
+    "sign-ins and the next check starts it again), then send the report.")
+
+
+def process_lines():
+    import subprocess
+    done = subprocess.run(
+        [program("ps"), "-ww", "-eo", "args="], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, timeout=5)
+    return done.stdout.decode("utf-8").splitlines()
+
+
+def team_chrome_running(root):
+    """True when the team Chrome whose profile the run's state names (written by team-browser.sh start) runs.
+
+    Its main process is matched by the profile path, never by a pid file, so a reused pid is never taken for it.
+    """
+    profile = (read_optional(rt.join(root, ".ai-dev-team/team-chrome")) or "").strip()
+    if not profile:
+        return False
+    flag = "--user-data-dir=%s " % profile
+    return any(flag in line + " " and "--type=" not in line for line in process_lines())
+
+
+CHECKPOINT_REASON = (
+    "ai-dev-team leader guard (dev-team SKILL, Unattended runs, Watchdog): agents of this session are still running "
+    "and no checkpoint is armed, so nothing wakes you if one hangs. Before ending the turn arm one checkpoint: "
+    "ScheduleWakeup (delaySeconds ~300, prompt `watchdog checkpoint: check running agents, post the board line`). At "
+    "each checkpoint an agent with no new output for ~20 minutes, or a test or build older than its timeout, is "
+    "stuck — stop it and brief a fresh agent from its notes.")
+END_CLEAN_REASON = (
+    "ai-dev-team leader guard (COST-22, COST-39, dev-team Phase 6): the final report goes out without the end-of-run "
+    'cleanup, or that call failed or cleaned another folder. Run `"{bin}/rule-checks.sh" end-clean "{root}" --fix` '
+    "now, its last output line kept (the run's build output and leaked processes go, however much disk is free); "
+    "what it could not remove goes through `disk --fix` or `clean-task`, never a hand-written `rm` or a step for the "
+    "user. Then send the 🏁 report with the space it freed.")
+
+DIGEST_REASON = (
+    "ai-dev-team leader guard (COST-22, dev-team Phase 6): every row of {board} is finished, but the batch's digest "
+    "entry was not written since the last 🏁 report. Write or update this batch's entry in {history} with the Edit or "
+    "Write tool (format: dev-team `references/team-paths.md` §6), then send the report.")
+
+DOUBT_REASON = (
+    "ai-dev-team leader guard (COST-22, dev-team Phase 6): no row of the boards is plainly open, but these rows do "
+    "not read as finished, so the batch's digest entry is not asked for and nothing of it is cleaned: {rows}. On the "
+    "board, {fix}. Then send the report.")
+
+
+def batch_finished(root):
+    """Whether every task row of the workspace's boards is finished, with at least one, and the rows in doubt.
+
+    Those alone stand against it: no row is plainly open, but their status does not read as finished.
+    """
+    from ..snippets import row_states
+    finished, doubts = 0, []
+    for board in boards_of(root):
+        done, still_open, doubt = row_states(rt.read_text_ignore(board))
+        if still_open:
+            return False, []
+        finished += done
+        doubts += doubt
+    return finished > 0 and not doubts, doubts
+
+
+DIGEST = "memory/history.md"
+
+
+def writes_digest(block, _at=None):
+    """Whether a tool call in the transcript writes the digest."""
+    call = block.get("input") or {}
+    if block.get("name") in EDITS:
+        return str(call.get("file_path") or "").endswith(DIGEST)
+    if block.get("name") != "Bash":
+        return False
+    command = str(call.get("command") or "")
+    return any(path.endswith(DIGEST) for path in command_writes(command, "", assignments(command))) or (
+        inline_code_writes(command) and DIGEST in command)
+
+
+def digest_written(root, transcript):
+    """The digest exists and was written after the previous 🏁 report."""
+    def hit(block, at):
+        try:
+            return writes_digest(block)
+        except Exception:
+            return False
+
+    return since_final(report_events(transcript, ["history.md"], hit)) and os.path.isfile(
+        rt.join(root, ".ai-dev-team/" + DIGEST))
+
+
+PRUNE_REASON = (
+    "ai-dev-team leader guard (COST-22): the archive folder {left} is still on disk and no prune of this session ran "
+    "on {state} since it was archived, or since the 5 minutes after its last change, in which a prune leaves it "
+    'alone. Run `"{bin}/rule-checks.sh" prune-archives "{state}"` once, in the foreground with its last output line '
+    "kept, then repeat this call: it deletes every archive whole, committed or not, so first move out what an open "
+    "row still needs. What it keeps and names blocks nothing after that.")
+
+
+def folder_changed(info):
+    """When the folder itself last changed; a rename counts, where the system records it."""
+    return info.st_mtime if os.name == "nt" else float(info.st_ctime_ns // 10 ** 9)
+
+
+def starts_team_work(data):
+    """A call that starts agents of the team: a spawn of one, or a Workflow run."""
+    kind = str(tool_input(data).get("subagent_type") or "")
+    return data.get("tool_name") == "Workflow" or kind.startswith("ai-dev-team:")
+
+
+def unpruned_archive(data, root):
+    """An archive that waits for a prune of the session, for a call that starts team agents."""
+    if not starts_team_work(data):
+        return None
+    state = rt.join(root, ".ai-dev-team")
+    archives = [
+        (name, folder_changed(os.lstat(rt.join(state, name))))
+        for name in sorted(rt.listdir(state))
+        if ARCHIVE_STAMP.fullmatch(name) and is_real_dir(rt.join(state, name))]
+    if not archives:
+        return None
+    left = unpruned(str(data.get("transcript_path") or ""), root, archives, archive_settle())
+    return rt.join(state, left) if left else None
+
+
+def is_real_dir(path):
+    return os.path.isdir(path) and not os.path.islink(path)
+
+
+LEFTOVER_REASON = (
+    "ai-dev-team leader guard (COST-22, dev-team `references/team-paths.md` §6): {left} is left of an old batch. Run "
+    '`"{bin}/rule-checks.sh" prune-archives "{state}" --close`, then go on: it finishes an interrupted close and '
+    "makes a lone board 02_tasks.md. With several boards (here: {boards}) add the one this session works from as the "
+    "last argument, or `all` when none of them runs: the others close once their open rows are on 02_tasks.md. It "
+    "moves nothing it cannot read for sure and names the lines to fix. While another session still works from a "
+    "board, add the note `- in use: <session>, <HH:MM>` to it instead: spawns go on for 30 minutes, and a 🏁 report "
+    "names each board that stays.")
+
+
+def boards_of(root):
+    """The boards of the workspace, 02_tasks.md among them."""
+    from ..snippets import is_second_board
+    ws = rt.join(root, ".ai-dev-team/workspace")
+    return [rt.join(ws, name) for name in rt.listdir(ws) if name == "02_tasks.md" or is_second_board(name)]
+
+
+def left_boards(root):
+    return [path for path in boards_of(root) if basename(path) != "02_tasks.md"]
+
+
+def leftover_reason(root, left):
+    try:
+        boards = ", ".join(sorted(basename(path) for path in boards_of(root)))
+    except Fail:
+        boards = ""
+    return LEFTOVER_REASON.format(left=left, state=rt.join(root, ".ai-dev-team"), bin=team_bin(), boards=boards)
+
+
+def unfinished_close(root):
+    """The folder of a close that did not end, or None."""
+    closing = rt.join(root, ".ai-dev-team/closing")
+    return closing if os.path.isdir(closing) else None
+
+
+def leftover_board(data, root):
+    """What a close still has to end, for a call that starts team agents, or None.
+
+    A second board waits while something can be using it: an agent of this session or a Workflow run of any goes on,
+    another session or its agent wrote its transcript lately, a board says it is in use, or the notes of a task only
+    that board lists changed lately.
+    """
+    from ..snippets import in_use
+    if not starts_team_work(data):
+        return None
+    closing = unfinished_close(root)
+    if closing:
+        return closing
+    ws = rt.join(root, ".ai-dev-team/workspace")
+    main = rt.join(ws, "02_tasks.md")
+    boards = left_boards(root)
+    transcript = str(data.get("transcript_path") or "")
+    if (not boards or any(in_use(board) for board in boards + [main]) or running_agents(transcript)
+            or workflow_runs(transcript) or other_session_active(transcript)):
+        return None
+    current = current_text(main)
+    old = "".join(current_text(board) for board in boards)
+    for name in rt.listdir(ws):
+        if name.startswith("04_dev_") and name.endswith(".md"):
+            cell = "| %s |" % name[len("04_dev_"):-len(".md")]
+            if cell in old and cell not in current and changed_lately(rt.join(ws, name)):
+                return None
+    return boards[0]
+
+
+def changed_lately(path):
+    return rt.now() - rt.getmtime(path) < RECENT
+
+
+def other_session_active(transcript):
+    """Whether another session of the project, one of its agents or its Workflow run wrote a transcript lately."""
+    sessions, own = dirname(transcript), basename(transcript).replace(".jsonl", "")
+    for name in rt.listdir(sessions):
+        path = rt.join(sessions, name)
+        if name.replace(".jsonl", "") == own:
+            continue
+        if name.endswith(".jsonl"):
+            if changed_lately(path):
+                return True
+            continue
+        agents = rt.join(path, "subagents")
+        try:
+            logs = [rt.join(agents, log) for log in rt.listdir(agents) if log.endswith(".jsonl")]
+        except Fail:
+            logs = []
+        if any(changed_lately(log) for log in logs) or workflow_runs(path + ".jsonl"):
+            return True
+    return False
+
+
+BOARD_REASON = (
+    "ai-dev-team guard (COST-22, technical-design board rules): {file} would be a second board, which keeps the "
+    "batch from ever closing. Add the rows to {board} with the Edit tool (new IDs; `02_tasks-log.md` holds old "
+    "notes); a new, unrelated request closes the batch instead (dev-team Phase 0 step 3).")
+
+
+def second_board(data, root):
+    """The second board file a Write, Edit or shell write would create in a workspace; an existing one stays
+    editable."""
+    from ..snippets import is_second_board
+    if data.get("tool_name") == "Bash":
+        command = command_of(data)
+        if "02_tasks" not in command:
+            return None
+        # `touch` creates its files too, and only here does that count as a write
+        command = command.replace("touch ", "truncate ")
+        state = rt.join(root, ".ai-dev-team")
+        assigned = assignments(command)
+        for name, value in (("TEAM_WS", rt.join(state, "workspace")), ("TEAM_STATE", state)):
+            if "$" in assigned.get(name, "$"):
+                assigned[name] = value
+        targets = command_writes(command, project_cwd(data), assigned)
+    else:
+        targets = [target for target in [tool_target(data)] if target]
+    for target in targets:
+        if (dirname(target).endswith("/.ai-dev-team/workspace") and is_second_board(basename(target))
+                and "$" not in target and "*" not in target and not os.path.exists(target)):
+            return target
+    return None
+
+
+FINAL_MAX_BLOCKS = 3  # how often one check sends back a 🏁 report, whatever its wording, until one goes out
+
+
+def blocks_file(data):
+    return rt.join(rt.gettempdir(), "ai-dev-team-final-" + session(data))
+
+
+def read_blocks(data):
+    try:
+        return rt.read_text(blocks_file(data))
+    except Fail:
+        return ""
+
+
+def may_block(data, check, most):
+    """Counts one more send-back of a 🏁 report by `check`; False when it has had `most` of them already."""
+    stored = read_blocks(data)
+    if stored.split().count(check) >= most:
+        return False
+    try:
+        rt.write_text(blocks_file(data), stored + check + "\n")
+    except Fail:
+        return False
+    return True
+
+
+def without(kept, mark):
+    """The lines of a blocks file but those that open with `mark`."""
+    return "".join(line for line in kept.splitlines(True) if not line.startswith(mark))
+
+
+def steps_done(kept, root, transcript):
+    """Whether the clean-up ran and the digest was written for the report that goes out now."""
+    return (
+        "ok:clean\n" in kept or end_clean_ran(transcript, root),
+        "ok:digest\n" in kept or digest_written(root, transcript))
+
+
+def team_work_since_report(transcript):
+    """Whether the leader started or resumed an agent after its previous 🏁 report."""
+    tools = ("Agent", "Workflow", "SendMessage")
+    return since_final(report_events(
+        transcript, ['"%s"' % tool for tool in tools], lambda block, at: block.get("name") in tools))
+
+
+def keep_steps_for_hand_off(data, root, transcript):
+    """A 🏁 report that passed its checks and is sent back for the hand-off: its steps count for the next report too,
+    unless team work comes between the two."""
+    if not final_text(data, transcript).lstrip().startswith("🏁"):
+        return
+    kept = read_blocks(data)
+    cleaned, written = steps_done(kept, root, transcript)
+    steps = without(kept, "ok:") + "handed:clean\n" * cleaned + "handed:digest\n" * written
+    rt.write_text(blocks_file(data), steps)
+
+
+def final_checks(data, root, transcript, out):
+    """The 🏁 report checks: team Chrome closed, end-clean run, digest of a finished batch written, a board that stays
+    named. Returns True when sent back.
+
+    They also run on a stop the hook already sent back, since a hang-up send-back keeps stop_hook_active on for the
+    rest of the work.
+    """
+    text = final_text(data, transcript)
+    if not text.lstrip().startswith("🏁"):
+        return False
+    state = rt.join(root, ".ai-dev-team")
+    unnamed = [path for path in left_boards(root) if basename(path) not in text]
+    left = unfinished_close(root) or (unnamed[0] if unnamed else None)
+    # a report sent back is the next one's "previous report" in the transcript, so a step seen done is kept here
+    kept = read_blocks(data)
+    if "handed:" in kept:
+        kept = without(kept, "handed:") if team_work_since_report(transcript) else kept.replace("handed:", "ok:")
+        rt.write_text(blocks_file(data), kept)
+    cleaned, written = steps_done(kept, root, transcript)
+    finished, doubts = (False, []) if written else batch_finished(root)
+
+    def sent_back(check):
+        return may_block(data, check, FINAL_MAX_BLOCKS)
+
+    if team_chrome_running(root) and sent_back("chrome"):
+        why = TEAM_CHROME_REASON
+    elif not cleaned and sent_back("clean"):
+        why = END_CLEAN_REASON.format(bin=team_bin(), root=root)
+    elif left and sent_back("board"):
+        why = leftover_reason(root, left)
+    elif doubts and sent_back("doubt"):
+        from ..snippets import DOUBT_FIX
+        why = DOUBT_REASON.format(rows=", ".join(doubts), fix=DOUBT_FIX)
+    elif finished and sent_back("digest"):
+        why = DIGEST_REASON.format(board=rt.join(state, "workspace/02_tasks.md"), history=rt.join(state, DIGEST))
+    else:
+        return False
+    steps = read_blocks(data)
+    for step, done in (("ok:clean\n", cleaned), ("ok:digest\n", written)):
+        if done and step not in steps:
+            steps += step
+    try:
+        rt.write_text(blocks_file(data), steps)
+    except Fail:
+        pass
+    out.block(why)
+    return True
+
+
+def stop_check(data, out):
+    """Stop hook: the leader may not end a turn with agents running and no checkpoint armed, nor with a task in build
+    whose qc prepares nothing."""
+    transcript = str_or(data.get("transcript_path"), "")
+    if not transcript.endswith(".jsonl") or not leading_run(data, True):
+        return
+    # the same lookup as PreToolUse
+    root = find_run_root(data)
+    if not root or guard_off(root) or hotfix_active(data):
+        return
+    agents = running_work(data, transcript)
+    if data.get("stop_hook_active"):
+        if not agents:
+            final_checks(data, root, transcript, out)
+        return
+    if not agents:
+        if not final_checks(data, root, transcript, out) and handoff_nudge(data, transcript, out):
+            keep_steps_for_hand_off(data, root, transcript)
+        return
+    reasons = []
+    if not checkpoint_armed(transcript):
+        reasons.append("%s Running: %s." % (CHECKPOINT_REASON, join_names(agents, 6)))
+    try:
+        missing = prepare_qc_missing(data, root, transcript, agents)
+    except Exception:
+        missing = None  # an unreadable agent file never lifts the checkpoint rule
+    if missing:
+        reasons.append(missing)
+    if reasons:
+        out.block("\n\n".join(reasons))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# hang-up mode: the Stop check and the permission answers
+
+ASKS_USER = Re(
+    r"\?\s*(?:\*+|`+|\)+)?\s*$|^\s*(?:\*\*)?(?:needs your decision|cần (?:anh|bạn|chị|em) (?:quyết|chọn|xác nhận"
+    r"|trả lời))", 'IM')
+# a mid-run message that parks work on the away user, wherever it stands in the message
+WAITS_ON_USER = Re(
+    r"\b(?:chờ|đợi) (?:anh|bạn|chị|em|user|người dùng) (?:quyết|chọn|xác nhận|duyệt|trả lời)"
+    r"|\bwaiting (?:for|on) (?:your|the user'?s?) (?:decision|answer|approval|confirmation|reply)"
+    r"|\byou (?:need|have) to (?:decide|choose|confirm|approve)\b", 'I')
+NEGATED_BEFORE = Re(
+    r"\b(?:no|nothing|none|không(?: còn| có)?(?: gì| mục nào| việc nào)?)\s+(?:[^\s,.;:!?]+\s+){0,3}$", 'I')
+
+
+def waits_on_user(text):
+    """Whether the message parks work on the user, a negated phrase ("nothing is waiting for your decision") aside."""
+    return any(not NEGATED_BEFORE.search(text[:m.start()]) for m in WAITS_ON_USER.finditer(text))
+
+
+# `(?=(…))\1` never gives back what it took: "remaining items: none" must not match as "remaining"
+LEFT_HEADING = Re(
+    r"^[\s#>*\-\d.]*(?:\*\*)?(?:(?:open |follow-up )?proposals?|suggestions?|recommendations?|next steps?"
+    r"|follow-?ups?|remaining(?=((?: items| work)?))\1|open items?|deferred|not done|đề xuất|gợi ý(?: tiếp theo)?"
+    r"|(?:việc )?còn lại|(?:việc |các mục )?chưa làm)\b(?![\s\d]*(?:applied|done|run|đã)\b)"
+    r"(?![\s*:—-]*[(_]?(?:none|nothing|n/a|0|không có|không còn)(?![^\W_]))", "I")
+LEFT_PHRASE = Re(
+    r"\b\d+ (?:mục|việc) chưa làm|\b(?:left )?for you to (?:decide|choose|pick)\b"
+    r"|\bwhen you(?:\'re| are)? back,? (?:please )?(?:decide|choose|pick)\b"
+    r"|\b(?:để|chờ) (?:anh|bạn|chị|em) (?:quyết|chọn)|\bquay lại,? (?:hãy )?chọn\b"
+    r"|\b(?:want me to|shall (?:i|we)|should (?:i|we)|do you want|would you like|if you(?:\'d| would)? (?:like"
+    r"|want),? i can"
+    r"|let me know if)\b"
+    r"|\b(?:có muốn|muốn tôi|có cần tôi|nếu (?:anh|bạn|chị|em) muốn)\b|\blàm tiếp\b[^\n]*\?", 'I')
+LEFT_EXEMPT = Re(r"\b(?:held|blocked|needs user)\b|giữ (?:lại|chờ)|bị chặn|đã (?:làm|chạy|xong|sửa)", 'I')
+CLOSING_QUESTION = Re(r"\?[\s*`)]*$")
+LEFT_MAX_BLOCKS = 10  # more than FINAL_MAX_BLOCKS: each round may be real work the last report left
+
+HANGUP_ASK_REASON = (
+    "ai-dev-team hang-up: the user is away and no question may reach them until /iam-back. Take the Recommended "
+    "option yourself, log it in decisions.md (`confirm-on-return` when it narrows access or is hard to undo) and go "
+    "on; an outward or irreversible step is added to `held for user:` on the board instead. What the user meant by "
+    "their words is never guessed (BASE-52): that part waits as `blocked: needs user` on the board and other work "
+    "goes on.")
+HANGUP_STOP_QUESTION = (
+    "ai-dev-team hang-up: this turn asks the user or lists work waiting on them, but they are away until /iam-back. "
+    "Do not ask: take the Recommended option for each reversible in-project choice, log it in decisions.md and go on "
+    "in this turn. Decisions already logged are not waiting; an outward or irreversible step stays only on the "
+    "board's `held for user:` line and a point whose meaning only the user knows (BASE-52) only as `blocked: needs "
+    "user`, never in a progress message.")
+HANGUP_STOP_HANDOFF = (
+    "ai-dev-team hang-up: the /hangs-up hand-off is still open and this turn ends without the ready message, so "
+    "hang-up mode never switches on and the user is not told. If nothing needs the user any more, end with the ready "
+    "message now, opening with `✅`, in the user's language; if an answer is still missing, end with that question "
+    "instead.")
+HANGUP_STOP_IDLE = (
+    "ai-dev-team hang-up: the turn ends with nothing running and no checkpoint armed. Start the next ready task, or "
+    "arm a checkpoint (ScheduleWakeup) while agents work; end idle only with the final report, which opens with `🏁`.")
+HANGUP_STOP_LEFTOVERS = (
+    "ai-dev-team hang-up (`ai-dev-team:hangs-up` → Keep working): this 🏁 report leaves proposals, not-done work or "
+    "an offer of more work for the user to pick, but they are away until /iam-back and the session would sit idle. "
+    "Open every follow-up that stays inside the project and can be undone (leftover findings, defects found, polish, "
+    "test or guard fixes, cleanup of the run's build output and leftover processes) as a task with the Recommended "
+    "option, log it in `decisions.md` and run it; only steps that `references/hang-up.md` item 5 never decides while "
+    "away go under `held for user`. A new decision takes the Recommended option, never waits for the user's return, "
+    "except what the user meant by their words (BASE-52, `blocked: needs user`). Held steps and blocked tasks go on "
+    "lines that say `held for user` or `blocked: needs user`. The next 🏁 report is checked the same way.")
+HANGUP_HOLD = (
+    "ai-dev-team hang-up: an outward or out-of-project step is never approved for the user while they are away. Add "
+    "it once to `held for user:` on the board and continue with other work.")
+
+
+def left_for_user(text):
+    """The first line of a 🏁 report that leaves in-project work or an offer of more work for the away user (a closing
+    question included), or ''."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    for line in lines:
+        if not LEFT_EXEMPT.search(line) and (LEFT_HEADING.match(line) or LEFT_PHRASE.search(line)):
+            return line.strip()[:160]
+    if len(lines) > 1 and CLOSING_QUESTION.search(lines[-1]) and not LEFT_EXEMPT.search(lines[-1]):
+        return lines[-1].strip()[:160]
+    return ""
+
+
+def hangup_stop(data, out):
+    """Hang-up mode's own end-of-turn check. Returns True when sent back.
+
+    Hand-off: a message opening with ✅ switches the mode on; one that neither does that nor waits on the user is sent
+    back once. Active: so is a turn that ends with a question or idle; a 🏁 report that leaves work for the user to pick
+    up to LEFT_MAX_BLOCKS times, also on a stop the hook already sent back.
+    """
+    state = hangup_state(data)
+    if state is None:
+        return False
+    transcript = str_or(data.get("transcript_path"), "")
+    if not transcript.endswith(".jsonl"):
+        return False
+    text = final_text(data, transcript)
+    opened = text.lstrip()
+    asks = ASKS_USER.search(text.strip()[-600:])
+    if state == "handoff":
+        if opened.startswith("✅"):
+            write_hangup(data, "active")
+            return False
+        if data.get("stop_hook_active") or opened.startswith("⏳") or asks:
+            return False
+        out.block(HANGUP_STOP_HANDOFF)
+        return True
+    left = left_for_user(text) if opened.startswith("🏁") else ""
+    # before the stop_hook_active test, so a report sent back once is checked again; the count ends a loop
+    if left and may_block(data, "left", LEFT_MAX_BLOCKS):
+        out.block('%s Matched line: "%s"' % (HANGUP_STOP_LEFTOVERS, left))
+        return True
+    if data.get("stop_hook_active"):
+        return False
+    if not opened.startswith("🏁") and (asks or waits_on_user(text)):
+        out.block(HANGUP_STOP_QUESTION)
+        return True
+    if opened.startswith(("🏁", "🔄")) or running_work(data, transcript) or checkpoint_armed(transcript):
+        return False
+    if not (leading_run(data, True) and handoff_nudge(data, transcript, out)):
+        out.block(HANGUP_STOP_IDLE)
+    return True
+
+
+def project_cwd(data):
+    return rt.abspath(cwd_or(data))
+
+
+def project_root(data):
+    cwd = project_cwd(data)
+    return git_toplevel(rt.join(cwd, ".")) or cwd
+
+
+# the last lines are network writes and remote copies: an upload or a write method, a copy to `host:`, a remote command
+OUTWARD_BASH = Re(
+    r"\bgit\s+push\b|\bgh\s+(?:pr\s+(?:create|merge|close|comment|edit|review)|release|repo\s+(?:create|delete)"
+    r"|issue\s+(?:create|close|comment|edit)|api\s+graphql\b[^|;&\n]*(?:\bmutation\b|--input\b)"
+    r"|api\s+(?!graphql\b)[^|;&\n]*\s(?:-X\s*(?:POST|PUT|PATCH|DELETE)|-[fF]\b|--field\b|--raw-field\b|--input\b))"
+    r"|\bsudo\b|\b(?:npm|pnpm|yarn)\s+publish\b"
+    r"|\bcargo\s+publish\b|\bkubectl\s+(?:apply|delete|edit|patch|scale|rollout)\b|\bhelm\s+(?:install|upgrade"
+    r"|uninstall)\b"
+    r"|\bterraform\s+(?:apply|destroy)\b|\bdocker\s+push\b|\brm\s+-[a-zA-Z]*[rR][a-zA-Z]*\s+(?:-\S+\s+)*(?:/|~"
+    r"|\$HOME)\s*(?:$|[;&|])"
+    r'''|\bcurl\b[^|;&\n]*\s(?:-[a-zA-Z]*X\s*[\'"]?(?:POST|PUT|PATCH|DELETE)|--request[=\s]+[\'"]?(?:POST|PUT|PATCH'''
+    r"|DELETE)"
+    r'''|-[a-zA-Z]*[dFT](?=[\s@\'"=]|$)|--data|--form|--upload-file|--json\b)'''
+    r'''|\bwget\b[^|;&\n]*\s--(?:post-data|post-file|body-data|body-file|method[=\s]+[\'"]?(?:POST|PUT|PATCH'''
+    r"|DELETE))"
+    r"|\bhttp\s+(?:-\S+\s+)*(?:POST|PUT|PATCH|DELETE)\b|\b(?:scp|sftp|ftp|lftp|rclone|nc|ncat|socat|telnet)\s"
+    r"|\bgit\s+config\s+(?:--global|--system)\b|\bcrontab\b(?!\s+-l\b)"
+    r"|\bsystemctl\b(?!\s+(?:--user\s+)?(?:status|is-active|is-enabled|list-\S+|show|cat)\b)"
+    r'''|\bssh\s+\S|\brsync\b[^|;&\n]*\s[\'"]?(?:[\w.-]+@)?[\w.-]+:''')
+# a read-only MCP tool: its own name (after the server part) starts with a read verb
+MCP_READ = Re(
+    r"^(?:get|list|search|read|query|find|fetch|whoami|view|describe|extract|browser_snapshot"
+    r"|browser_take_screenshot)", 'I')
+GIT_READS = ("status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog", "grep")
+PERL_EVAL = Re(r"\bperl\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*[eE]\b")
+# inline code that removes or writes files, and code that reaches the home folder or climbs out of the project
+CODE_CHANGES = Re(
+    r"rmtree|\bos\.(?:remove|unlink|rmdir|removedirs|rename|replace)\b|\.unlink\(|\.rmdir\(|\.rename\(|write_text"
+    r'''|write_bytes|open\([^)]*['"][wax]\+?b?['"]'''
+    r"|\b(?:rm|rmdir|unlink|writeFile|appendFile|rename|copyFile)(?:Sync)?\(|\bfs\.(?:rm|unlink)|\bunlink\b"
+    r'''|\bopen\s*(?:\(\s*)?(?:[\w$]+\s*)?(?:,\s*)?['"]\+?>''')
+CODE_HOME = Re(
+    r'''expanduser|\bhome\(\)|homedir\(\)|\benviron\b|\bgetenv\b|process\.env|\$ENV\{|\.\./|['\"]\.\.['\"]''')
+GIT_DIR_OPTION = Re(r"(?:-C\s+|--git-dir[=\s]+|--work-tree[=\s]+)(\S+)")
+FIRST_WORD = Re(r"\s*(\S+)")
+CODE_PATH = Re(r'''['\"]([~/][^'\"\s]*)['\"]''')
+ASSIGNMENT = Re(r'''(?:^|[\s;&|(])(?:export\s+)?([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|)]*)''')
+MOUNT_SOURCE = Re(r"(?:^|,)(?:source|src)=([^,]+)")
+VAR_REF = Re(r"\$\{?([A-Za-z_]\w*)\}?")
+
+
+def assignments(command):
+    """`NAME=value` set in the command itself (a leading `export` included), to stand in for `$NAME`."""
+    return {name: value.strip("'\"") for name, value in ASSIGNMENT.findall(command)}
+
+
+def fill_vars(raw, assigned):
+    return VAR_REF.sub(lambda m: assigned.get(m[1], m[0]), raw)
+
+
+def segment_places(seg):
+    """(folders a command changes to, host folders it mounts into a container)."""
+    at = shell.command_at(seg)
+    places, mounts = [], []
+    if basename(seg[0]) == "env":
+        # `env -C <dir>` runs the command there, like cd
+        places += shell.option_values(seg[1:at] if at > 0 else seg[1:], "C", ["--chdir"])
+    if not 0 <= at < len(seg):
+        return places, mounts
+    args = seg[at + 1:]
+    if basename(seg[at]) in ("docker", "podman") and ("run" in args or "create" in args):
+        for value in shell.option_values(args, "v", ["--volume", "--mount"]):
+            found = MOUNT_SOURCE.search(value)
+            source = found[1] if found else value.split(":")[0]
+            if source.startswith(("/", "~", "$", ".")) or (found and "/" in source):
+                mounts.append(source)
+    if seg[at] in ("cd", "pushd"):
+        places.append(args[0] if args and args[0] != "--" else "~")
+    return places, mounts
+
+
+def hangup_bash_held(command, cwd, root):
+    """What makes a Bash command an outward or out-of-project step in hang-up mode, or '' when it stays inside.
+
+    That is an outward command, a line the parser cannot read, a `cd` out of the project, or a write / removal whose
+    target (after `~` and `$VAR`) lies outside the project and the temp folder, or is built by `$(…)`.
+    """
+    found = OUTWARD_BASH.search(shell.strip_data(strip_git_globals(command)[0]))
+    if found:
+        return found[0].strip()
+    tmp = rt.gettempdir()
+
+    def clear(path):
+        return inside(path, root) or inside(path, tmp) or path.startswith("/dev/")
+
+    # git run on another tree: only a read-only subcommand stays in scope
+    for m in GIT_GLOBAL.finditer(command):
+        sub = FIRST_WORD.match(command[m.end():])
+        if sub and sub[1] in GIT_READS:
+            continue
+        for folder in GIT_DIR_OPTION.findall(m[1]):
+            path = rt.expand(folder.strip("'\""))
+            if "$" in path or not clear(rt.abspath(rt.join(cwd, path))):
+                return "git on " + folder
+    # inline python / perl / node code that removes or writes files, unless every path it names is in scope
+    if inline_code_writes(command):
+        if CODE_HOME.search(command):
+            return "an inline script that writes or removes files outside the project"
+        for path in CODE_PATH.findall(command):
+            if not clear(rt.abspath(rt.expand(path))):
+                return "an inline script that writes or removes " + path
+    command = shell.code_heredocs(command)
+    targets, unread = shell.bash_write_targets(command, 0, True)
+    if unread:
+        return "a command the guard cannot read"
+    assigned = assignments(command)
+    places, mounts = [], []
+    for line in shell.LINE_CONT.sub("", shell.split_substitutions(command)[0]).split("\n"):
+        for seg in shell.segments(shell.line_tokens(line) or []):
+            folders, sources = segment_places(seg)
+            places += folders
+            mounts += sources
+    for raw in places + mounts + targets:
+        target = rt.expand(fill_vars(raw, assigned))
+        if "__SUBST__" in target:
+            return "a path the shell computes ($(…), xargs)"
+        # a place behind a variable is unknown
+        if target in ("-", "~-") or "$" in target or not clear(rt.abspath(rt.join(cwd, target))):
+            return ("cd " if raw in places else "a write to ") + raw
+    return ""
+
+
+def hangup_permission(data):
+    """PermissionRequest in active hang-up mode: (behavior, message or None), or None outside that mode.
+
+    Allowed is what stays inside the project (any Bash command but outward or destructive ones, edits under the project
+    or the temp folder, read-only MCP calls); the rest is denied with a hold note, so no prompt waits for the away user.
+    """
+    if hangup_state(data) != "active":
+        return None
+    tool = str(data.get("tool_name") or "")
+    ti = data.get("tool_input")
+    ti = ti if isinstance(ti, dict) else {}
+    root = project_root(data)
+    if tool in DIALOGS:
+        return "deny", HANGUP_ASK_REASON
+    held = None
+    if tool == "Bash":
+        step = hangup_bash_held(str(ti.get("command") or ""), rt.abspath(cwd_or(data, root)), root)
+        held = step and "`%s`" % step.replace("`", "'")[:120]
+    elif tool in EDITS + ("NotebookEdit",):
+        target = rt.expand(str(ti.get("file_path") or ti.get("notebook_path") or ""))
+        if not target or not (inside(target, root) or inside(target, rt.gettempdir())):
+            held = "a write to `%s`" % target
+    elif tool.startswith("mcp__") and not MCP_READ.search(tool.rpartition("__")[2]):
+        held = "`%s`" % tool
+    return ("deny", "%s Held: %s." % (HANGUP_HOLD, held)) if held else ("allow", None)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# the hook, per event
+
+
+def permission_request(data, out):
+    try:
+        allowed = memory_allowed(data)
+    except Exception:
+        allowed = False
+    decided = ("allow", None) if allowed else hangup_permission(data)
+    if decided:
+        behavior, message = decided
+        decision = {"behavior": behavior}
+        if message is not None:
+            decision["message"] = message
+        out.emit({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}})
+
+
+def user_prompt(data, out):
+    hangup_carry(data)
+    notes = [launcher_prompt(data)]
+    team = team_prompt(data)
+    notes.append(team)
+    # after on or continue too: a fresh leader learns the mode only from this note
+    if team != TEAM_NOTE_OFF:
+        notes.append(hangup_prompt(data))
+    # called on every prompt, a hang-up or team command too; its note goes only to a team session, or to one the
+    # prompt itself makes a leader
+    state = prompt_check(data)
+    if state and find_run_root(data) and (team_session(data) or dev_team_prompt(data)):
+        notes.append(HOTFIX_NOTE_ON if state == "on" else HOTFIX_NOTE_OFF)
+    text = "\n\n".join(note for note in notes if note is not None)
+    if text:
+        out.emit({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}})
+
+
+def denial(data):
+    """The deny text for a tool call, or None: the rules of every session first, then those of a team session."""
+    # Hang-up mode: the user opted in with /hangs-up, so it applies to this session whether or not a run is open.
+    if hangup_marker_touched(data):
+        return STATE_REASON
+    if accounts_touched(data):
+        return ACCOUNTS_REASON
+    try:
+        misplaced = memory_denied(data)
+    except Exception:
+        misplaced = None  # what this rule cannot read must not end the checks after it
+    if misplaced:
+        return misplaced
+    if team_off_denied(data):
+        return TEAM_OFF_REASON if team_switch(data) == "off" else TEAM_DEFAULT_OFF_REASON
+    if hangup_state(data) == "active" and data.get("tool_name") in DIALOGS:
+        return HANGUP_ASK_REASON
+    root = find_run_root(data)
+    # a session that is neither a team leader nor an agent of one is left alone.
+    if not root or guard_off(root) or not team_session(data):
+        return None
+    if marker_touched(data):
+        return MARKER_REASON
+    if data.get("agent_id"):
+        return agent_denial(data, root)
+    leads = leading_run(data, True)
+    return common_denial(data, root, False, leads) or (leader_denial(data, root) if leads else None)
+
+
+def common_denial(data, root, agent, judged):
+    """The rules of the leader and its agents; `judged` turns on those about notes and code comments."""
+    tool = data.get("tool_name")
+    if tool == "Bash":
+        shared = shared_tree_match(data, agent)
+        if shared:
+            return shared_reason(shared)
+        command = command_of(data)
+        if waits_in_loop(command) or WAIT_SLEEP.search(command):
+            return WAIT_REASON
+        if substitution_denied(data):
+            return SUBST_REASON
+        if CLEAN_SWITCH.search(command):
+            return CLEAN_SWITCH_REASON
+        removed = shell.unguarded_rm(command, 0)
+        if removed:
+            return RM_REASON.format(target=removed[0], fix=removed[1])
+    if judged and (tool == "Bash" or tool in EDITS):
+        found = user_words_lines(data, root)
+        if found:
+            shown = [shown_line(line) for line, _ in found[:3]]
+            if len(found) > 3:
+                shown.append("and %d more" % (len(found) - 3))
+            return USER_WORDS_REASON.format(
+                why=found[0][1], lines="%d line(s): %s" % (len(found), "; ".join(shown)))
+        board = second_board(data, root)
+        if board:
+            return BOARD_REASON.format(file=board, board=rt.join(dirname(board), "02_tasks.md"))
+    if agent:
+        if tool == "Bash" and retype_denied(data):
+            return RETYPE_REASON
+        if tool == "Bash" and inline_write_denied(data):
+            return WRITE_REASON
+        others = qc_write_denied(data, root) if tool in EDITS + ("NotebookEdit",) else None
+        if others:
+            return QC_WRITE_REASON.format(others=others)
+    if judged and tool in EDITS:
+        line = history_comment(data, root)
+        if line is not None:
+            return HISTORY_REASON.format(line=line)
+        restated = restating_comment(data, root)
+        if restated:
+            tag, line = restated
+            why = ("it opens with the name the next line defines" if tag == "names-next-line"
+                   else "a block over 3 lines of text")
+            return RESTATE_REASON.format(tag=tag, why=why, line=line)
+        line = e2e_lint_line(data, root)
+        if line is not None:
+            return E2E_REASON.format(line=line)
+    return None
+
+
+def agent_denial(data, root):
+    tool = data.get("tool_name")
+    if tool in ("Agent", "Workflow"):
+        return SUBAGENT_REASON
+    denied = context_nudge(data) or common_denial(data, root, True, True)
+    if denied:
+        return denied
+    if tool == "Bash" or tool in EDITS:
+        try:
+            call = raw_tab(data, root)
+        except Exception:
+            call = None  # a script it cannot read must not end the checks after this one
+        if call is not None:
+            return RAW_TAB_REASON.format(call=call)
+    if tool in ("Bash", "Write") and extra_script_denied(data):
+        return SCRIPT_REASON
+    return None
+
+
+def leader_denial(data, root):
+    tool = data.get("tool_name")
+    if tool in ("Agent", "Workflow"):
+        return spawn_denial(data, root)
+    if tool == "Bash":
+        if cd_denied(data):
+            return CD_REASON
+        if chained_merge_denied(data):
+            return CHAINED_MERGE_REASON
+    if tool in ("Bash", "Edit", "Write"):
+        clock = future_note_time(data)
+        if clock:
+            return TIME_REASON.format(now=clock)
+    if tool == "Bash" and stage_denied(data, root):
+        return STAGE_REASON
+    if hotfix_active(data):
+        return None  # the user lets the leader edit project files
+    if tool == "Bash":
+        denied = bash_denied(data, root)
+        return "%s Denied at: `%s`." % (reason(), denied.replace("`", "'")[:120]) if denied else None
+    return reason() if edit_denied(data, root) else None
+
+
+def spawn_denial(data, root):
+    """The rules for a leader's Agent and Workflow calls."""
+    if data.get("tool_name") == "Agent":
+        if spawn_denied(data):
+            return MODEL_REASON
+        resumed = resume_denied(data, root)
+        if resumed:
+            return RESUME_REASON.format(task=resumed[0], notes=resumed[1])
+    if resumes_workflow(data):
+        return None
+    size = drain_denied(data)
+    if size is not None:
+        return DRAIN_REASON.format(k=size, resume=resume_agents(root))
+    board = leftover_board(data, root)
+    if board:
+        return leftover_reason(root, board)
+    left = unpruned_archive(data, root)
+    if left:
+        return PRUNE_REASON.format(left=left, state=rt.join(root, ".ai-dev-team"), bin=team_bin())
+    return new_work_denied(data, root)
+
+
+def handle(data, out):
+    event = data.get("hook_event_name")
+    if event == "PermissionRequest":
+        permission_request(data, out)
+    elif event == "Stop":
+        # a hand-off the launcher takes restarts the session fresh
+        if launcher_handoff(data, out) or hangup_stop(data, out):
+            return
+        stop_check(data, out)
+        if not out.lines and os.path.exists(blocks_file(data)):
+            if final_text(data, str_or(data.get("transcript_path"), "")).lstrip().startswith("🏁"):
+                rt.remove(blocks_file(data))
+    elif event == "UserPromptSubmit":
+        user_prompt(data, out)
+    else:
+        denied = denial(data)
+        if denied:
+            out.deny(denied)

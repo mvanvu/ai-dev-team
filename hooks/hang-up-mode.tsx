@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 import { homeDir } from './accounts'
 
 // Shows the session's hang-up state among the mode labels at the right of the prompt footer.
-// The guard (tools/src/guard/) owns the state file; this module only reads it.
+// The guard (tools/team_tool/guard/) owns the state file; this module only reads it.
 const NEON = '#39FF14'
 const LABELS: Record<string, string> = { active: '💡 Hangs up', handoff: '💡 Hangs up (hand-off)' }
 

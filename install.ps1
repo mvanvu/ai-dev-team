@@ -40,6 +40,17 @@ function Invoke-Quiet([string]$Exe, [string[]]$Arguments) {
   try { return (& $Exe @Arguments 2>$null) } catch { return $null }
 }
 
+# only a start tells a Python from the Microsoft Store's stub, and one of Cygwin or MSYS reads Windows paths wrongly; no
+# double quote in the probe, since Windows PowerShell 5.1 passes one on unescaped
+function Has-Python {
+  $probe = "import sys; sys.version_info >= (3, 9) and sys.platform not in ('cygwin', 'msys') and sys.stdout.write('ok')"
+  foreach ($words in @('python3'), @('python'), @('py', '-3')) {
+    $options = @($words | Select-Object -Skip 1) + @('-I', '-S', '-c', $probe)
+    if ((Invoke-Quiet $words[0] $options) -eq 'ok') { return $true }
+  }
+  return $false
+}
+
 if ($Uninstall) {
   if ((Test-Path -LiteralPath $Shim) -and ((Get-Content -Raw -LiteralPath $Shim) -match [regex]::Escape($ShimMark))) {
     Remove-Item -Force -LiteralPath $Shim
@@ -67,6 +78,7 @@ if ($Uninstall) {
 }
 
 if (-not (Has-Command 'git')) { Fail 'git is needed: install Git for Windows first (winget install Git.Git)' }
+if (-not (Has-Python)) { Fail 'Python 3.9 or later is needed: install it first (winget install Python.Python.3.13)' }
 
 # 1. Claude Code
 if (-not (Has-Command $Claude)) {

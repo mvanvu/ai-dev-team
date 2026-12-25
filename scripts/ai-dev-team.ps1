@@ -21,20 +21,34 @@ $Bin = if ($env:AI_DEV_TEAM_BIN) { $env:AI_DEV_TEAM_BIN } else { 'claude' }
 $NameRe = '^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$'
 $SessionRe = '^[A-Za-z0-9][A-Za-z0-9-]{7,63}$'
 $Mark = '.team-signed-in'
-# the plugin's prebuilt tool, in the plugin root above this script
-$Tool = if ($env:AI_DEV_TEAM_TOOL) { $env:AI_DEV_TEAM_TOOL } else {
-  Join-Path (Split-Path -Parent $PSScriptRoot) 'bin\x86_64-pc-windows-gnu\ai-dev-team-tool.exe'
-}
-if (-not (Test-Path -LiteralPath $Tool)) { [Console]::Error.WriteLine("ai-dev-team: the plugin's tool is missing: $Tool"); exit 1 }
-# the watchers' tool copies (ai-dev-team-tool-<launcher pid>-<ms>.exe) that a killed launcher left behind
-Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'ai-dev-team-tool-*-*.exe' -ErrorAction SilentlyContinue |
-  Where-Object { $_.Name -match '^ai-dev-team-tool-(\d+)-\d+\.exe$' -and -not (Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue) } |
-  ForEach-Object { Remove-Item -Force -LiteralPath $_.FullName -ErrorAction SilentlyContinue }
 # a native command run with its stderr dropped: Windows PowerShell 5.1 turns stderr lines into errors, which the Stop
 # preference above makes fatal
 function Invoke-Quiet([string]$Exe, [string[]]$Arguments) {
   $ErrorActionPreference = 'Continue'
   try { return (& $Exe @Arguments 2>$null) } catch { return $null }
+}
+# the plugin's tool as bin/run starts it: $Tool with $ToolArgs before the tool's own arguments
+$ToolFile = if ($env:AI_DEV_TEAM_TOOL) { $env:AI_DEV_TEAM_TOOL } else { Join-Path (Split-Path -Parent $PSScriptRoot) 'tools\tool.py' }
+if (-not (Test-Path -LiteralPath $ToolFile)) { [Console]::Error.WriteLine("ai-dev-team: the plugin's tool is missing: $ToolFile"); exit 1 }
+$Tool = $env:AI_DEV_TEAM_TOOL
+$ToolArgs = @()
+if (-not $Tool) {
+  # only a start tells a Python from the Microsoft Store's stub, and one of Cygwin or MSYS reads Windows paths wrongly;
+  # no double quote in the probe, since Windows PowerShell 5.1 passes one on unescaped
+  $probe = "import sys; sys.version_info >= (3, 9) and sys.platform not in ('cygwin', 'msys') and sys.stdout.write('ok')"
+  foreach ($words in @('python3'), @('python'), @('py', '-3')) {
+    $exe = (Get-Command $words[0] -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Path
+    $options = @($words | Select-Object -Skip 1) + @('-I', '-S')
+    if ($exe -and (Invoke-Quiet $exe ($options + @('-c', $probe))) -eq 'ok') {
+      $Tool = $exe
+      $ToolArgs = $options + @('-X', 'utf8', $ToolFile)
+      break
+    }
+  }
+}
+if (-not $Tool -and [string]$args[0] -notin '-h', '--help', 'help', 'update') {
+  [Console]::Error.WriteLine('ai-dev-team: Python 3.9 or later is needed; none of python3, python and py -3 on the PATH is one')
+  exit 69
 }
 # options whose value is the next argument; kept on a restart with their value
 $ValueOpts = @('--model', '--permission-mode', '--plugin-dir', '--settings', '--setting-sources', '--agent', '--agents',
@@ -105,12 +119,13 @@ function Update-Plugin([int]$Seconds) {
   }
   $new = Get-PluginVersion $m
   if ($new -and $new -ne $old) { return "$(if ($old) { $old } else { '?' }) -> $new" }
+  if (-not $new -and -not $old) { return 'is up to date (version unknown)' }
   return "$(if ($new) { $new } else { $old }) is the newest"
 }
 
 # account names, ids and e-mails: the tool's accounts command, shared with the bash launcher
 function Invoke-Names {
-  $out = & $Tool accounts $State $Global @args
+  $out = & $Tool @ToolArgs accounts $State $Global @args
   $script:NamesCode = $LASTEXITCODE
   return $out
 }
@@ -168,7 +183,7 @@ function Test-SignedIn([string]$Name) {
 # an older tool answers `hold` with exit 64 and its whole usage text; `release` changes nothing in a newer one, and
 # no launcher has the process id 0
 function Test-NewTool {
-  Invoke-Quiet $Tool @('accounts', $State, $Global, 'release', '0') | Out-Null
+  Invoke-Quiet $Tool ($ToolArgs + @('accounts', $State, $Global, 'release', '0')) | Out-Null
   return $LASTEXITCODE -eq 0
 }
 
@@ -635,14 +650,13 @@ while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
     $watcher = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -PassThru -ArgumentList @(
       '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand',
       [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($watch)))
-    # a turn that ends on a usage limit: the tool picks another account and writes the switch request; it runs from a
-    # copy, since Windows locks a running program and a plugin update could not replace the tool while it watches
+    # a turn that ends on a usage limit: the tool picks another account and writes the switch request. Only a path is
+    # quoted: the py launcher looks for its -3 in the raw command line and finds no quoted one
     $since = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 2000
-    $limiterExe = Join-Path ([IO.Path]::GetTempPath()) "ai-dev-team-tool-$PID-$since.exe"
-    Copy-Item -Force -LiteralPath $Tool -Destination $limiterExe
-    $limiter = Start-Process -FilePath $limiterExe -WindowStyle Hidden -PassThru -ArgumentList @('accounts',
+    $before = @($ToolArgs | ForEach-Object { if ($_ -eq $ToolFile) { ConvertTo-Arg $_ } else { $_ } })
+    $limiter = Start-Process -FilePath $Tool -WindowStyle Hidden -PassThru -ArgumentList ($before + @('accounts',
       (ConvertTo-Arg $State), (ConvertTo-Arg $Global), 'watch-limit', $account,
-      (ConvertTo-Arg $switchFile), (ConvertTo-Arg (Get-Location).Path), (ConvertTo-Arg $Shared), "$since", "$PID")
+      (ConvertTo-Arg $switchFile), (ConvertTo-Arg (Get-Location).Path), (ConvertTo-Arg $Shared), "$since", "$PID"))
     $started = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     & $Bin @run
     $code = $LASTEXITCODE
@@ -650,7 +664,6 @@ while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
     if ($watcher -and -not $watcher.HasExited) { Stop-Process -Id $watcher.Id -Force -ErrorAction SilentlyContinue }
     if ($limiter -and -not $limiter.HasExited) { Invoke-Quiet 'taskkill.exe' @('/PID', "$($limiter.Id)", '/T', '/F') | Out-Null }
     if ($limiter) { $limiter.WaitForExit(5000) | Out-Null }
-    Remove-Item -Force -LiteralPath $limiterExe -ErrorAction SilentlyContinue
     Set-Config $OrigConfig
     $requestFile = $switchFile
     if (-not (Test-Path -LiteralPath $switchFile)) {
@@ -701,5 +714,5 @@ while (Get-Process -Id $PID -ErrorAction SilentlyContinue) {
   }
 } finally {
   # Windows gives a process id out again soon, and the note would name another program
-  Invoke-Quiet $Tool @('accounts', $State, $Global, 'release', "$PID") | Out-Null
+  Invoke-Quiet $Tool ($ToolArgs + @('accounts', $State, $Global, 'release', "$PID")) | Out-Null
 }

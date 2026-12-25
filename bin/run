@@ -1,30 +1,29 @@
 #!/bin/sh
-# Runs the plugin's prebuilt tool for this machine: bin/run <command> [args...]. Claude Code on Windows runs hooks in
-# Git Bash, so this one shell script serves every platform. AI_DEV_TEAM_TOOL names a locally built tool instead
-# (tests, a checkout without bin/<target>/). With no tool for this machine the `guard` hook lets every call through
-# silently; other commands fail with exit 69.
+# Runs the plugin's tool with this machine's Python (hooks on Windows run it in Git Bash). AI_DEV_TEAM_TOOL names a
+# program to run instead. With no fitting Python 3.9 or later the `guard` hook lets every call through silently; other
+# commands fail with exit 69.
 [ -n "${AI_DEV_TEAM_TOOL:-}" ] && exec "$AI_DEV_TEAM_TOOL" "$@"
-dir=$(dirname "$0")
-none() {
-  [ "${1:-}" = guard ] && exit 0
-  echo "ai-dev-team: no prebuilt tool for $2" >&2
-  exit 69
-}
-case "$(uname -s)" in
-  Linux) os=unknown-linux-musl ;;
-  Darwin) os=apple-darwin ;;
-  MINGW* | MSYS* | CYGWIN*) os=windows ;;
-  *) none "${1:-}" "$(uname -s)" ;;
+case $0 in
+  */*) tool=${0%/*}/../tools/tool.py ;;
+  *) tool=../tools/tool.py ;;
 esac
-if [ "$os" = windows ]; then
-  exe=$dir/x86_64-pc-windows-gnu/ai-dev-team-tool.exe
-else
-  case "$(uname -m)" in
-    x86_64 | amd64) arch=x86_64 ;;
-    aarch64 | arm64) arch=aarch64 ;;
-    *) none "${1:-}" "$(uname -m)" ;;
-  esac
-  exe=$dir/$arch-$os/ai-dev-team-tool
+# Only a start tells a Python from the stub of the Microsoft Store or a version manager's shim that has none to run, and
+# after `exec` no other name can be tried. stdin holds the hook's event, which the tool still has to read.
+answers() {
+  # a Python of Cygwin or MSYS2 takes C:\... for a relative path and does not see the process ids of Windows
+  [ "$("$@" -I -S -c 'import sys; sys.version_info >= (3, 9) and sys.platform not in ("cygwin", "msys") and sys.stdout.write("ok")' 2>/dev/null </dev/null)" = ok ]
+}
+for name in python3 python; do
+  py=$(command -v "$name") || continue
+  # without the developer tools this one of macOS opens a dialog that offers to install them
+  [ "$py" = /usr/bin/python3 ] && [ -x /usr/bin/xcode-select ] && ! /usr/bin/xcode-select -p >/dev/null 2>&1 && continue
+  if answers "$py"; then
+    exec "$py" -I -S -X utf8 "$tool" "$@"
+  fi
+done
+if command -v py >/dev/null && answers py -3; then
+  exec py -3 -I -S -X utf8 "$tool" "$@"
 fi
-[ -f "$exe" ] || none "${1:-}" "this machine ($exe is missing)"
-exec "$exe" "$@"
+[ "${1:-}" = guard ] && exit 0
+echo "ai-dev-team: Python 3.9 or later is needed; none of python3, python and py -3 on the PATH is one" >&2
+exit 69

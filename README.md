@@ -11,7 +11,7 @@ A Claude Code plugin that turns a session into a small software team. You ask in
 
 ## Install
 
-One command installs Claude Code if it is missing, the plugin, and the `ai-dev-team` launcher. Run it again to update.
+One command installs Claude Code if it is missing, the plugin, and the `ai-dev-team` launcher. Run it again to update. It needs Git and Python 3.9 or later.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mvanvu/ai-dev-team/master/install.sh | bash   # Linux, macOS
@@ -73,7 +73,7 @@ ai-dev-team update              # update the plugin and this launcher
 - `.ai-dev-team/` in your repo: profile, spec, plan, task board, notes and QC reports. Commit it with the work.
 - `.ai-dev-team/memory/` in your repo: what sessions remember. In every session, plain `claude` ones included, the guard keeps memory there, never outside the project or in `.claude/memory/`. Commit it with the work and import it in the project's `CLAUDE.md` (`@.ai-dev-team/memory/MEMORY.md`), so another machine carries on from a clone.
 - `.ai-dev-team/local.md`: per-machine settings, such as how many agents may run at once. `leader_guard: off` there turns the guard off.
-- The plugin's one hook, the leader guard (`tools/src/guard/`, run as `bin/run guard`), keeps a run safe: the leader does not edit code itself, a task's checks are prepared while it is built, agents do not discard each other's work or leave tabs open in the team's browser, and no tool call touches your account logins.
+- The plugin's one hook, the leader guard (`tools/team_tool/guard/`, run as `bin/run guard`), keeps a run safe: the leader does not edit code itself, a task's checks are prepared while it is built, agents do not discard each other's work or leave tabs open in the team's browser, and no tool call touches your account logins.
 
 ## Optional companions
 
@@ -86,21 +86,21 @@ agents/                  developer, reviewer, qc
 skills/dev-team/         the leader (orchestrator) and its references
 skills/<skill>/          role procedures and scripts
 hooks/                   leader guard and the hooks module
-scripts/                 ai-dev-team launchers and build-tools.sh
-tools/                   Rust source of the prebuilt tool (bin/) and the check-plugin checker
+scripts/                 ai-dev-team launchers
+tools/                   the plugin's tool (Python, run through bin/run), the check_plugin checker and the tests
 install.sh, install.ps1  installers
 ```
 
 After a change run:
 
 ```bash
-cargo run --quiet --manifest-path tools/Cargo.toml --bin check-plugin
-cargo test --manifest-path tools/Cargo.toml
+python3 tools/check_plugin
+python3 -m unittest discover -s tools/tests
 claude plugin validate .
 claude --plugin-dir . plugin details ai-dev-team
 ```
 
-After a `tools/` change, run `scripts/build-tools.sh` (needs `cargo-zigbuild`) before the push. It rebuilds the prebuilt tool in `bin/` and records the source hash. The version is bumped only with a new `bin/` build.
+The version is bumped only when a push changes the shipped tool (`bin/run`, `tools/tool.py`, `tools/team_tool/`).
 
 The QR encoder `skills/project-profiling/references/qr.mjs` is adapted from Project Nayuki's QR Code generator (MIT), see `THIRD-PARTY-NOTICES.md`.
 

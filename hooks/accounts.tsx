@@ -200,7 +200,7 @@ async function emailOf($: any, id: string): Promise<string> {
   return typeof email === 'string' ? email : ''
 }
 
-// every account with its name: the label set with rename, else its Claude e-mail, else its id (tools/src/accounts)
+// every account with its name: the label set with rename, else its Claude e-mail, else its id (tools/team_tool/accounts)
 async function accounts($: any): Promise<Account[]> {
   const labels = await readJson<Record<string, string>>($, `${root}/.names.json`, {})
   const ids = ['default']
@@ -233,7 +233,7 @@ async function orgOf($: any, id: string): Promise<string> {
 }
 
 // folders signed in to the login of the shared login: the same e-mail, and the same organization when both are known
-// (one e-mail can sign in to two organizations, each with its own quota), as tools/src/accounts tells them apart
+// (one e-mail can sign in to two organizations, each with its own quota), as tools/team_tool/accounts tells them apart
 async function sharedTwins($: any, list: Account[]): Promise<string[]> {
   const shared = list.find(a => a.id === 'default')
   if (!shared?.email) return []

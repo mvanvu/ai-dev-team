@@ -1,0 +1,246 @@
+"""rule-checks.sh modes (close, agent context, review groups) and the final-review workflow."""
+
+import json
+import os
+import re
+import shutil
+import unittest
+
+import scripts_support as support
+from test_scripts2_common import Case, out_of, err_of, put
+
+
+class CleanAndCost(Case):
+    def test_a_close_and_clean_task_agree_on_the_folders_of_a_task(self):
+        state = os.path.join(self.t, ".ai-dev-team")
+        ws = os.path.join(state, "workspace")
+        names = [
+            "T1", "T1-qc", "T1-dev", "T1-developer", "T1-review", "T1-reviewer", "T1-r2", "T1-r12-qc", "T10", "T1-3",
+            "T1-r", "T1-rx", "T1-r2-x", "T1-r2-qc-2", "T1-", "T1x", "T1_b", "AT1", "t1",
+        ]
+        artifacts = os.path.join(ws, "qa-artifacts")
+        for name in names:
+            put(os.path.join(artifacts, name, "target/x"), "x")
+        put(os.path.join(ws, "02_tasks.md"), "| ID | Task | Status |\n|---|---|---|\n| T1 | a | done |\n| T2 | b | todo |\n")
+        cleaned = self.script("rule-checks.sh", ["clean-task", ws, "T1"])
+        out = out_of(cleaned)
+        of_clean_task = [n for n in names if not os.path.exists(os.path.join(artifacts, n, "target"))]
+        self.assertEqual(len(of_clean_task), 8, out)
+        closed = self.script("rule-checks.sh", ["prune-archives", state, "--close", "all"])
+        of_close = [n for n in names if not os.path.exists(os.path.join(artifacts, n))]
+        self.assertEqual(of_close, of_clean_task, out_of(closed) + err_of(closed))
+
+    def test_agent_context_and_run_cost_count_workflow_agents(self):
+        proj = os.path.join(self.t, "app")
+        os.makedirs(proj)
+        slug = re.sub(r"[^A-Za-z0-9]", "-", proj)
+        session = os.path.join(self.t, "cfg/projects", slug)
+        run = os.path.join(session, "s1/subagents/workflows/wf_1")
+        put(os.path.join(session, "s1.jsonl"), "{}\n")
+        put(os.path.join(run, "journal.jsonl"), '{"type":"launched"}\n')
+        put(
+            os.path.join(run, "agent-r1.jsonl"),
+            '{"message": {"role": "assistant", "usage": {"input_tokens": 1, "cache_read_input_tokens": 260000}}}\n',
+        )
+        put(os.path.join(run, "agent-r1.meta.json"), '{"description": "review:security", "agentType": "ai-dev-team:reviewer"}')
+
+        def call(check):
+            env = {"CLAUDE_CONFIG_DIR": os.path.join(self.t, "cfg")}
+            return out_of(self.script("rule-checks.sh", [check, proj], env=env))
+
+        so = call("agent-context")
+        self.assertTrue(so.startswith("agent-context r1 260k turns=1 idle=0m workflow review:security HANDOVER\n"), so)
+        so = call("run-cost")
+        self.assertIn("run-cost agent reviewer - review:security", so)
+
+
+class ReviewGroups(Case):
+    def setUp(self):
+        super().setUp()
+        self.repo = os.path.join(self.t, "repo")
+        os.makedirs(self.repo)
+        self.git(self.repo, "init", "-q")
+
+    def put_kb(self, path, kb):
+        put(os.path.join(self.repo, path), ("x" * 99 + "\n") * (kb * 10))
+
+    def review_groups(self, *args):
+        out = self.script("rule-checks.sh", ["review-groups"] + list(args), cwd=self.repo)
+        self.assertEqual(out.returncode, 0, err_of(out))
+        return out_of(out)
+
+    def commit(self, message):
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-qm", message)
+
+    def group_line(self, so):
+        line = next((x for x in so.split("\n") if x.startswith("[")), None)
+        self.assertIsNotNone(line, so)
+        return json.loads(line)
+
+    def test_review_groups_split_a_large_diff_by_module(self):
+        self.put_kb("README.md", 1)
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "-qm", "base")
+
+        def groups(so):
+            return [g["paths"] for g in self.group_line(so)]
+
+        self.put_kb("server/orders/api.rs", 90)
+        self.put_kb("server/orders/my model.rs", 60)
+        self.put_kb("package-lock.json", 900)
+        self.put_kb(".ai-dev-team/workspace/05_review_T1.md", 900)
+        so = self.review_groups("HEAD")
+        self.assertTrue(so.startswith("review-groups: 1 group") and "[" not in so, so)
+        self.assertIn("\ncost: an estimate of 0.4M input-equivalent tokens per dimension (1 reviewer)", so)
+
+        self.put_kb("server/users/api.rs", 120)
+        self.put_kb("web/orders/list.ts", 100)
+        self.put_kb("web/users/list.ts", 80)
+        so = self.review_groups("HEAD")
+        self.assertEqual(groups(so), [["package-lock.json", "server/orders"], ["server/users"], ["web"]], so)
+        self.assertIn("scope: git diff -M HEAD ", so)
+        self.assertNotIn("WARNING", so)
+        for i in range(9):
+            self.put_kb("lib/m%d/a.rs" % i, 150)
+        so = self.review_groups("HEAD")
+        self.assertEqual(len(groups(so)), 12, so)
+        self.assertNotIn("WARNING", so)
+        self.assertIn("\ncost: an estimate of 5.0M input-equivalent tokens per dimension (12 reviewers)", so)
+        for i in range(12):
+            self.put_kb("lib/n%d/a.rs" % i, 150)
+        so = self.review_groups("HEAD")
+        self.assertLessEqual(len(groups(so)), 12, so)
+        self.assertIn("WARNING", so)
+
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "-qm", "work")
+        so = self.review_groups("HEAD~1..HEAD")
+        self.assertIn("scope: git diff -M HEAD~1..HEAD -- . ':(exclude).ai-dev-team'\n", so)
+        self.assertIn("[{", so)
+        bad = self.script("rule-checks.sh", ["review-groups", "no-such-ref..HEAD"], cwd=self.repo)
+        self.assertEqual(bad.returncode, 2)
+
+    def test_review_groups_fill_a_group_before_the_next_one_starts(self):
+        self.git(self.repo, "commit", "-q", "--allow-empty", "-m", "base")
+
+        def run(sizes):
+            shutil.rmtree(os.path.join(self.repo, "src"), ignore_errors=True)
+            for name, kb in sizes:
+                self.put_kb("src/%s/a.rs" % name, kb)
+            return self.review_groups("HEAD")
+
+        so = run([("m%d" % i, 110) for i in range(1, 10)])
+        self.assertTrue(so.startswith("review-groups: 5 groups"), "two modules of 110 KB share a reviewer: " + so)
+        for kb, warns in [(202, False), (285, False), (320, True)]:
+            with self.subTest(kb=kb):
+                so = run([("big", kb)])
+                self.assertEqual("WARNING" in so, warns, so)
+
+    def test_review_groups_measure_what_the_reviewers_read(self):
+        def put_lines(path, kb):
+            width = 90 - len(path)
+            put(os.path.join(self.repo, path), "".join("%s %d %s\n" % (path, i, "x".rjust(width)) for i in range(kb * 10)))
+
+        def diff(span, paths):
+            done = self.run_cmd(["git", "diff", "-M", span, "--"] + list(paths), cwd=self.repo)
+            return done.stdout
+
+        def run():
+            return self.review_groups("HEAD~1..HEAD")
+
+        # a user setting must not make the measured diff differ from the one reviewers read
+        self.git(self.repo, "config", "diff.renames", "false")
+        for i in range(10):
+            put_lines("old/m%d/a.rs" % i, 150)
+        self.commit("step")
+        self.git(self.repo, "mv", "old", "new")
+        self.commit("step")
+        so = run()
+        self.assertTrue(so.startswith("review-groups: 1 group, 1 KB") and "[" not in so, so)
+
+        # a file moved between modules of two groups, and names git quotes
+        self.git(self.repo, "mv", "new/m0/a.rs", "zeta.rs")
+        put_lines("new/m0/b.rs", 150)
+        put_lines('new/we"ird/tab\there.rs', 60)
+        put_lines("new/z\\back.rs", 60)
+        put_lines("yard/a.rs", 150)
+        self.commit("step")
+        so = run()
+        total = 0
+        for group in self.group_line(so):
+            for path in group["paths"]:
+                self.assertTrue(diff("HEAD~1..HEAD", [path]), "%s: %s" % (path, so))
+            own = diff("HEAD~1..HEAD", group["paths"])
+            self.assertEqual(group["kb"], len(own) // 1000, so)
+            total += len(own)
+        self.assertEqual(total, len(diff("HEAD~1..HEAD", ["."])), "every file once, renames whole: " + so)
+
+        put_lines("dump.sql", 900)
+        self.commit("step")
+        so = run()
+        self.assertTrue(so.startswith("review-groups: 1 group") and "WARNING" in so, so)
+
+
+class FinalReview(unittest.TestCase):
+    def test_final_review_never_drops_what_a_reviewer_left(self):
+        def labels(got):
+            return [c["label"] for c in got["calls"]]
+
+        finding = "{ title: 't', file: 'a.rs', severity: 'major', scenario: 's', fix: 'f' }"
+
+        got = support.final_review(
+            '{"dimensions": ["correctness", "ui"], "scope": "git diff a..b"}',
+            "return label.startsWith('verify') ? { status: 'confirmed', reason: 'r' } : "
+            "{ findings: label === 'review:ui' ? [] : [%s], notReviewed: [] }" % finding,
+        )
+        if got is None:
+            self.skipTest("no Node here")
+        self.assertEqual(labels(got), ["review:correctness", "review:ui", "verify:a.rs"])
+        self.assertEqual(len(got["result"]["confirmed"]), 1)
+        self.assertEqual(got["result"]["notReviewed"], [])
+        self.assertEqual(got["result"]["missingDimensions"], 0)
+        # a complete review must be able to answer []: each entry costs a further reviewer
+        left = got["calls"][0]["schema"]["properties"]["notReviewed"]["description"]
+        for part in ["you were asked to review", "matter for your dimension", "did not get to", "lock files", "[]"]:
+            self.assertIn(part, left)
+
+        # the further agent covers one file and leaves one
+        got = support.final_review(
+            '{"dimensions": ["correctness"], "scope": "git diff a..b"}',
+            "if (label.startsWith('verify')) return { status: 'confirmed', reason: 'r' }; "
+            "return label.endsWith(':rest') ? { findings: [%s], notReviewed: ['c.rs'] } "
+            ": { findings: [%s], notReviewed: ['b.rs', 'c.rs'] }" % (finding, finding),
+        )
+        self.assertEqual(labels(got)[:2], ["review:correctness", "review:correctness:rest"])
+        rest = got["calls"][1]["prompt"]
+        self.assertIn("b.rs", rest)
+        self.assertIn("c.rs", rest)
+        self.assertEqual(len(got["result"]["confirmed"]), 2, "both agents' findings count")
+        self.assertEqual(got["result"]["notReviewed"], [{"dimension": "correctness", "files": ["c.rs"]}])
+
+        # groups: each agent gets its own paths, the other groups and the contracts; a failed group is reported
+        got = support.final_review(
+            '{"dimensions": ["correctness", "security"], "scope": "git diff a..b", "maxAgents": 2,\n'
+            '"groups": [{"paths": ["server"]}, {"paths": ["web/a", "web/b"]}], '
+            '"contracts": ["POST /orders: server/orders, web/a"]}',
+            "if (label === 'review:security:2') throw new Error('x'); return { findings: [], notReviewed: [] }",
+        )
+        self.assertEqual(
+            labels(got),
+            ["review:correctness:1", "review:correctness:2", "review:security:1", "review:security:2"],
+        )
+        first = got["calls"][0]["prompt"]
+        for part in ['"server"', "web/a, web/b", "POST /orders"]:
+            self.assertIn(part, first)
+        self.assertEqual(got["peak"], 2)
+        self.assertEqual(got["result"]["missingDimensions"], 0)
+        self.assertEqual(got["result"]["notReviewed"], [{"dimension": "security", "files": ["web/a", "web/b"]}])
+
+        got = support.final_review('{"dimensions": ["ui"], "scope": "x"}', "return null")
+        self.assertEqual(got["result"]["missingDimensions"], 1)
+        self.assertEqual(got["result"]["notReviewed"][0]["dimension"], "ui")
+
+
+if __name__ == "__main__":
+    unittest.main()

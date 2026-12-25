@@ -82,6 +82,22 @@ esac
 
 command -v git >/dev/null 2>&1 || die "git is needed; install it first"
 
+# only a start tells a Python from a version manager's shim that has none to run; stdin may be this script (curl | bash)
+answers() {
+  [ "$("$@" -I -S -c 'import sys; sys.version_info >= (3, 9) and sys.platform not in ("cygwin", "msys") and sys.stdout.write("ok")' 2>/dev/null </dev/null)" = ok ]
+}
+has_python() {
+  local name py
+  for name in python3 python; do
+    py=$(command -v "$name") || continue
+    # without the developer tools this one of macOS opens a dialog that offers to install them
+    [ "$py" = /usr/bin/python3 ] && [ -x /usr/bin/xcode-select ] && ! /usr/bin/xcode-select -p >/dev/null 2>&1 && continue
+    answers "$py" && return 0
+  done
+  command -v py >/dev/null 2>&1 && answers py -3
+}
+has_python || die "Python 3.9 or later is needed; install it first"
+
 # 1. Claude Code
 if ! command -v "$CLAUDE" >/dev/null 2>&1; then
   [ "${TEAM_INSTALL_NO_CLAUDE_INSTALL:-}" = 1 ] && die "claude is not installed"

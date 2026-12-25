@@ -1,6 +1,11 @@
 # Finished batches
 
-- 2026-12-25 — The default account is the login of the shared Claude folder (T1 to T4, version 1.0.107)
+- 2026-12-25 — The plugin's tool is Python again, no binaries (T5 to T22, version 1.0.107; workspace still in place)
+  Decisions in force: D31 Python 3.9 or later, standard library only; D34 defects of the old tool were kept and are listed here; D36 an open Windows launcher stops at its next account switch; D38 a run of slashes no longer loops for ever in the guard.
+  Open for a later update: the word hotfix in an agent's report switches the guard to hotfix; a browser script written into a qa-artifacts folder that does not exist yet passes unchecked; half a surrogate pair in a reply is skipped when tokens are counted; test_scripts2_browser.py fails to load under a user id without an entry in the user database; built inputs of 100 KB can still end at the 8 s limit and pass; Windows paths over 260 characters. Never run on Windows, macOS or Python 3.9 itself.
+  Durations: planned 3 h 20 min, took about 2 h 40 min (05:58 to 08:40). A module of 2,000 lines is one developer's context; comparisons with the old tool found what reviews alone would not have.
+  Trap: several agents' comparison runs at once overload the machine (2 workers, 3 minutes each).
+- 2026-12-25 — The default account is the login of the shared Claude folder (T1 to T4, version 1.0.107; workspace_20261225-0557)
   Decisions in force: D4 a session of unknown account blocks a change; D14 server sign-ins stay in the shared folder; D19 narrow fixes only, the small gaps are accepted; D26 a dropped login goes only while its account is held elsewhere; D28 a later login in a team folder is offered by default.
   Open for a later update: a leftover account-<n> folder skips two checks; equal rows in the default menu; no test for the hint in hooks/accounts.tsx; login with an API key helper and no login file; an automatic switch onto a copy with the same spent quota. Never run on Windows or macOS.
   Durations: planned about 2 h, took about 8.5 h (fix rounds on rare races, 5 to 20 min of slot queue per run). Next time: fix the release scope before the first review, review beside the queued runs.

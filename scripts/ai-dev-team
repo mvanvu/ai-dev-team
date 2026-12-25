@@ -220,7 +220,9 @@ update_plugin() {
   done
   rm -f "$log"
   new=$(plugin_version "$m")
-  if [ -n "$new" ] && [ "$new" != "$old" ]; then printf '%s → %s\n' "${old:-?}" "$new"; else printf '%s is the newest\n' "${new:-$old}"; fi
+  if [ -z "$new$old" ]; then printf 'is up to date (version unknown)\n'
+  elif [ -n "$new" ] && [ "$new" != "$old" ]; then printf '%s → %s\n' "${old:-?}" "$new"
+  else printf '%s is the newest\n' "${new:-$old}"; fi
 }
 
 prepare() {
@@ -273,6 +275,16 @@ menu() {
 
 case ${1-} in
   -h | --help | help) usage; exit 0 ;;
+esac
+# status 69: no usable Python. Asked before any command, since most of them drop or reword what the tool says; the
+# update of a marketplace copy works without the tool, and may be what brings a repair of the search for Python
+case ${1-}:$src in
+  update:*/plugins/marketplaces/*/scripts/ai-dev-team) ;;
+  *)
+    said=$(names release 0 2>&1 >/dev/null)
+    [ $? -ne 69 ] || { printf '%s\n' "$said" >&2; exit 69; } ;;
+esac
+case ${1-} in
   update)
     out=$(update_plugin 180)
     code=$?
