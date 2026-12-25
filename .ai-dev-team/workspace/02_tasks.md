@@ -24,6 +24,7 @@
 | T24 | Fewer hand-overs: developers read less before the first edit, their context limit 250k to 290k | be | session.py and rules.py of the guard, resource-budget.md, dev-team SKILL.md (Brief skeleton, Agent context), agents/developer.md | T23 (same files) | the repository CLAUDE.md | done | 1 | 1 |
 | T25 | Guard bug: the leader's Read of a project file is denied as if it were an edit | be | tools/team_tool/guard/rules.py, tools/tests/test_guard*.py | T24 (relaxed: no edits to Markdown files or to T24's lines) | the repository CLAUDE.md | done | 0 | 0 |
 | T26 | Guard bug: words in an agent's or another session's message count as the user's prompt (hotfix switched on) | be | tools/team_tool/guard/session.py, tools/team_tool/guard/rules.py, tools/tests/test_guard3_hook.py | - | the repository CLAUDE.md | done | 2 | 0 |
+| T27 | Heavy commands start by live load (under 90 % CPU and RAM) instead of a computed slot count | be | skills/project-profiling/references/run-heavy.sh, tools/tests/test_scripts2_heavy.py, tools/tests/scripts_support.py, tools/check_plugin/shell.py, and the rule text that names the slots | - | the repository CLAUDE.md, D39 | done | 2 | 0 |
 
 ## Notes
 - 22:50 held for user: the credential matter of D12 (D12)
@@ -205,3 +206,13 @@
 - 15:49 T26 re-check: round 1 findings closed, 1 new major (a typed command equal to an old wake-up text does nothing and nobody is told), 3 minors; round 2 to the same developer. The guard part of the suite was stopped and runs again after the round.
 - 15:52 T26 round 2 DONE: the user is told when a typed command equals a scheduled wake-up, only the newest wake-up counts. Suite on round 1 code: accounts 167 OK (1 skipped, no guard code in it, still valid), scripts 78 OK, guard 100 OK; guard and the two script modules that use it run again on round 2 code, beside the re-check.
 - 15:54 T26 done: review APPROVED; final code: guard 103 OK, test_scripts2_browser and test_scripts_clean OK. Version 1.0.109 set, push of master follows (the user's approval of 15:39).
+- 17:55 T27 opened: the user approved the proposal (D39). phase0: upstream ✓ (0 ahead, 0 behind) · plugin ✓ (1.0.109 current) · tree clean. No commit, bump or push approved yet.
+- 17:55 T27 single-verifier: work on the plugin itself, one opus reviewer as .claude/CLAUDE.md says; no app to walk
+- 17:55 spawn T27: developer, model opus because it is a machine-wide queue with locks, effort high, dev 1/3, disk 74 GB; base 7e52e9d
+- 18:21 T27 DONE by its developer (context 272k); verdict-gate ok. Ruling: jobs inside a command keep the bound of about 2 GB of the memory cap per job. spawn review: reviewer, model opus because it is a queue with locks, effort high, verifiers 1/4, disk 73 GB; the whole suite runs beside it in three parts (accounts, guard, the rest).
+- 18:31 T27 review (opus): 2 major, 5 minor. The leader adds a third major from the review's closing note: 3 GB counted per command still refuses a third one at 55 % RAM, the user's own complaint; the need now comes from the measured peak of earlier runs (D40). Suite on the reviewed code: accounts 81, guard 103, the rest 174 (1 skipped), all OK.
+- 18:31 T27 round 1: fresh developer, model opus (queue with locks), high; the first one stands at 272k of 290k. dev 1/3, disk 73 GB. Brief: brief-T27-round1.md
+- 18:38 the user approved: once T27 passes review and the suite, commit, bump to 1.0.110 (round 1 changes the guard in tools/team_tool), push master, then message the other local sessions to update.
+- 18:56 T27 round 1 re-check (opus): findings 1 to 7 closed, 1 new major (a small or failed run replaces a measured build_gb), 2 minors; round 2 to the same developer (227k). Suite on round 1 code: guard 103 OK, accounts OK (neither is touched by round 2, still valid); the scripts part was stopped, it runs on the final code beside the re-check.
+- 19:06 T27 round 2 re-check (opus): APPROVED, findings 8 to 10 closed; verdict gate ✓. Final code: guard 103 and accounts 81 OK (run on round 1 code, untouched since), units 25 (1 skipped) and swap 61 OK; the script tests still run.
+- 19:08 T27 done and committed (1244cba); script tests 95 OK, check_plugin ok. Version 1.0.110 is set by the T27 developer, push of master follows (the user's approval of 18:38).

@@ -1,5 +1,12 @@
 # Finished batches
 
+- 2026-12-25 — Heavy commands start by live load, no computed slot count (T27, version 1.0.110; workspace still in place)
+  Decisions in force: a heavy command waits only while CPU or projected RAM is over 90 % (AI_DEV_TEAM_MAX_LOAD); with nothing heavy running it always starts; starts are 10 s apart; its RAM need is the measured peak of its own last 5 runs plus 20 %, else build_gb, else 1.5 GB; a failed or killed run only raises that need; jobs keep about 2 GB of the memory cap each; AI_DEV_TEAM_SLOTS is an optional strict ceiling; heavy_min_free_gb is gone; the `slot n/m:` lines of --status keep their format, rule-checks.sh reads them before it deletes build output.
+  Open for a later update: work of docker or a running Gradle daemon is not in a command's peak; macOS keeps the old formula (not run there); a session on an older version ignores the 10 s spacing; a new worktree or a changed file list has no recorded peak yet.
+  To measure on the next run: waiting time per hour in run-heavy.sh --status (before: 88 min waited, 107 min run, at 32 to 57 % CPU).
+  Trap: MemoryHigh under a command's need with no swap stalls it until the timeout instead of killing it.
+  Durations: 17:55 to 19:10, two fix rounds.
+
 - 2026-12-25 — Only the user's own prompts switch a mode (T26, version 1.0.109; workspace still in place)
   Decisions in force: text of agents, other sessions, background results and scheduled wake-ups is recognised by its opening or by the wake-up call in the transcript; a missing transcript counts as the user's; channel text counts as the user's; a typed command equal to the newest wake-up changes nothing, the user is told and adds a word.
   Open for a later update: what the hook really gets in its prompt was never captured, the shapes come from transcripts; a wake-up from before a clear, of another session's cron or of a subagent counts as typed; a user who pastes a report holding the word still switches a hotfix on.
