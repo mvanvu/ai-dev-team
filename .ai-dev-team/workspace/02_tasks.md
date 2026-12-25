@@ -23,6 +23,7 @@
 | T23 | Duplicate work: proof set once per round on final code (COST-23, COST-1, COST-2), rule-checks.sh proof-hash / proof-table / fan-out, guard BASE-14 for jobs behind an ampersand and xargs -P over scripts | be | skills/dev-team/**, agents/*, tools/team_tool/guard/rules.py, skills/project-profiling/references/rule-checks.sh, tools/tests/**, README.md, .claude/CLAUDE.md | - | the repository CLAUDE.md | done | 1 | 1 |
 | T24 | Fewer hand-overs: developers read less before the first edit, their context limit 250k to 290k | be | session.py and rules.py of the guard, resource-budget.md, dev-team SKILL.md (Brief skeleton, Agent context), agents/developer.md | T23 (same files) | the repository CLAUDE.md | done | 1 | 1 |
 | T25 | Guard bug: the leader's Read of a project file is denied as if it were an edit | be | tools/team_tool/guard/rules.py, tools/tests/test_guard*.py | T24 (relaxed: no edits to Markdown files or to T24's lines) | the repository CLAUDE.md | done | 0 | 0 |
+| T26 | Guard bug: words in an agent's or another session's message count as the user's prompt (hotfix switched on) | be | tools/team_tool/guard/session.py, tools/team_tool/guard/rules.py, tools/tests/test_guard3_hook.py | - | the repository CLAUDE.md | done | 2 | 0 |
 
 ## Notes
 - 22:50 held for user: the credential matter of D12 (D12)
@@ -195,3 +196,12 @@
 - 15:25 T24 last look: approved but for one clause (implementation/SKILL.md:22, worktree base against <merge commit>^1); sent to its developer in the reviewer's own wording, no further look needed.
 - 15:32 T24 and T25 done and committed locally; whole suite on the final code: 339 tests OK, 1 skipped, in 427 s. One Markdown clause (implementation/SKILL.md:22) changed while it ran; check_plugin passed after it. Next: bump commit, push, messages.
 - 15:33 version 1.0.108 set; push of master follows (the user's approval of 14:08).
+- 15:38 T26 opened: the user ordered this fix. The word in that prompt names the bug, so the leader still leaves project files to an agent. Push of T26 is not approved yet.
+- 15:38 T26 single-verifier: work on the plugin itself, one opus reviewer as .claude/CLAUDE.md says; no app to walk
+- 15:39 the user approved: once T26 passes review and the suite, commit, bump to 1.0.109, push master, then message the other local sessions to update.
+- 15:41 T26 DONE by its developer: machine-sent prompts are recognised in session.py (_typed_text), 53 guard tests OK. Opus reviewer and the whole suite started. The guard switched its hotfix mark on once more from that report; not used.
+- 15:45 T26 review (opus): 1 major (a wake-up in the leader's own words still counts as the user's prompt), 4 minors; round 1 to the same developer. Guard modules had passed on the first version (98 tests); the other two parts were stopped, the whole suite runs again on the final code.
+- 15:48 T26 round 1 DONE: a prompt that equals a wake-up call of the transcript counts as machine-sent; 55 guard tests OK. Re-check and the whole suite in three parts run.
+- 15:49 T26 re-check: round 1 findings closed, 1 new major (a typed command equal to an old wake-up text does nothing and nobody is told), 3 minors; round 2 to the same developer. The guard part of the suite was stopped and runs again after the round.
+- 15:52 T26 round 2 DONE: the user is told when a typed command equals a scheduled wake-up, only the newest wake-up counts. Suite on round 1 code: accounts 167 OK (1 skipped, no guard code in it, still valid), scripts 78 OK, guard 100 OK; guard and the two script modules that use it run again on round 2 code, beside the re-check.
+- 15:54 T26 done: review APPROVED; final code: guard 103 OK, test_scripts2_browser and test_scripts_clean OK. Version 1.0.109 set, push of master follows (the user's approval of 15:39).
