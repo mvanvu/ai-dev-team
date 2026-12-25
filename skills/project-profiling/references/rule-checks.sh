@@ -30,6 +30,21 @@
 #                           see (a context from a function, a loop, a property or page.context(), Python), in the
 #                           scripts under $TEAM_WS/qa-artifacts (or the folders given) that connect over CDP or,
 #                           beside one, import a module of the run: candidates, confirm each
+#   proof-hash <file...>    COST-23   not a check: one short hash over the names, as given, and contents of the files,
+#                           the same in any order, for the Hash cell of a `## Proof results` row; a missing file or a
+#                           folder exits 64 and is named
+#   proof-table <notes>     COST-23   rows of the notes' `## Proof results` table (Result | Command | Files | Hash;
+#                           files split by blanks or commas, no blank inside a path, relative to the current
+#                           directory, so run it from the task's tree; a pipe inside a cell written \|) whose files
+#                           changed or are gone since the run (`stale`), or that have an empty or extra cell
+#                           (`malformed`); no table is `missing`, unless a line under that heading starts with
+#                           `n-a: no proof scripts`
+#   fan-out [path...]       COST-23   shell scripts under $TEAM_WS/qa-artifacts (or the files and folders given) that
+#                           start jobs side by side, which the guard does not see: `&` after a command, `coproc`,
+#                           `xargs -P`, `parallel`; candidates, confirm each (a server or load generator the
+#                           script stops in a trap is none). Not seen: jobs started by another language, by `ssh` or
+#                           `sem`, in the text of a heredoc no shell on its line runs, or from a command kept in a
+#                           variable. A path that does not exist or cannot be read is named and exits 64 (1 with hits)
 #   stray-team-files        not a check: team or third-party skill files left outside .ai-dev-team/ (.superpowers/,
 #                           _workspace*/, .claude/team/, design drafts in the source tree); move them to $TEAM_WS
 #   task-base <id>          not a check: records the tree as it is now (tracked + untracked, ignored files and
@@ -470,6 +485,84 @@ raw_tabs() {
     ' "$file"
   done)
   report COST-5 "$hits"
+}
+
+proof_hash() {
+  local f listed bad=0
+  [ $# -gt 0 ] || { echo "usage: $0 proof-hash <file...>" >&2; return 64; }
+  for f in "$@"; do
+    [ -f "$f" ] && [ -r "$f" ] || { echo "proof-hash: not a readable file: $f" >&2; bad=1; }
+  done
+  [ "$bad" = 0 ] || return 64
+  listed=$(for f in "$@"; do printf '%s\n' "${f#./}"; done | LC_ALL=C sort -u | while IFS= read -r f; do
+    printf '%s  %s\n' "$(sha1_stdin < "$f")" "$f"
+  done)
+  printf '%s\n' "$listed" | sha1_stdin | cut -c1-12
+}
+
+proof_table() {
+  local notes="${1:-}" rows n why cmd files hash f missing total=0 status=0 list na=""
+  [ -f "$notes" ] || { echo "usage: $0 proof-table <notes>" >&2; return 64; }
+  # one line per row, its fields split by \037: line, what is wrong with the row, command, files, hash
+  rows=$(awk '
+    BEGIN { split("Result Command Files Hash", column, " ") }
+    function clean(s) { gsub(/`/, "", s); gsub(/\001/, "|", s); gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    { sub(/\r$/, "") }
+    /^#+[ \t]/ {
+      match($0, /^#+/); level = RLENGTH
+      if (tolower($0) ~ /^#+[ \t]+proof results/) { on = 1; own = (level > 2 ? level : 2); next }
+      if (level <= own) on = 0
+    }
+    !on { next }
+    index($0, "n-a: no proof scripts") == 1 { print "n-a\037"; next }
+    { line = $0; gsub(/\\\|/, "\001", line); cells = line; pipes = gsub(/\|/, "", cells) }
+    line !~ /^[ \t]*\|/ && pipes < 3 { next }
+    line ~ /^[ \t|:-]+$/ && line ~ /--/ { next }
+    { sub(/^[ \t]*\|/, "", line); sub(/\|[ \t]*$/, "", line)
+      n = split(line, c, "|"); for (i = 1; i <= n; i++) c[i] = clean(c[i])
+      if (tolower(c[1] " " c[2] " " c[3] " " c[4]) == "result command files hash") next
+      why = ""
+      if (n != 4) why = n " cells, not 4; write a pipe inside a cell as \\|"
+      else for (i = 4; i > 0; i--) if (c[i] == "") why = "empty " column[i] " cell"
+      printf "%d\037%s\037%s\037%s\037%s\n", NR, why, c[2], c[3], c[4] }' "$notes")
+  while IFS=$'\037' read -r n why cmd files hash; do
+    [ -n "$n" ] || continue
+    if [ "$n" = n-a ]; then na=1; continue; fi
+    total=$((total + 1))
+    if [ -n "$why" ]; then
+      echo "COST-23 malformed $notes:$n: ${cmd:-(no command)} ($why)"
+      status=1
+      continue
+    fi
+    IFS=$', \t' read -r -a list <<EOF
+$files
+EOF
+    missing=""
+    for f in ${list[@]+"${list[@]}"}; do [ -f "$f" ] || missing="$missing $f"; done
+    if [ -n "$missing" ]; then why="missing:$missing"
+    elif [ "$(proof_hash ${list[@]+"${list[@]}"} 2>/dev/null)" != "$hash" ]; then why="a file changed since the run"
+    else continue
+    fi
+    echo "COST-23 stale $notes:$n: $cmd ($why)"
+    status=1
+  done <<EOF
+$rows
+EOF
+  if [ "$total" -eq 0 ]; then
+    if [ -n "$na" ]; then echo "COST-23 n-a: $notes says no proof scripts"; return 0; fi
+    echo "COST-23 missing $notes: no row under ## Proof results; a task without its own proof scripts has a line starting \`n-a: no proof scripts\` there"
+    return 1
+  fi
+  [ "$status" -ne 0 ] || echo "COST-23 ok: $total rows"
+  return "$status"
+}
+
+fan_out() {
+  if [ $# -eq 0 ]; then
+    set -- "${TEAM_WS:-.ai-dev-team/workspace}/qa-artifacts"
+    [ -d "$1" ] || { echo "COST-23 fan-out n-a: no $1"; return 0; }
+  fi
+  "$(dirname "$0")/tool" snippet fan-out "$@"
 }
 
 stray_team_files() {
@@ -1396,6 +1489,9 @@ case "$check" in
   stray-team-files) stray_team_files ;;
   team-chrome) team_chrome ;;
   raw-tabs) raw_tabs ${@+"$@"} ;;
+  proof-hash) proof_hash ${@+"$@"} ;;
+  proof-table) proof_table ${@+"$@"} ;;
+  fan-out) fan_out ${@+"$@"} ;;
   task-base) task_base ${@+"$@"} ;;
   task-diff) task_diff ${@+"$@"} ;;
   agent-context) agent_context ${@+"$@"} ;;

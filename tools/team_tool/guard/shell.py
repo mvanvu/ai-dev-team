@@ -415,6 +415,30 @@ def _quoted_args(command, strip, ends, base):
         i = end + 1
 
 
+_ESCAPED_QUOTE = "\\'"
+_ANSI_QUOTED = Re(
+    r"\\.|(?<![^\s;&|()])#(?P<note>[^\n]*)|\"[^\"\\]*(?:\\.[^\"\\]*)*\"|'[^']*'"
+    r"|\$'(?P<body>[^'\\]*(?:\\.[^'\\]*)*)'", "S")
+_ESCAPE = Re(r"\\.", "S")
+
+
+def plain_quotes(text, drop_comments=False):
+    """`text` with each `$'it\\'s'` written as `'it'\\''s'`, so that every quote pairs the way the scanners here read
+    it; its other escapes stay as they are. `drop_comments` drops those that hold a `$(…)` or backtick part."""
+    drop_comments = drop_comments and "#" in text and bool(_SUBST_START.search(text))
+    if not drop_comments and (_ESCAPED_QUOTE not in text or "$'" not in text):
+        return text
+
+    def rewritten(m):
+        if drop_comments and m["note"] and _SUBST_START.search(m["note"]):
+            return "#"
+        if m["body"] is None:
+            return m.group()
+        return "'%s'" % _ESCAPE.sub(lambda e: "'\\''" if e.group() == _ESCAPED_QUOTE else e.group(), m["body"])
+
+    return _ANSI_QUOTED.sub(rewritten, text)
+
+
 _PY_QUOTE = Re(r"['\"]")
 _PY_BODY = {
     "'": Re(r"[^'\\\n]*(?:\\.[^'\\\n]*)*", "S"),
@@ -476,7 +500,7 @@ def strip_data(command):
         return f"<<{mark}{rest}\n{substitutions(m.group(3), True)}\n{mark}"
 
     command = DATA_HEREDOC.sub(quoted, command)
-    command = PLAIN_HEREDOC.sub(plain, command)
+    command = plain_quotes(PLAIN_HEREDOC.sub(plain, command))
     if RUNS_TEXT.search(quoted_args(command, None)):
         return command
     return _strip_lists(quoted_args(command, True))
@@ -486,7 +510,8 @@ _LIST_START = Re(r"[;&|(\n]")
 _LOOKUP = (
     Re(r"(?:(?:if|elif|while|until|do|then|else|!)\s+)*"),
     Re(r"(?:command\s+-[vV]|which|type|whereis)\b"),
-    Re(r"[^;&|\n)`]*"),
+    # the `&` of `2>&1` or `&>` ends no command
+    Re(r"[^;&|\n)`<>]*(?:(?:[<>]&?|&>)[^;&|\n)`<>]*)*"),
 )
 _FOR_LIST = (Re(""), Re(r"for\s+\w+\s+in\b"), Re(r"[^;\n]*"))
 
@@ -612,6 +637,43 @@ def _newlines_as_separators(text):
         elif not escaped:
             quote = ch
     return text if quote else "".join(out) + text[last:]
+
+
+_STEP = Re(
+    r"\\.|(?<![^\s;&|()])#[^\n]*|\$'[^'\\]*(?:\\.[^'\\]*)*'|'[^']*'|\"|\n"
+    r"|(?<!<)<<(?P<tabs>-?)[ \t]*['\"\\]?(?P<word>[\w-]+)['\"]?", "S")
+
+
+def statements(text):
+    """(line number, text) of each line of a script, joined where a quote, a backslash or a string runs on. The body of
+    a heredoc is left out unless a shell on that line runs it."""
+    ends = _Ends()
+    heredocs = []
+    start = at = 0
+    line = 1
+    while True:
+        m = _STEP.search(text, at)
+        if m and m.group() == '"':
+            closing = _closing(text, m.start(), True, ends)
+            at = closing + 1 if closing >= 0 else m.end()
+            continue
+        if m and m.group() != "\n":
+            at = m.end()
+            if m["word"]:
+                heredocs.append(m)
+            continue
+        end = m.start() if m else len(text)
+        yield line, text[start:end]
+        if not m:
+            return
+        at = m.end()
+        if heredocs and not SHELL_WORD.search(text[start:end]):
+            for opened in heredocs:
+                last = re.compile(r"(?m)^%s%s$\n?" % ("\t*" if opened["tabs"] else "", opened["word"])).search(text, at)
+                at = last.end() if last else at
+        heredocs = []
+        line += text.count("\n", start, at)
+        start = at
 
 
 def line_tokens(line):
@@ -1041,6 +1103,186 @@ def unguarded_rm(command, depth):
             ):
                 return _unmasked(target, True).replace(SUBST, "$(…)"), _rm_rewrite(target)
     return None
+
+
+# jobs started side by side
+
+_OPERATORS = Re(r"[;&|()<>]+")
+_BACKGROUND = Re(r"(?<![&|<>;])&(?![&>])")
+_BRACKET = Re(r"[()]")
+_EXPANSION = Re(r"\$\{[^{}]*\}")
+_REDIRECT = Re(r"&>>?|[<>]{1,3}[&|]?")
+_JOB_PROGRAM = Re(
+    r"(?:ba|z|da|k)?sh|python[\d.]*|node|deno|bun|perl|ruby|php|.*\.(?:sh|bash|py|js|mjs|cjs|ts|pl|rb)")
+# where installed programs stand: a path anywhere else counts as a script of the project or the run
+_SYSTEM_FOLDER = Re(r"/(?:usr|bin|sbin|opt|snap|nix)/")
+# an interpreter asked only for the syntax of a file: too light to queue
+_SYNTAX_CHECK = Re(
+    r"(?:ba|z|da|k)?sh (?:-[a-zA-Z]+ )*-(?=[a-zA-Z]*n)[a-zA-Z]+(?: .*)?|node (?:-\S+ )*(?:-c|--check)(?: .*)?"
+    r"|python[\d.]* (?:-[a-zA-Z]+ )*-m ?py_compile(?: .*)?|php (?:-\S+ )*-l(?: .*)?"
+    r"|(?:perl|ruby) (?:-\S+ )*-w?c(?: .*)?", "S")
+_ARG_LIST = Re(r"::::?\+?")
+JOB_COUNT = ("-P", "--max-procs", "-j", "--jobs")
+HEAVY_RUNNER = "run-heavy.sh"
+# options with which `parallel` starts no job
+TELLS_ONLY = ("--version", "-V", "--help", "-h", "--citation", "--bibtex", "--dry-run", "--dryrun")
+# programs that run a command once per input, with their options that take a value
+JOB_RUNNERS = {
+    "xargs": ("adEILnPsJRS", (
+        "--max-procs", "--arg-file", "--delimiter", "--max-args", "--max-chars", "--process-slot-var")),
+    "parallel": ("aCdEIjLnNPsSW", (
+        "--max-procs", "--jobs", "--arg-file", "--arg-sep", "--delimiter", "--max-args", "--max-replace-args",
+        "--max-chars", "--results", "--joblog", "--timeout", "--retries", "--delay", "--tmpdir", "--colsep", "--load",
+        "--memfree", "--nice", "--sshlogin", "--sshloginfile", "--workdir", "--wd", "--basefile", "--return", "--env",
+        "--halt", "--tagstring", "--block", "--recstart", "--recend", "--profile")),
+}
+
+
+def _empty_arithmetic(line):
+    """A masked line with each `((…))` emptied: both brackets of a pair open and close side by side."""
+    opened, spans = [], []
+    inner = None
+    for m in _BRACKET.finditer(line):
+        at = m.start()
+        if m.group() == "(":
+            opened.append(at)
+        elif opened:
+            pair = opened.pop(), at
+            if inner == (pair[0] + 1, at - 1):
+                while spans and spans[-1][0] > pair[0]:
+                    spans.pop()
+                spans.append(pair)
+            inner = pair
+    out, last = [], 0
+    for start, end in spans:
+        out += line[last:start], " "
+        last = end + 1
+    return "".join(out) + line[last:]
+
+
+def _simple_commands(code):
+    """The words of each simple command of the code `parallel` hands to a shell, a substitution's included."""
+    line = _masked_line(plain_quotes(code))
+    if line is None:
+        return [code.split()]
+    return [[_unmasked(word, False) for word in part.split()] for part in _OPERATORS.split(line)]
+
+
+def _runs_script(words):
+    """Whether a simple command is a script or an interpreter, not just a syntax check of one; `{}` is any command."""
+    at = command_at(words)
+    if not 0 <= at < len(words):
+        return False
+    program = basename(words[at])
+    if _JOB_PROGRAM.fullmatch(program) and _SYNTAX_CHECK.fullmatch(" ".join([program, *words[at + 1:]])):
+        return False
+    installed = _SYSTEM_FOLDER.match(words[at]) or words[at].split("/")[-2:-1] in (["bin"], [".bin"])
+    outside = "/" in words[at] and not installed
+    return outside or words[at] == "{}" or bool(_JOB_PROGRAM.fullmatch(program))
+
+
+def _runs_many_jobs(program, args, any_program):
+    """Whether `xargs` or `parallel` with these arguments runs scripts or interpreters (or `any_program`) in more than
+    one job at a time, not each through run-heavy.sh. Jobs `parallel` reads from stdin or a file count as scripts."""
+    if any(HEAVY_RUNNER in word for word in args):
+        return False
+    shorts, longs = JOB_RUNNERS[program]
+    jobs = "1" if program == "xargs" else ""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        word = args[i]
+        i += 1
+        if word == "--":
+            break
+        if program == "parallel" and word in TELLS_ONLY:
+            return False
+        name, assigned, value = word.partition("=")
+        if not word.startswith("--"):
+            letter = next((k for k, c in enumerate(word) if k and c in shorts), 0)
+            if not letter:
+                continue
+            name, value = "-" + word[letter], word[letter + 1:]
+            takes = not value
+        else:
+            takes = not assigned and name in longs
+        if takes:
+            value = "".join(args[i:i + 1])
+            i += 1
+        if name in JOB_COUNT:
+            jobs = value
+    if jobs == "1":
+        return False
+    words = args[i:]
+    if any_program:
+        return True
+    if program == "xargs":
+        return _runs_script(words)
+    end = next((k for k, word in enumerate(words) if _ARG_LIST.fullmatch(word)), len(words))
+    if not end and not (words and words[0].startswith(":::") and not words[0].startswith("::::")):
+        return True
+    codes = [" ".join(words[:end])] if end else words[1:]
+    return any(_runs_script(command) for code in codes for command in _simple_commands(code))
+
+
+def _shell_strings(words):
+    """The code a simple command hands to a shell in its arguments: `bash -c '…'`, `eval '…'`."""
+    for i, word in enumerate(words):
+        base = basename(word)
+        if base == "eval":
+            return [" ".join(words[i + 1:])]
+        if base in CODE_SHELLS:
+            return option_values(words[i + 1:], "c", ("--command",))
+    return []
+
+
+def side_by_side(command, any_program=False, depth=0):
+    """The first place where a command (its data heredocs dropped) starts jobs that run at the same time, as text for
+    the reason: `&` after a command, `coproc`, or `xargs -P` / `parallel` over scripts (with `any_program`, over
+    anything). None when there is none; a command whose quotes do not close is not read."""
+    if depth > 6 or not any(sign in command for sign in ("&", "xargs", "parallel", "coproc")):
+        return None
+    flat, bodies = split_substitutions(LINE_CONT.sub("", plain_quotes(command, drop_comments=True)))
+    for body in bodies:
+        # `$((…))` leaves one of its two brackets on each side
+        found = side_by_side("(%s)" % body if body.startswith("(") else body, any_program, depth + 1)
+        if found:
+            return found
+    line = _masked_line(flat.replace(" __SUBST__ ", SUBST))
+    if line is None:
+        return None
+    line = _empty_arithmetic(_EXPANSION.sub(lambda m: m.group().replace("&", "_"), line))
+    at, words, to_file = 0, [], False
+    for op in [*_OPERATORS.finditer(line), None]:
+        part = line[at:op.start() if op else len(line)]
+        read = [_unmasked(word, False) for word in part.split()]
+        # the command goes on after the file of a redirect
+        words += read[1:] if to_file else read
+        to_file = bool(op and _REDIRECT.fullmatch(op.group()))
+        if to_file:
+            if part[-1:].isdigit() and words and words[-1].isdigit():
+                words.pop()
+            at = op.end()
+            continue
+        first = command_at(words)
+        if 0 <= first < len(words) and basename(words[first]) == HEAVY_RUNNER:
+            first += 1 + max(command_at(words[first + 1:]), 0)
+        # `command -v parallel` only looks it up
+        if 0 <= first < len(words) and words[first - 1:first] not in (["-v"], ["-V"]):
+            program = basename(words[first])
+            if program == "coproc" or (
+                    program in JOB_RUNNERS and _runs_many_jobs(program, words[first + 1:], any_program)):
+                return " ".join(words[first:]).replace(SUBST, "$(…)")[:60].strip()
+            for code in _shell_strings(words[first:]) if program not in DATA_COMMANDS else ():
+                found = side_by_side(code, any_program, depth + 1)
+                if found:
+                    return found
+        if op is None:
+            return None
+        at, words = op.end(), []
+        background = _BACKGROUND.search(op.group())
+        if background:
+            before = line[:op.start() + background.end()].rpartition(" ; ")[2]
+            return _unmasked(before, True).replace(SUBST, "$(…)")[-60:].strip()
 
 
 def placed_write_targets(command, folders, depth):

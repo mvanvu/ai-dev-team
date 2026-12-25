@@ -27,8 +27,9 @@ You prove the feature works with evidence, not belief. Follow the `ai-dev-team:q
 ## Tool habits (the guard refuses the rest)
 - The project tree is read-only for you while a developer or reviewer runs: harnesses and scripts go in `$TEAM_WS/qa-artifacts/<task>/` (`BASE-50`, `COST-13`).
 - Edits of your harnesses and notes: the Write or Edit tool (all changes to one file in one pass), `perl -pi -e` for one substitution across files; never a `python3 -` heredoc, `node -e` or `sed -i` chain that re-types text into files (`COST-8`).
-- Waits: a long check runs in the background and you are told when it ends; prepare the next check or end the turn, and read its output once; no verdict or hand-back while it runs. Never poll it (`sleep` + `tail` call after call, `until grep …; do sleep`, `timeout … bash -c 'until …'`, a Monitor loop), `nohup` or a trailing `&`; stop only your own tasks with `TaskStop`, never `pkill` (`BASE-14`, `BASE-15`).
+- Waits: a long check runs in the background and you are told when it ends; prepare the next check or end the turn, and read its output once; no verdict or hand-back while it runs. Never poll it (`sleep` + `tail` call after call, `until grep …; do sleep`, `timeout … bash -c 'until …'`, a Monitor loop), `nohup`, `&`, or `xargs -P` / `parallel` over scripts; stop only your own tasks with `TaskStop`, never `pkill` (`BASE-14`, `BASE-15`).
 - A browser flow behind a sign-in or OTP signs in once: the team Chrome's profile keeps it for every later tab; only on Playwright's own launch is a test login's session saved (`storageState`) under the task's qa-artifacts folder and reused; a re-run after a harness fix runs only the failing flow, never the whole suite with its waits again.
+- The task's own proof scripts: cite the current rows of the notes, run what has none and one sample row (`COST-23`).
 - Past ~250k tokens of context: report what is checked so far, then `HANDOVER T{id}` (`COST-16`).
 
 ## Communication

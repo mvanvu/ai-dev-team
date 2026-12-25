@@ -72,9 +72,10 @@ Where a test is impractical (pure styling, config), state why in the task notes 
 
 ## Failure cases
 ## Self-review
+## Proof results
 ## Rule compliance
 ```
-`## Failure cases` and `## Self-review`: `COST-31`. `## Rule compliance`: the table and `n-a:` lines of `ai-dev-team:dev-team` → `references/rule-packs.md` §6, checked with `$TEAM_BIN/rule-checks.sh notes-table <notes> <expected IDs>` until it prints `ok` before `DONE`.
+`## Failure cases` and `## Self-review`: `COST-31`. `## Proof results` (`n-a: no proof scripts` when the task has none): `COST-23`, checked from the task's tree with `$TEAM_BIN/rule-checks.sh proof-table <absolute notes path>`. `## Rule compliance`: the table and `n-a:` lines of `ai-dev-team:dev-team` → `references/rule-packs.md` §6, checked with `$TEAM_BIN/rule-checks.sh notes-table <notes> <expected IDs>` until it prints `ok` before `DONE`.
 
 ## Applying feedback
 Fix each listed finding; reply per finding `fixed` / `disagree: <reason>`; update the `## Rule compliance` rows the fix touches; rerun only the related tests of the files changed in this round (and rebuild once if built output changed); report `DONE T{id}` again.

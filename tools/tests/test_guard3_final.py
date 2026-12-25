@@ -4,6 +4,7 @@ import unittest
 
 import guard_support as gs
 from guard_support import guard
+from team_tool.guard import shell
 
 BOARD = gs.BOARD
 
@@ -357,8 +358,6 @@ class RemovePathTest(gs.GuardCase):
             "f() { ls; D=/tmp/x; }; rm -rf \"$D/y\"",
             "D=/tmp/x | cat; rm -rf \"$D/y\"",
             "ls | D=/tmp/x; rm -rf \"$D/y\"",
-            "D=/tmp/x & rm -rf \"$D/y\"",
-            "D=/tmp/x && sleep 1 & rm -rf \"$D/y\"",
             "env D=/tmp/x; rm -rf \"$D/y\"",
             "D=/tmp/x; read \"D\" < f; rm -rf \"$D/y\"",
             "D=/tmp/x; printf -vD ''; rm -rf \"$D/y\"",
@@ -447,7 +446,6 @@ class RemovePathTest(gs.GuardCase):
             "D=/tmp/x; rm -f \"$D/y\" \"$D\"/*.log",
             "mkdir -p /tmp/x && D=/tmp/x && rm -rf \"$D/y\"",
             "mkdir -p /tmp/x 2>/dev/null && D=/tmp/x &&\n ls >/dev/null 2>&1 && rm -rf \"$D/y\"",
-            "ls;\n\nD=/tmp/x.d\n\n(cat a & wait)\nrm -rf \"$D/y\"",
             "source env; D=/tmp/x; rm -rf \"$D/y\"",
             "export D=\"/tmp/my dir\"; cd /tmp && rm -rf \"$D/y\"",
             "D=/tmp/x\nfor f in a b; do rm -f \"$D/$f\"; done",
@@ -480,6 +478,20 @@ class RemovePathTest(gs.GuardCase):
         ):
             with self.subTest(command=command):
                 self.assertEqual(gs.hook_reason(gs.bash(dev, command)), "")
+
+    def test_an_rm_path_set_beside_a_background_job(self):
+        """BASE-14 answers for these commands first, so the reading of the path is asked for itself."""
+        _root, _tr, lead = gs.open_run("test-rm-beside")
+        dev = gs.with_(lead, {"agent_id": "a1", "agent_type": "ai-dev-team:developer"})
+        fix = ("\"$D/y\"", "`\"${D:?}/y\"`, or the literal absolute path")
+        for command, want in (
+            ("D=/tmp/x & rm -rf \"$D/y\"", fix),
+            ("D=/tmp/x && sleep 1 & rm -rf \"$D/y\"", fix),
+            ("ls;\n\nD=/tmp/x.d\n\n(cat a & wait)\nrm -rf \"$D/y\"", None),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(shell.unguarded_rm(command, 0), want)
+                self.assertIn("BASE-14", gs.hook_reason(gs.bash(dev, command)))
 
 
 class SecondBoardTest(gs.GuardCase):

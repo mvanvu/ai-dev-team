@@ -1,6 +1,7 @@
 """Guard cases: shared tree, chained merges, note times, leader detection and the hotfix."""
 import json
 import os
+import time
 import unittest
 
 from guard_support import (GuardCase, bash, cmd, d, guard, jdump, jline, local_time, open_run, scratch, spawn_hook,
@@ -92,6 +93,152 @@ class SharedTree(GuardCase):
                 self.assertIn("`%s`" % fragment, reason)
                 plain = "use plain mv/rm with an explicit file list (BASE-11)" in reason
                 self.assertEqual(plain, fragment.split()[-1] in ("add", "rm", "mv"))
+
+    def test_jobs_started_side_by_side(self):
+        heavy = "$TEAM_BIN/run-heavy.sh"
+        denied = (
+            "for k in 1 2; do ./g.sh $k & done; wait",
+            "for k in 1 2\ndo\n  ./g.sh $k & pids=\"$pids $!\"\ndone",
+            "(a.sh & b.sh & wait)",
+            "./serve & curl localhost",
+            "./serve >o.txt 2>&1 & curl localhost",
+            "{ ./a; } & ./b",
+            "(./a)& ./b",
+            "./a & # the server\n./b",
+            "echo it\\'s; ./a & ./b",
+            "# don't wait\n./a & ./b",
+            "x=$(./a & ./b)",
+            "echo \"$(./a & ./b)\"",
+            "bash -c 'for k in 1 2; do ./g.sh $k & done; wait'",
+            heavy + " bash -c './a & ./b; wait'",
+            "bash <<'EOF'\n./a & ./b\nEOF",
+            "curl http://localhost/x?a=1&b=2",
+            "ls *.sh | xargs -P4 -n1 bash",
+            "seq 9 | xargs -P 4 -I{} ./g.sh {}",
+            "seq 9 | xargs -0rP 4 ./g.sh",
+            "seq 9 | xargs -n 1 --max-procs=4 python3 g.py",
+            "seq 9 | xargs --max-procs 4 g.py",
+            "seq 9 | xargs -P $(nproc) sh -c './x $0'",
+            "seq 9 | xargs -P\"$N\" env A=1 timeout 60 node g.mjs",
+            "find . -name '*.sh' -print0 | xargs -0 -P0 -n1 sh",
+            "parallel ./g.sh ::: 1 2",
+            "parallel -j 4 'bash {}' ::: a b",
+            "parallel ::: ./a.sh ./b.sh",
+            "seq 9 | parallel --jobs=4 --results out python3 g.py {}",
+            "echo $'it\\'s' & ./x",
+            "bash -c \"echo $'it\\'s' & ./x\"",
+            "coproc ./serve; ./b",
+            "command -v x >/dev/null 2>&1 & ./b",
+            "ls # it's `a\n./a & ./b",
+            "seq 9 | xargs -P4 $TEAM_WS/qa-artifacts/T1/run",
+            "seq 9 | xargs -P4 -n1 /tmp/work/run --all",
+            "seq 9 | xargs -P4 ./bin/x.sh",
+            "seq 9 | xargs -P4 ./x",
+            "seq 9 | xargs -P4 timeout 60 ~/work/run",
+            "ls | xargs -P4 -I{} {}",
+            "xargs -P 4 -n1 < jobs.txt ./g.sh",
+            "seq 9 | xargs -P4 bash g.sh -n",
+            "seq 9 | xargs -P4 node g.mjs --check",
+            "parallel $TEAM_WS/qa-artifacts/T1/run ::: 1 2",
+            "parallel < jobs.txt",
+            "parallel -j 4 <<'EOF'\n./a\n./b\nEOF",
+            "cat jobs | parallel",
+            "cat jobs | parallel -j4 2>/dev/null",
+            "parallel -j4 :::: jobs.txt",
+            "parallel -a jobs.txt",
+            "parallel 'cd x && ./x.sh {}' ::: 1 2",
+            "parallel ::: 'cd a && ./x.sh' 'gzip b'",
+        )
+        allowed = (
+            "a && b",
+            "a 2>&1 | tee f",
+            "a &> f; b",
+            "a &>> f; b",
+            "a >& f; b",
+            "a |& tail",
+            "echo $((a & 1)) x",
+            "y=${x//&/and} ls; echo ${z:-a & b}",
+            "if (( a & b )); then x; fi",
+            "(( (a & 1) & b )) || x",
+            "# a & b\nls",
+            "ls # a & b",
+            "git commit -m \"a & b\"",
+            "git commit -m 'it is a & b' && ls",
+            "git commit -F - <<'EOF'\nfix a & b\nEOF",
+            "curl \"http://x?a=1&b=2\"",
+            "rg 'a & b'",
+            "rg -n 'x' f | xargs -n1 echo 'a & b'",
+            "sed 's/x/&y/; s/a/& b/' f",
+            "sed s/x/\\&y/ f",
+            "case $x in a) ls ;& b) ls ;;& c) ls ;; esac",
+            "cat > run.sh <<'EOF'\nfor k in 1 2; do ./g.sh $k & done; wait\nEOF",
+            "cat > run.sh <<EOF\n./a & ./b\nEOF",
+            "python3 - <<'EOF'\nx = a & b\nEOF",
+            "node -e 'x = a & b'",
+            "bash -c 'x=$((1 & 2)); a && b'",
+            "rg -l x | xargs -P4 grep y",
+            "rg -l x | xargs -P 4 grep y g.sh",
+            "seq 9 | xargs -P1 ./g.sh",
+            "seq 9 | xargs -P 1 -n1 bash",
+            "seq 9 | xargs --max-procs=1 ./g.sh",
+            "seq 9 | xargs -n 4 ./g.sh",
+            "seq 9 | xargs -P4 -n1 " + heavy + " ./g.sh",
+            "seq 9 | xargs -P 4 -I{} sh -c '" + heavy + " ./g.sh {}'",
+            "parallel -j1 ./g.sh ::: 1 2",
+            "parallel " + heavy + " ./g.sh ::: 1 2",
+            "parallel gzip ::: a.py b.sh",
+            "parallel --version",
+            "rg parallel g.sh",
+            "command -v flock >/dev/null 2>&1 || ls",
+            "if type ip &>/dev/null; then ls; fi",
+            "ls # or `a & b`\nls",
+            "ls # or $(a & b)",
+            "echo $'it\\'s & x'",
+            "echo $'it\\'s' && ./x",
+            "echo $'a\\\\' '& b'",
+            "ls *.sh | xargs -P4 -n1 bash -n",
+            "ls *.sh | xargs -P4 -I{} sh -n {}",
+            "ls *.js | xargs -P4 -n1 node --check",
+            "ls *.js | xargs -P4 -n1 node -c",
+            "ls *.py | xargs -P4 python3 -m py_compile",
+            "ls *.php | xargs -P4 -n1 php -l",
+            "parallel bash -n ::: a.sh b.sh",
+            "ls | xargs -P4 /usr/bin/gzip",
+            "ls | xargs -P4 ./node_modules/.bin/prettier --check",
+            "ls | xargs -P8 ~/.cargo/bin/rustfmt",
+            "ls | xargs -P8 /home/u/.local/bin/ruff check",
+            "ls | xargs -P4 -n1 pytest",
+            "parallel 'cd {} && gzip x' ::: a b",
+            "parallel 'cd {} && " + heavy + " ./x.sh' ::: a b",
+            "parallel < list gzip",
+            "parallel --dry-run < jobs.txt",
+            "command -v parallel; bash -c 'command -v parallel'",
+            "npx playwright test --workers 2",
+        )
+        for command, want in [(c, True) for c in denied] + [(c, False) for c in allowed]:
+            with self.subTest(command=command):
+                self.assertIs(guard.shared_tree_denied(cmd(command), False), want)
+
+    def test_the_reason_for_side_by_side_jobs_names_the_way_out(self):
+        for command, fragment in (
+            ("ls\nfor k in 1 2; do ./g.sh $k & done; wait", "do ./g.sh $k &"),
+            ("seq 9 | xargs -P4 ./g.sh x", "xargs -P4 ./g.sh x"),
+        ):
+            with self.subTest(command=command):
+                found = guard.shared_tree_match(cmd(command), True)
+                self.assertEqual(tuple(found), ("BASE-14", fragment))
+                for text in ("(BASE-14)", "one after another", "run-heavy.sh", "worker option"):
+                    self.assertIn(text, guard.shared_reason(found))
+
+    def test_the_search_for_side_by_side_jobs_stays_linear(self):
+        for text in ("a && ", "x=$(b) && ", "$(", "((", "# & '\n", "xargs -P1 a | ", "& ' ", "a \\\n",
+                     "cat <<E\n&", "sh -c 'a && b'; ", "sh ", "$'a\\'", "$'a\\'b' & ' ", "<a ",
+                     "parallel 'a;", "parallel ::: 'gzip a' "):
+            with self.subTest(text=text):
+                command = "ls && " + text * (200_000 // len(text))
+                started = time.process_time()
+                guard.shared_tree_match(cmd(command), True)
+                self.assertLess(time.process_time() - started, 3)
 
     def test_chained_merges(self):
         for command, want in (

@@ -47,8 +47,10 @@ SHARED_ADVICE = {
         "it can discard or hide other people's work on the shared tree. Copy a file to $TEAM_WS/ and back instead of "
         "checkout/restore/stash (a branch switch is `git switch`; `git stash list` / `show` are allowed)."),
     "BASE-14": (
-        "it detaches a process from the harness. Run a long command with run_in_background (through run-heavy.sh) and "
-        "end your turn; never nohup, setsid, disown or a trailing &."),
+        "it detaches a process from the harness or runs jobs beside the heavy queue. Start the runs one after another, "
+        "each through run-heavy.sh, or use the runner's own worker option; run a long command with run_in_background "
+        "(through run-heavy.sh) and end your turn. Never nohup, setsid, disown, `&`, or `xargs -P` / `parallel` over "
+        "scripts, also inside `bash -c`; quote a URL that holds `&`."),
     "BASE-15": "it stops processes by name or pattern. Stop only your own background task with TaskStop <id>.",
     "BASE-24": (
         "only the leader stages and commits, at commit time. After resolving a conflict, report `DONE merge: <files>` "
@@ -549,6 +551,12 @@ def shared_tree_match(data, agent):
         while end < len(command) and command[end] not in " \t\n;&|)":
             end += 1
         return rule, command[found.start():end].strip(" \t\n;)")
+    try:
+        jobs = shell.side_by_side(shell.code_heredocs(command))
+    except Fail:
+        jobs = None
+    if jobs:
+        return "BASE-14", jobs
     found = AGENT_GIT.search(command) if agent else None
     return ("BASE-24", found[0]) if found else None
 
