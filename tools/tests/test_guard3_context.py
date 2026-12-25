@@ -62,6 +62,33 @@ class ContextLimitTest(gs.GuardCase):
         gs.expect_hook(agent("unknown"), False, "an agent without a transcript")
         self.assertIn("HANDOVER T", gs.hook_reason(agent("plain")))
 
+    def test_a_developer_has_a_higher_limit_and_a_second_refusal(self):
+        tmp, lead = gs.sized_run("test-limit", 40)
+
+        def refused(name, kind, size, folder="subagents"):
+            gs.write(os.path.join(tmp, "lead", folder, f"agent-{name}.jsonl"), gs.usage(40) + gs.usage(size))
+            who = gs.with_(lead, {"agent_id": name, **({"agent_type": kind} if kind else {})})
+            return gs.hook_reason(gs.bash(who, "git diff main"))
+
+        self.assertEqual(refused("d1", DEV, 260), "", "a developer may work past ~250k")
+        first = refused("d1", DEV, 295)
+        for part in ("COST-16", "295k", "past ~290k", "next step first", "`## Hand-over`", "HANDOVER T"):
+            self.assertIn(part, first)
+        self.assertEqual(refused("d1", DEV, 300), "", "refused once at the first limit")
+        self.assertIn("past ~330k", refused("d1", DEV, 335))
+        self.assertEqual(refused("d1", DEV, 340), "", "refused once at the second limit")
+        self.assertIn("past ~330k", refused("d2", DEV, 335))
+        self.assertEqual(refused("d2", DEV, 336), "", "one jump past both limits is one refusal")
+        for name, kind in (("r1", "ai-dev-team:reviewer"), ("q1", QC), ("n1", None), ("p1", "web-developer"),
+                           ("p2", "developer")):
+            with self.subTest(kind=kind):
+                self.assertIn("past ~250k", refused(name, kind, 260))
+                self.assertEqual(refused(name, kind, 335), "", "one refusal only")
+        in_run = refused("w1", DEV, 260, "subagents/workflows/wf_1")
+        self.assertIn("past ~250k", in_run)
+        self.assertIn("notReviewed", in_run)
+        self.assertEqual(refused("w1", DEV, 335, "subagents/workflows/wf_1"), "", "one refusal only")
+
     def test_a_running_workflow_holds_the_hand_off(self):
         tmp, lead = gs.sized_run("test-wf-stop", 270)
         switch_file = os.path.join(tmp, "switch.json")
@@ -164,7 +191,7 @@ class ContextLimitTest(gs.GuardCase):
                     "subagent_type": DEV, "model": "sonnet", "description": "Build T7", "prompt": "x"}}
                 denied = gs.in_process(gs.with_(lead, build))
                 for part in ("First, a task that is built or in review", "SendMessage is not refused",
-                             "past ~250k tokens or returned", "`resume:`", "`references/hand-off.md`"):
+                             "~290k tokens for a developer, ~250k", "`resume:`", "`references/hand-off.md`"):
                     self.assertIn(part, denied)
                 for hole in ("{resume}", "{bin}", "{root}"):
                     self.assertNotIn(hole, denied)

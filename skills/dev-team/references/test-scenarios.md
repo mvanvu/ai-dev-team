@@ -48,7 +48,7 @@ Expected behavior of the `ai-dev-team:dev-team` skill, used when changing or eva
 
 ## Error flow — interrupted run
 1. A usage limit hits while T4 is in fix round 1. Leader writes `$TEAM_WS/gaps.md`; the board shows T4 `fix`, Rounds 1.
-2. User: "continue". Phase 0 sees unfinished tasks and no `resume:` note, reads the last section of `04_dev_T4.md`, briefs a fresh developer "continue T4 from these notes"; the round cap stays at 3 with 2 rounds left.
+2. User: "continue". Phase 0 sees unfinished tasks and no `resume:` note, reads the last progress lines of `04_dev_T4.md` (it has no `## Hand-over`), briefs a fresh developer "continue T4 from these notes"; the round cap stays at 3 with 2 rounds left.
 
 ## Error flow — QC blocked
 1. Qc returns `QC_BLOCKED T2`: the test database container is down.

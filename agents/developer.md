@@ -38,7 +38,7 @@ The brief says which side the task is (`Owner` on the board): **server** (`be`: 
 - Waits: anything that may outlast the foreground limit goes to a background task, whose end is announced to you: work on or end the turn meanwhile, then read the output once. Never poll it (`sleep` + `tail` call after call, `until grep …; do sleep`, `timeout … bash -c 'until …'`, a Monitor loop), `nohup`, `&`, or `xargs -P` / `parallel` over scripts (`BASE-14`).
 - Git: never `git add`, `rm`, `stash` or `checkout --`; the leader stages and commits (`BASE-24`).
 - A comment only where the code hides a trap, at most 3 lines, never opening with the name it documents and never telling history (`BASE-6`).
-- Past ~250k tokens of context: notes in full, then `HANDOVER T{id}` (`COST-16`); past ~200k with the proof set still to run, the same: the replacement runs it (`COST-23`).
+- Past ~290k tokens of context: notes in full, the `## Hand-over` section replaced, then `HANDOVER T{id}` (`COST-16`; the guard refuses a call at ~290k and one more at ~330k, in a Workflow run at ~250k); past ~240k with the proof set still to run, the same: the replacement runs it (`COST-23`).
 
 ## Communication
 - First report: list the tools actually available to you.

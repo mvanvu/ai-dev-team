@@ -31,6 +31,10 @@ CONTEXT_PREFIX = "ai-dev-team-context-"
 LEADER_PREFIX = "ai-dev-team-leader-v2-"
 HOTFIX_TTL = 6 * 3600
 CONTEXT_LIMIT = 250_000
+# the plugin's own developer outside a Workflow run; a project's implementer agents keep CONTEXT_LIMIT
+DEVELOPER = "ai-dev-team:developer"
+DEVELOPER_LIMIT = 290_000
+DEVELOPER_LAST_CALL = 330_000
 # past CONTEXT_LIMIT the leader starts no new task and hands off at the first turn end with no agent running; past
 # DRAIN_LIMIT every spawn stops so the running agents drain before the automatic summary near ~365k
 DRAIN_LIMIT = 320_000
@@ -1101,8 +1105,9 @@ def handoff_nudge(data, transcript, out):
 # what a leader that may start nothing new does first
 RESUME_AGENTS = (
     "SendMessage is not refused, so resume the agent it already has: its developer for the fix round, its reviewer or "
-    "qc for the verdict, its prepared qc for `QC T<id>`. Not one that is itself past ~250k tokens or returned "
-    "`HANDOVER` (COST-16; sizes: `\"{bin}/rule-checks.sh\" agent-context \"{root}\" 1440`)."
+    "qc for the verdict, its prepared qc for `QC T<id>`. Not one that is itself past its limit "
+    "(~290k tokens for a developer, ~250k for any other agent) or returned `HANDOVER` (COST-16; sizes: "
+    "`\"{bin}/rule-checks.sh\" agent-context \"{root}\" 1440`)."
 )
 DRAIN_REASON = (
     "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~320k, so the run drains "

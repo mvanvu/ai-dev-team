@@ -18,4 +18,4 @@ Write it as the last note, then run `$TEAM_BIN/rule-checks.sh board-open $TEAM_W
 4. **Leave unread**: any other reference as a whole, finished rows, `02_tasks-log.md`, old notes and QC reports, logs, and the diff or notes that the briefed agent reads itself.
 5. **Target**: the first brief within ~30k tokens after this skill loaded.
 
-**When the note is silent or wrong** (it contradicts the board or git, or newer timeline notes follow it), open the place it names, else the last section of that task's notes; never fill the gap with a guess. Every gate and check still applies.
+**When the note is silent or wrong** (it contradicts the board or git, or newer timeline notes follow it), open the place it names, else the `## Hand-over` of that task's notes, else (`none`, missing or out of date) their last progress lines; never fill the gap with a guess. Every gate and check still applies.

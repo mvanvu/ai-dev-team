@@ -52,6 +52,21 @@ class AgentContextTests(unittest.TestCase):
         self.assertEqual(got.returncode, 0, so)
         self.assertTrue(so.startswith("agent-context a1 260k turns=1 idle=0m Build T4 HANDOVER\n"), so)
         self.assertTrue(so.endswith("agent-context summary: 1 agent(s) active in the last 30 min\n"), so)
+        for name, folder, kind, size, flag in (
+            ("d1", "", "ai-dev-team:developer", 230, ""), ("d2", "", "ai-dev-team:developer", 260, " NOTES"),
+            ("d3", "", "ai-dev-team:developer", 295, " HANDOVER"), ("q1", "", "ai-dev-team:qc", 190, ""),
+            ("q2", "", "ai-dev-team:qc", 230, " NOTES"), ("q3", "", "ai-dev-team:qc", 260, " HANDOVER"),
+            ("p1", "", "web-developer", 260, " HANDOVER"),
+            ("w1", "workflows/wf_1", "ai-dev-team:developer", 260, " HANDOVER"),
+        ):
+            with self.subTest(agent=name):
+                (sub / folder).mkdir(parents=True, exist_ok=True)
+                log = sub / folder / f"agent-{name}.jsonl"
+                write(log, '{"message": {"role": "assistant", "usage": {"input_tokens": %d}}}\n' % (size * 1000))
+                write(sub / folder / f"agent-{name}.meta.json", '{"description": "x", "agentType": "%s"}' % kind)
+                line = next(row for row in text(run("agent-context")).splitlines() if f"agent-context {name} " in row)
+                self.assertTrue(line.endswith(f" x{flag}"), line)
+                log.unlink()
         so = text(run("run-cost"))
         self.assertTrue("run-cost agent agent T4 Build T4" in so and "in=0k cache_w=0k cache_r=260k" in so, so)
         self.assertTrue("run-cost task T4" in so and "run-cost total (1 session(s))" in so, so)

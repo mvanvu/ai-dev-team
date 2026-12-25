@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from . import arg
+from ..guard.session import CONTEXT_LIMIT, DEVELOPER, DEVELOPER_LIMIT
 from ..programs import say
 from .lint import as_words
 
@@ -21,8 +22,8 @@ ISO_TIME = re.compile(
 )
 TASK = re.compile(r"\b([A-Z]{1,4}-\d+[a-z]?|[A-Z]?T\d+[a-z]?)\b")
 
-HANDOVER_AT = 250_000
 NOTES_AT = 200_000
+DEVELOPER_NOTES_AT = 240_000
 
 
 def refuse(constant):
@@ -183,9 +184,13 @@ def agent_context(args):
         age = now - mtime(log)
         if age > minutes * 60:
             continue
-        about = as_text(get(read_meta(log), "description", ""))
+        meta = read_meta(log)
+        about = as_text(get(meta, "description", ""))
+        handover_at, notes_at = CONTEXT_LIMIT, NOTES_AT
         if "/subagents/workflows/" in log:
             about = f"workflow {about}"
+        elif get(meta, "agentType") == DEVELOPER:
+            handover_at, notes_at = DEVELOPER_LIMIT, DEVELOPER_NOTES_AT
         context = turns = 0
         for _, message in replies(log):
             turns += 1
@@ -194,7 +199,7 @@ def agent_context(args):
                 whole(get(tokens, key))
                 for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
             )
-        flag = " HANDOVER" if context >= HANDOVER_AT else " NOTES" if context >= NOTES_AT else ""
+        flag = " HANDOVER" if context >= handover_at else " NOTES" if context >= notes_at else ""
         name = os.path.basename(stem(log))[len("agent-"):]
         say(f"agent-context {name} {context // 1000}k turns={turns} idle={int(age / 60)}m {about}{flag}")
         rows += 1

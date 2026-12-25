@@ -14,7 +14,8 @@ user's language.
    to stop at once and answer with one line: what it finished, what is half done, the next step. Wait at most
    ~2 minutes for those answers, then stop what still runs (`TaskStop` on your own background tasks and agents).
 2. **Record where it stands**, when a run is open (`$TEAM_WS`):
-   - each interrupted task's notes (`$TEAM_WS/04_dev_T{id}.md`) get the agent's line under `## Paused`;
+   - each interrupted task's notes (`$TEAM_WS/04_dev_T{id}.md`) get the agent's line with the time (`date`) under
+     `## Paused`;
    - the board keeps the task statuses as they are, and gets one `resume:` note in the form of dev-team
      `references/hand-off.md` §1, plus the user's note (with `--push`: that the pause merges the branches unfinished);
    - `decisions.md` gets one line: `<time> paused by the user`.

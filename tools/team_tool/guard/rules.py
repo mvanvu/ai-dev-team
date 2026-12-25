@@ -11,8 +11,9 @@ from . import rt, shell
 from ..programs import program
 from .rt import Fail, Re, str_or
 from .session import (
-    ARCHIVE_STAMP, CONTEXT_LIMIT, CONTEXT_PREFIX, DRAIN_REASON, HANGUP_PREFIX, HOTFIX_PREFIX, RECENT, RESUME_AGENTS,
-    TEAM_NOTE_OFF, TEAM_PREFIX, agent_brief, agent_context, archive_settle, checkpoint_armed, dev_team_prompt,
+    ARCHIVE_STAMP, CONTEXT_LIMIT, CONTEXT_PREFIX, DEVELOPER, DEVELOPER_LAST_CALL, DEVELOPER_LIMIT, DRAIN_REASON,
+    HANGUP_PREFIX, HOTFIX_PREFIX, RECENT, RESUME_AGENTS, TEAM_NOTE_OFF, TEAM_PREFIX,
+    agent_brief, agent_context, archive_settle, checkpoint_armed, dev_team_prompt,
     drain_denied, end_clean_ran, final_text, handoff_nudge, handoff_reminded, hangup_carry, hangup_prompt, hangup_state,
     hotfix_active, join_names, launcher_handoff, launcher_prompt, launcher_switch, leader_transcript, leading_run,
     prompt_check, read_optional, report_events, running_agents, running_work, session, since_final, spawned_agents,
@@ -265,9 +266,9 @@ def in_team_dirs(target, root):
 
 
 def edit_denied(data, root):
-    target = edited_path(data)
     if data.get("tool_name") not in EDITS + ("NotebookEdit",):
         return False
+    target = edited_path(data)
     if not target:
         return False
     target = rt.abspath(rt.join(cwd_or(data, root), str_or(target, "")))
@@ -485,17 +486,18 @@ def hangup_marker_touched(data):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# COST-16: an agent past ~250k tokens
+# COST-16: an agent past its context limit
 
 CONTEXT_REASON = (
-    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~250k, and every further turn re-reads all of "
-    "it. Start no new step: finish only an edit you are in the middle of, write your notes or report file in full "
-    "now (done, left, failing, the next step, and `unverified: tree not compiled since <step>` when it applies), "
-    "then end with `HANDOVER T<id>` and the notes path as your final message; the leader briefs a fresh agent from "
-    "the notes. Only this call was refused; the next ones go through.")
+    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~{limit}k, and every further turn re-reads all "
+    "of it. Start no new step: finish only an edit you are in the middle of, write your notes or report file in full "
+    "now (done, left with the next step first, failing; in task notes as the `## Hand-over` section, replaced, its "
+    "time and round first; and `unverified: tree not compiled since <step>` when it applies), then end with "
+    "`HANDOVER T<id>` and the notes path as your final message; the leader briefs a fresh agent from the notes. Only "
+    "this call was refused; the next ones go through.")
 CONTEXT_WORKFLOW_REASON = (
-    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~250k, and every further turn re-reads all of "
-    "it. Read nothing more: return your structured answer now, with what you verified so far. Name what you were "
+    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~{limit}k, and every further turn re-reads all "
+    "of it. Read nothing more: return your structured answer now, with what you verified so far. Name what you were "
     "asked to review and did not get to (files, or a part of the dimension) in its `notReviewed` field, or in the "
     "answer's text when it has none; a verdict you could not reach is `uncertain`. Another agent takes the rest from "
     "that answer, so write no notes file and no hand-over message. Only this call was refused; the next ones go "
@@ -503,8 +505,8 @@ CONTEXT_WORKFLOW_REASON = (
 
 
 def context_nudge(data):
-    """COST-16: the first call of a team agent past CONTEXT_LIMIT is refused once, so it writes its notes and hands
-    over.
+    """COST-16: the first call of a team agent past its limit is refused once, so it writes its notes and hands
+    over; a developer is refused once more past DEVELOPER_LAST_CALL.
 
     An agent of a Workflow run returns what it has. A write into the team files (the notes themselves) passes.
     Returns the deny text, or None.
@@ -514,16 +516,20 @@ def context_nudge(data):
     if data.get("tool_name") in EDITS and "/.ai-dev-team/" in str(path or ""):
         return None
     marker = rt.join(rt.gettempdir(), "%s%s-%s" % (CONTEXT_PREFIX, session(data), data.get("agent_id")))
-    if os.path.exists(marker):
-        return None
     size, in_workflow = agent_context(data)
-    if size < CONTEXT_LIMIT:
+    limit = CONTEXT_LIMIT
+    if data.get("agent_type") == DEVELOPER and not in_workflow:
+        limit = DEVELOPER_LIMIT
+        if size >= DEVELOPER_LAST_CALL:
+            limit, marker = DEVELOPER_LAST_CALL, marker + "-last"
+    if size < limit or os.path.exists(marker):
         return None
     try:
         rt.write_text(marker, "")
     except Fail:
         return None
-    return (CONTEXT_WORKFLOW_REASON if in_workflow else CONTEXT_REASON).format(k=size // 1000)
+    reason = CONTEXT_WORKFLOW_REASON if in_workflow else CONTEXT_REASON
+    return reason.format(k=size // 1000, limit=limit // 1000)
 
 
 # ---------------------------------------------------------------------------------------------------------------

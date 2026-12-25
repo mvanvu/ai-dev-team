@@ -34,7 +34,7 @@ Library choice:
 Read `references/architecture.md` for the template contract, provider, core component examples, directory layout and lint enforcement.
 
 ## Procedure for a frontend task
-1. Read the task, the design contracts and the UI spec section, and every must-read reference of the rule packs in the task's `Rules` column (`ai-dev-team:dev-team` → `references/rule-packs.md` §2).
+1. Read the task, the design contracts and the UI spec section; from the must-read references of the rule packs in the task's `Rules` column, only the sections behind the rules the task exercises (`ai-dev-team:dev-team` → `references/rule-packs.md` §2, §6).
 2. Need a component the core layer lacks? Add it to `src/ui/core/` first (with behavior tests), add its recipe slot to the `UiTemplate` contract, then implement the recipe in **every** existing template (the compiler will list the ones you missed).
 3. Build the feature screen using only core components. Mobile layout first; add `md:` / `lg:` enhancements and the desktop shell second.
 4. Implement every UI-spec state (loading, empty, error, success, disabled).

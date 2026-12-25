@@ -56,7 +56,8 @@
 #   agent-context [project dir] [minutes]
 #                           COST-16   context size (input + cache tokens of the last turn) and turn count of every
 #                           agent of the newest leader session of the project (default: current dir) whose
-#                           transcript changed in the last <minutes> (default 30); `NOTES` past 200k, `HANDOVER` past 250k;
+#                           transcript changed in the last <minutes> (default 30); `NOTES` past 200k, `HANDOVER` past 250k,
+#                           for `ai-dev-team:developer` outside a Workflow run past 240k and 290k;
 #                           an agent of a Workflow run (`workflow …`) takes no message: the guard ends it itself
 #   run-cost [project dir] [since]
 #                           COST-40   not a check: tokens (fresh input, cache write, cache read, output), turns and
