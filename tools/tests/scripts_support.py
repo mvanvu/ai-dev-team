@@ -403,13 +403,28 @@ def isolated_heavy(folder):
         ("AI_DEV_TEAM_KEEP_CHILDREN", "1"),
         ("AI_DEV_TEAM_MIN_DISK_GB", "0"),
         ("AI_DEV_TEAM_IO_MAX", "100"),
-        ("AI_DEV_TEAM_MIN_FREE_GB", "0"),
+        ("AI_DEV_TEAM_PROC_DIR", fake_proc(Path(folder) / "proc")),
+        ("AI_DEV_TEAM_START_GAP", "0"),
         ("HOME", folder),
     ):
         c.env(key, value)
     for key in ("PYTEST_ADDOPTS", "DART_TEST_CONFIG", "AI_DEV_TEAM_HEAVY_HELD"):
         c.env_remove(key)
     return c
+
+
+def fake_proc(folder, total=64, used=4, busy=0, ticks=0):
+    """The files run-heavy.sh reads in place of /proc: RAM in GB, `busy` of `ticks` CPU ticks. Unless the ticks grow
+    between two readings the CPU counts as idle. Returns the folder's path."""
+    kb = 1024 * 1024
+    for name, body in [
+        ("meminfo", "MemTotal: %d kB\nMemFree: 0 kB\nMemAvailable: %d kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"
+         % (total * kb, (total - used) * kb)),
+        ("stat", "cpu  0 %d 0 %d %d 0 0 0 0 0\n" % (busy, (ticks - busy) // 2, ticks - busy - (ticks - busy) // 2)),
+    ]:
+        put(Path(folder) / (name + ".new"), body)
+        os.replace(str(Path(folder) / (name + ".new")), str(Path(folder) / name))
+    return str(folder)
 
 
 def clean_heavy(folder):

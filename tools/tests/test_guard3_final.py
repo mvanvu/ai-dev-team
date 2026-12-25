@@ -119,13 +119,14 @@ class FinalReportTest(gs.GuardCase):
             "export AI_DEV_TEAM_PROC_DIR=/tmp/x; $TEAM_BIN/rule-checks.sh end-clean /r --fix",
             "env AI_DEV_TEAM_PROC_DIR=\"/tmp/x\" $TEAM_BIN/rule-checks.sh end-clean /r --fix",
             "bash -c 'AI_DEV_TEAM_ARCHIVE_SETTLE_MIN=0 ./rule-checks.sh prune-archives x'",
+            "AI_DEV_TEAM_CGROUP_DIR=/tmp/x $TEAM_BIN/run-heavy.sh make",
         ):
             with self.subTest(command=command):
                 for who in (lead, dev):
                     self.assertIn("COST-22", gs.hook_reason(gs.bash(who, command)))
                 self.assertEqual(gs.hook_reason(gs.bash(plain, command)), "")
         for command in ("grep -n AI_DEV_TEAM_PROC_DIR a.sh", "echo $AI_DEV_TEAM_ARCHIVE_SETTLE_MIN",
-                        "AI_DEV_TEAM_LOCK=/tmp/l ls"):
+                        "grep -n AI_DEV_TEAM_CGROUP_DIR a.sh", "AI_DEV_TEAM_LOCK=/tmp/l ls"):
             with self.subTest(command=command):
                 self.assertEqual(gs.hook_reason(gs.bash(dev, command)), "")
 

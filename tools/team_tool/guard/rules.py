@@ -1183,11 +1183,11 @@ E2E_LINT = Re(
     r"|\b(test|it|describe|context|suite)\.only\s*\(|(^|[^\w.])f(it|describe)\s*\(|\bsolo\s*:\s*true"
     rf"|{E2E_ACTION}(?:(?!{E2E_ACTION})[^)\n])*\bforce\s*:\s*true")
 SPEC_COMMENT = Re(r"\s*(//|\*|/\*|#)")
-CLEAN_SWITCH = Re(r"\bAI_DEV_TEAM_(?:ARCHIVE_SETTLE_MIN|PROC_DIR)=")
+CLEAN_SWITCH = Re(r"\bAI_DEV_TEAM_(?:ARCHIVE_SETTLE_MIN|PROC_DIR|CGROUP_DIR)=")
 CLEAN_SWITCH_REASON = (
-    "ai-dev-team guard (COST-22): AI_DEV_TEAM_ARCHIVE_SETTLE_MIN and AI_DEV_TEAM_PROC_DIR are for the plugin's own "
-    "tests; they switch off what keeps files changed minutes ago and a Claude config in use. Run the command without "
-    "them.")
+    "ai-dev-team guard (COST-22): AI_DEV_TEAM_ARCHIVE_SETTLE_MIN, AI_DEV_TEAM_PROC_DIR and AI_DEV_TEAM_CGROUP_DIR are "
+    "for the plugin's own tests; they switch off what keeps files changed minutes ago and a Claude config in use, and "
+    "give run-heavy.sh a false load of the machine. Run the command without them.")
 RM_REASON = (
     "ai-dev-team guard (BASE-13): this `rm` removes `{target}`, whose path is not known before the command runs. "
     "Claude Code can stop such an `rm` with a permission prompt, which fails the command in an unattended session. "

@@ -1,44 +1,55 @@
 #!/usr/bin/env bash
 # Runs a CPU-heavy command (test suite, build, e2e, dependency audit, browser launch) for the ai-dev-team
-# agents. At most `slots` heavy commands run at a time on this machine, at low CPU priority, so
-# parallel agents (of every project on the machine) queue instead of saturating the CPU.
+# agents. One starts while this machine's CPU and RAM are under AI_DEV_TEAM_MAX_LOAD %, at low CPU priority, so
+# parallel agents (of every project on the machine) queue instead of saturating it.
 #
 # Usage: $TEAM_BIN/run-heavy.sh <command> [args...]
-#        $TEAM_BIN/run-heavy.sh --status      print every slot (free, or the command, directory and start time), the
-#                               memory, I/O and disk gates, the waiter that holds free slots back from later callers
-#                               and the waits of the last 60 minutes (ALARM: the slots starve)
+#        $TEAM_BIN/run-heavy.sh --status      print every slot (free, or the command, directory, start time and RAM
+#                               need), CPU and RAM against the start gate, the I/O and disk gates, why the first waiter
+#                               waits and the waits of the last 60 minutes (ALARM: callers starve)
+# Start: at once while no other heavy command runs. Beside others, when all of these hold: the CPU was busy for less
+#        than MAX_LOAD % of the last START_GAP s (waiting for I/O counts as idle); RAM in use + this command's need +
+#        what each running one may still grow to its own need is at most MAX_LOAD % of the total; and the last start is
+#        START_GAP s old. A slot is only the lock file a running command holds: <n>/<m> in --status is no limit unless
+#        AI_DEV_TEAM_SLOTS is set.
+# Need:  the highest RAM peak of the last 5 runs of the same command in the same directory that ended with 0 (Log
+#        below) plus 20 %, at least 256 MB; without one `build_gb` of .ai-dev-team/local.md, else 1.5 GB. A run that
+#        failed, was killed or timed out since can only raise it. RAM is what the systemd scope holds without page
+#        cache, read every 0.2 s, for the peak and for what a running command uses now, so not what docker or a build
+#        daemon does for it; a command without a scope records none and counts its full need.
 # Fast lane: a known test runner naming 1-5 test files (fast_lane below) starts at once and takes no slot, under the
-# same limits and clean-up, unless available RAM is under the floor or CPU threads / 2 such runs are live. Compiled
-# stacks, e2e and browser runs, shell strings, scripts and any option not listed there queue.
+# same limits and clean-up, unless the RAM rule above refuses it (at most 1.5 GB until a run is recorded) or CPU
+# threads / 2 such runs are live. Compiled stacks, e2e and browser runs, shell strings, scripts and any option not
+# listed there queue.
 # Queue: arrival order; a caller that got exit 75 keeps its place when the same command reruns within 5 minutes.
-#        A waiter whose own slot count is not above the slots in use (AI_DEV_TEAM_SLOTS=1, a large build_gb) is passed by
-#        later callers for AI_DEV_TEAM_AGED s, holds them back for as long again so the held slots drain, then starts
-#        under the highest count of the callers waiting behind it: in its turn it gets the next free slot after 2 x AGED
-#        at the latest (with nobody behind it, once the running commands end) and may run beside other commands, and a
-#        later caller is held back for at most 2 x AGED (4 minutes) from its own arrival, however many such waiters are
-#        ahead of it. The memory and I/O gates come on top of both.
+#        A waiter held back only by its own RAM need or its own AI_DEV_TEAM_SLOTS is passed by later callers that fit
+#        until it has waited AI_DEV_TEAM_AGED s; from then on nobody passes it and the running commands drain for it.
 # Log:   <lock>.log, one tab-separated line per run: end time, seconds waited, seconds run, exit code, lane, directory,
-#        command (first 80 characters).
+#        command (first 80 bytes), peak RAM in MB (- when not measured), checksum of directory and whole command.
 # Env:   AI_DEV_TEAM_LOCK       lock path (default: $TMPDIR or /tmp + ai-dev-team-heavy.lock; machine-wide; slot N > 1
-#                               uses <lock>.N; without flock there is one slot, the directory <lock>.d holding the pid)
-#        AI_DEV_TEAM_SLOTS      slots (default, sized from the machine at every call:
-#                               max(1, min(online CPU threads / 4, (total RAM GB - heavy_min_free_gb) / build_gb)),
-#                               build_gb from .ai-dev-team/local.md, else 3). The host's CPUs count: set it in a
-#                               container limited by a cpuset. A low count is no exclusive run (see Queue).
-#        AI_DEV_TEAM_LOCK_WAIT  max seconds to wait for a slot (default 1800)
+#                               uses <lock>.N, <lock>.start serialises the starts; without flock one command runs at a
+#                               time, the directory <lock>.d holding the pid)
+#        AI_DEV_TEAM_MAX_LOAD   the CPU and RAM share in % from which commands wait (default 90)
+#        AI_DEV_TEAM_START_GAP  seconds between two starts, and the time the CPU share is averaged over (default 10;
+#                               0 = neither the pause nor the CPU rule)
+#        AI_DEV_TEAM_SLOTS      most heavy commands at once, this one included (default: none, or online CPU threads / 4
+#                               where /proc cannot be read, as on macOS). The host's load counts: set it in a container
+#                               limited by a cpuset or a memory limit.
+#        AI_DEV_TEAM_LOCK_WAIT  max seconds to wait for a start (default 1800)
 #        AI_DEV_TEAM_AGED       seconds after which no later caller may start before a waiter (default 120; see Queue)
 #        AI_DEV_TEAM_TIMEOUT    max seconds the command may run once it has a slot (default 1800; 0 = no limit).
 #                               A hung test runner or build is killed instead of holding the slot and its
 #                               caller forever; needs `timeout` (coreutils), else the command runs unlimited.
-#        AI_DEV_TEAM_JOBS       parallel jobs inside the command (default: max(2, min(online CPU threads / slots, CPUs
-#                               this caller may use, memory cap GB / 2))); exported as CARGO_BUILD_JOBS,
+#        AI_DEV_TEAM_JOBS       parallel jobs inside the command (default: the CPUs this caller may use while no other
+#                               heavy command runs, else the CPU threads idle at its start; at most memory cap GB / 2,
+#                               at least 2). Exported to the command, also as CARGO_BUILD_JOBS,
 #                               CMAKE_BUILD_PARALLEL_LEVEL, MAKEFLAGS=-jN and RUST_TEST_THREADS unless the caller set
-#                               them.
-#        AI_DEV_TEAM_MIN_FREE_GB  available RAM a second or later concurrent heavy command needs before it starts
-#                               (default: `heavy_min_free_gb` in local.md, else 4); the first one always starts.
+#                               them; a tool that reads none gets it on its command line: sh -c 'x -j $AI_DEV_TEAM_JOBS'.
 #        AI_DEV_TEAM_MAX_GB     hard memory cap of one heavy command's scope (MemoryMax; default: `heavy_max_gb` in
-#                               local.md, else (total RAM - heavy_min_free_gb) / slots, at least 4; 0 = no cap). A
-#                               command past it is killed (exit 137) instead of pushing the machine into swap.
+#                               local.md, else the RAM left under MAX_LOAD % at its start, less what running commands
+#                               may still take, and at least 4, `build_gb` and its recorded need, runs killed at a cap
+#                               left out; 0 = no cap). There a command first gives back its own page cache and, when
+#                               that is not enough, is killed (exit 137) instead of pushing the machine into swap.
 #        AI_DEV_TEAM_CPU_PCT    hard CPU cap of one heavy command's scope, in % of the machine's threads (CPUQuota;
 #                               default: `heavy_cpu_pct` in local.md, else 0 = no cap; 100 = no cap either), for a
 #                               machine whose user wants builds kept off part of the cores.
@@ -52,14 +63,15 @@
 #                               compiler caches); every other process the command leaves behind is stopped.
 #        AI_DEV_TEAM_KEEP_CHILDREN=1  leave every leftover process running (a command meant to start a daemon).
 #        AI_DEV_TEAM_HEAVY_HELD=1  set for the command: a run-heavy.sh call inside it runs inline, taking no slot.
-# Exit:  the command's exit code, 75 when the wait for a slot timed out, 76 when the disk stayed too full to start,
+#        AI_DEV_TEAM_PROC_DIR, AI_DEV_TEAM_CGROUP_DIR  folders read in place of /proc and /sys/fs/cgroup (tests)
+# Exit:  the command's exit code, 75 when the wait for a start timed out, 76 when the disk stayed too full to start,
 #        124 when the command ran past the timeout.
-# While waiting it prints, once to stderr, what holds each slot (command, directory = project, start time).
-# The command runs at low CPU and idle I/O priority (`nice`, `ionice -c3`) in its own systemd user scope with a
-# low CPU weight, a MemoryHigh of the RAM above `heavy_min_free_gb` and a MemoryMax of `heavy_max_gb` (or its own
-# session without systemd), so the
-# desktop keeps its memory and page cache while a build writes gigabytes, and the processes it leaves behind — a test fake that ignores SIGTERM, a server a failed test never stopped — are found and stopped
-# when it ends, and named on stderr as a leak to report.
+# While waiting it prints to stderr each reason once, and what holds each slot (command, directory = project, start
+# time).
+# The command runs at low CPU and idle I/O priority (`nice`, `ionice -c3`) in its own systemd user scope with a low
+# CPU weight and the MemoryMax above (or its own session without systemd), so the desktop keeps its memory and page
+# cache while a build writes gigabytes. The processes it leaves behind (a test fake that ignores SIGTERM, a server a
+# failed test never stopped) are found and stopped when it ends, and named on stderr as a leak to report.
 set -u
 
 lock="${AI_DEV_TEAM_LOCK:-${TMPDIR:-/tmp}/ai-dev-team-heavy.lock}"
@@ -70,7 +82,6 @@ if [ "$run_s" != "0" ] && command -v timeout >/dev/null 2>&1; then
   limit="timeout -k 30 $run_s"
 fi
 
-slots="${AI_DEV_TEAM_SLOTS:-}"
 local_md=.ai-dev-team/local.md
 if [ ! -f "$local_md" ]; then
   # a git worktree has no copy of the git-ignored local.md: read the main worktree's
@@ -80,6 +91,8 @@ fi
 local_value() {
   [ -f "$local_md" ] && sed -n "s/^$1:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$local_md" | head -n 1
 }
+# $1 when it is a whole number up to six digits, else $2.
+whole() { case "$1" in ''|*[!0-9]*|???????*) echo "$2" ;; *) echo "$(( 10#$1 ))" ;; esac; }
 # CPUs online, the same for every caller: plain nproc follows the caller's CPU affinity, and nproc --all may count
 # CPUs that are only possible. The list reads like 0-7,16-23.
 online_cpus() {
@@ -91,56 +104,39 @@ online_cpus() {
 }
 threads=$(online_cpus)
 cpus=$(nproc 2>/dev/null || echo "$threads")
-min_free_gb="${AI_DEV_TEAM_MIN_FREE_GB:-$(local_value heavy_min_free_gb)}"
-[ -n "$min_free_gb" ] || min_free_gb=4
-if [ -z "$slots" ]; then
-  # Total RAM, not available: callers must agree on the count whatever runs now; mem_ok gates each start.
-  # build_gb may have decimals, which awk reads as whole numbers in a locale with a decimal comma; without /proc
-  # (macOS) the CPU bound alone.
-  slots=$(( threads / 4 ))
-  build_mb=""
-  [ -f "$local_md" ] && build_mb=$(sed -n 's/^build_gb:[[:space:]]*\([0-9][0-9.]*\).*/\1/p' "$local_md" | head -n 1 \
-    | LC_ALL=C awk '{printf "%d", $1 * 1024}')
-  [ -n "$build_mb" ] && [ "$build_mb" -gt 0 ] 2>/dev/null || build_mb=3072
-  total_mb=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null)
-  if [ -n "$total_mb" ]; then
-    ram_slots=$(( (total_mb - min_free_gb * 1024) / build_mb ))
-    [ "$ram_slots" -lt "$slots" ] && slots=$ram_slots
-  fi
-fi
-[ "$slots" -ge 1 ] 2>/dev/null || slots=1
-command -v flock >/dev/null 2>&1 || slots=1
+
+proc="${AI_DEV_TEAM_PROC_DIR:-/proc}"
+cgroups="${AI_DEV_TEAM_CGROUP_DIR:-/sys/fs/cgroup}"
+max_load=$(whole "${AI_DEV_TEAM_MAX_LOAD:-}" 90)
+[ "$max_load" -ge 1 ] && [ "$max_load" -le 100 ] || max_load=90
+gap_s=$(whole "${AI_DEV_TEAM_START_GAP:-}" 10)
+live=0
+grep -qs '^MemAvailable:' "$proc/meminfo" && grep -qs '^cpu ' "$proc/stat" && live=1
+
+flocks=0
+command -v flock >/dev/null 2>&1 && flocks=1
+slots="${AI_DEV_TEAM_SLOTS:-}"  # empty: no ceiling
+[ -n "$slots" ] || [ "$live" -eq 1 ] || slots=$(( threads / 4 ))
+[ "$flocks" -eq 1 ] || slots=1
+if [ -n "$slots" ]; then [ "$slots" -ge 1 ] 2>/dev/null || slots=1; fi
+
+# build_gb may have decimals, which awk reads as whole numbers in a locale with a decimal comma.
+default_need_mb=1536
+build_mb=""
+[ -f "$local_md" ] && build_mb=$(sed -n 's/^build_gb:[[:space:]]*\([0-9][0-9.]*\).*/\1/p' "$local_md" | head -n 1 \
+  | LC_ALL=C awk '{printf "%d", $1 * 1024}')
+[ -n "$build_mb" ] && [ "$build_mb" -gt 0 ] 2>/dev/null || build_mb=0
+need_mb=$build_mb
+[ "$need_mb" -gt 0 ] || need_mb=$default_need_mb
 
 cpu_pct="${AI_DEV_TEAM_CPU_PCT:-$(local_value heavy_cpu_pct)}"
 [ -n "$cpu_pct" ] || cpu_pct=0
-max_gb="${AI_DEV_TEAM_MAX_GB:-$(local_value heavy_max_gb)}"
-if [ -z "$max_gb" ]; then
-  total_gb=$(awk '/^MemTotal:/ {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null)
-  if [ -n "$total_gb" ]; then
-    max_gb=$(( (total_gb - min_free_gb) / slots ))
-    [ "$max_gb" -ge 4 ] || max_gb=4
-  else
-    max_gb=0
-  fi
-fi
-jobs="${AI_DEV_TEAM_JOBS:-}"
-if [ -z "$jobs" ]; then
-  # The slots together use every thread, each job ~2 GB within the command's memory cap.
-  jobs=$(( threads / slots ))
-  [ "$cpus" -lt "$jobs" ] && jobs=$cpus
-  [ "$max_gb" -gt 0 ] 2>/dev/null && [ $(( max_gb / 2 )) -lt "$jobs" ] && jobs=$(( max_gb / 2 ))
-  [ "$jobs" -ge 2 ] || jobs=2
-fi
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$jobs}"
-export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-$jobs}"
-export RUST_TEST_THREADS="${RUST_TEST_THREADS:-$jobs}"
-[ -n "${MAKEFLAGS:-}" ] || export MAKEFLAGS="-j$jobs"
 keep="${AI_DEV_TEAM_KEEP:-GradleDaemon|KotlinCompileDaemon|kotlin-daemon|sccache|ccache|flutter_tools|dart.*frontend_server}"
 
 io_max="${AI_DEV_TEAM_IO_MAX:-40}"
 io_wait_s="${AI_DEV_TEAM_IO_WAIT:-300}"
 # Percent of the last 10 s in which every task stalled on I/O; empty without PSI (macOS, old kernels).
-io_full() { awk '/^full/ {split($2, a, "="); print int(a[2])}' /proc/pressure/io 2>/dev/null; }
+io_full() { awk '/^full/ {split($2, a, "="); print int(a[2])}' "$proc/pressure/io" 2>/dev/null; }
 io_busy() { local p; p=$(io_full); [ -n "$p" ] && [ "$p" -gt "$io_max" ]; }
 
 disk_min="${AI_DEV_TEAM_MIN_DISK_GB:-3}"
@@ -164,22 +160,62 @@ disk_low() {
   [ -n "$f" ] && [ "$f" -lt "$disk_min" ]
 }
 
-mem_avail_mb() { awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null; }
 mem_line() {
-  [ -r /proc/meminfo ] || return 0
+  [ -r "$proc/meminfo" ] || return 0
   LC_ALL=C awk '/^MemAvailable:/ {a=$2} /^SwapTotal:/ {t=$2} /^SwapFree:/ {f=$2}
-       END {printf "memory: %.1f GB available, swap %.1f/%.1f GB used", a/1048576, (t-f)/1048576, t/1048576}' /proc/meminfo
-  if [ -r /proc/pressure/memory ]; then
-    awk '/^some/ {split($2, a, "="); printf ", pressure avg10 %s%%", a[2]}' /proc/pressure/memory
+       END {printf "memory: %.1f GB available, swap %.1f/%.1f GB used", a/1048576, (t-f)/1048576, t/1048576}' "$proc/meminfo"
+  if [ -r "$proc/pressure/memory" ]; then
+    awk '/^some/ {split($2, a, "="); printf ", pressure avg10 %s%%", a[2]}' "$proc/pressure/memory"
   fi
   echo
 }
-# Room for one more heavy command: enough available RAM. Without /proc (macOS) there is no gate.
-mem_ok() {
-  local avail
-  avail=$(mem_avail_mb)
-  [ -z "$avail" ] && return 0
-  [ "$avail" -ge $(( min_free_gb * 1024 )) ]
+mem_used=0
+mem_total=0
+mem_limit=0
+read_mem() {
+  [ "$live" -eq 1 ] || return 0
+  # shellcheck disable=SC2046
+  set -- $(awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} END {printf "%d %d", (t-a)/1024, t/1024}' "$proc/meminfo")
+  mem_used=$1
+  mem_total=$2
+  mem_limit=$(( mem_total * max_load / 100 ))
+}
+# Whether $1 MB more fit beside what is in use and what the running commands may still take.
+ram_fits() { [ "$live" -eq 0 ] || [ $(( mem_used + reserved + $1 )) -le "$mem_limit" ]; }
+
+# Busy and all ticks since boot. %.0f: mawk prints a large number as 1.6e+10. Idle and iowait are not busy.
+cpu_ticks() {
+  LC_ALL=C awk '/^cpu / { for (i = 2; i <= 9; i++) t += $i; printf "%.0f %.0f\n", t - $5 - $6, t; exit }' "$proc/stat"
+}
+cpu_busy=""
+# Sets cpu_busy from the ticks $1 $2 and the later ones $3 $4; iowait can fall, so the share is clamped.
+cpu_share() {
+  cpu_busy=0
+  [ "$4" -gt "$2" ] && cpu_busy=$(( ($3 - $1) * 100 / ($4 - $2) ))
+  if [ "$cpu_busy" -lt 0 ]; then cpu_busy=0; elif [ "$cpu_busy" -gt 100 ]; then cpu_busy=100; fi
+}
+cpu_seen=()
+# Called at every poll: cpu_busy is the share since the newest reading at least $gap_s old, empty until there is one.
+cpu_poll() {
+  [ "$live" -eq 1 ] || return 0
+  local now
+  now=$(date +%s)
+  cpu_seen+=("$now $(cpu_ticks)")
+  while [ "${#cpu_seen[@]}" -gt 1 ] && [ $(( now - ${cpu_seen[1]%% *} )) -ge "$gap_s" ]; do
+    cpu_seen=("${cpu_seen[@]:1}")
+  done
+  [ $(( now - ${cpu_seen[0]%% *} )) -ge "$gap_s" ] || return 0
+  # shellcheck disable=SC2086
+  cpu_share ${cpu_seen[0]#* } ${cpu_seen[${#cpu_seen[@]} - 1]#* }
+}
+# The share of the next half second, for callers that cannot wait for an average.
+cpu_glance() {
+  [ "$live" -eq 1 ] || return 0
+  local before
+  before=$(cpu_ticks)
+  [ "$gap_s" -eq 0 ] || sleep 0.5
+  # shellcheck disable=SC2046,SC2086
+  cpu_share $before $(cpu_ticks)
 }
 
 # True when a test file or its helper drives a browser.
@@ -343,31 +379,119 @@ rejoin_dir="$lock.rejoin"
 rejoin_s=300
 slot_free() {
   # A slot is free when its lock can be taken right now (the lock is released before the probe returns).
-  command -v flock >/dev/null 2>&1 || { [ ! -d "$lock.d" ]; return; }
+  [ "$flocks" -eq 1 ] || { [ ! -d "$lock.d" ]; return; }
   # Shared: two probes at the same moment must not take each other for a holder.
   flock -s -n "$(slot_lock "$1")" true 2>/dev/null
 }
-# Every slot number in use on this machine: 1..slots, plus the slots of a project sized for more (its <lock>.N files),
-# so a project with fewer slots still sees what the others hold.
+# Every slot number that any project on this machine has used: 1 and the <lock>.N files.
 slot_ids() {
-  local i=1 f n
-  while [ "$i" -le "$slots" ]; do echo "$i"; i=$(( i + 1 )); done
+  local f n
+  echo 1
+  [ "$flocks" -eq 1 ] || return 0
   for f in "$lock".[0-9]*; do
     n=${f#"$lock".}
     case $n in *[!0-9]*|'') continue ;; esac
-    [ "$n" -gt "$slots" ] && echo "$n"
+    [ "$n" -gt 1 ] && echo "$n"
   done | sort -n
 }
-status() {
-  local i
-  for i in $(slot_ids); do
-    if slot_free "$i"; then [ "$i" -le "$slots" ] && echo "slot $i/$slots: free"
-    else echo "slot $i/$slots: $(owner_line "$i")"; fi
+# RAM in MB that the scope of wrapper $1 uses now, page cache left out: MemAvailable counts that as free. Empty when it
+# cannot be read. The scope is found by the wrapper's pid, which every version puts in its name.
+scope_used_mb() {
+  local d
+  for d in "$cgroups"/user.slice/user-*.slice/user@*.service/{,*/}"ai-dev-team-heavy-$1"-*.scope; do
+    [ -r "$d/memory.stat" ] || continue
+    awk '$1 == "anon" || $1 == "shmem" { b += $2 } END { if (NR) printf "%d", (b + 1048575) / 1048576 }' \
+      "$d/memory.stat" 2>/dev/null
+    return
   done
+}
+# The RAM need in MB that self_line wrote on line $2 of file $1; a version without it, or no file, counts the default.
+# LC_ALL=C: in a UTF-8 locale `.` does not match a byte of a cut character.
+need_in() { whole "$(LC_ALL=C sed -n "$2s/.*, needs \([0-9]*\) MB\]\$/\1/p" "$1" 2>/dev/null)" "$default_need_mb"; }
+# The need of this command (see Need above) from the runs in the log, $need_mb while none ended with 0, and the need
+# without the runs that were killed: a kill at the cap must not raise the cap of the rerun.
+recorded_need() {
+  cat "$wait_log" 2>/dev/null | LC_ALL=C awk -F'\t' -v key="$(run_key)" -v other="$need_mb" '
+    NF >= 9 && $9 == key && $8 ~ /^[0-9]+$/ && length($8) <= 6 && $8 > 0 {
+      if ($4 == "0") ran[n++] = $8 + 0
+      else if ($4 == "137") { if ($8 + 0 > killed[n + 0]) killed[n + 0] = $8 + 0 }
+      else if ($8 + 0 > failed[n + 0]) failed[n + 0] = $8 + 0
+    }
+    function need(mb) { mb *= 1.2; if (mb < 256) mb = 256; return !n && mb < other ? other : mb }
+    END {
+      for (i = n - 5; i < n; i++) if (ran[i] > peak) peak = ran[i]
+      for (i = n - 4; i <= n; i++) if (failed[i + 0] > peak) peak = failed[i + 0]
+      proven = peak
+      for (i = n - 4; i <= n; i++) if (killed[i + 0] > peak) peak = killed[i + 0]
+      printf "%d %d", need(peak), need(proven)
+    }'
+}
+busy=0
+reserved=0
+last_start=0
+held=" "
+# Adds to `reserved` what a running command that needs $1 MB may take beyond the $2 MB it uses (empty: unknown).
+reserve() { [ "${2:-0}" -ge "$1" ] || reserved=$(( reserved + $1 - ${2:-0} )); }
+# Counts the slots held right now, by any project on the machine: `busy`, their numbers in `held`, `reserved` MB that
+# the holders and the other fast-lane runs may still take, and `last_start`. A holder that died holds no lock and a
+# fast run that died has no process, so nothing of them is counted.
+survey() {
+  local i f p n u t
+  busy=0 reserved=0 last_start=0 held=" "
+  for f in "$fast_dir"/*; do
+    p=${f##*/}
+    case $p in "$$"|*[!0-9]*) continue ;; esac
+    kill -0 "$p" 2>/dev/null || continue
+    n=""
+    read -r u n 2>/dev/null < "$f"
+    reserve "$(whole "$n" "$default_need_mb")" "$(scope_used_mb "$p")"
+  done
+  for i in $(slot_ids); do
+    slot_free "$i" && continue
+    busy=$(( busy + 1 ))
+    held="$held$i "
+    f="$(slot_lock "$i").owner"
+    n=$default_need_mb
+    u=0
+    if [ "$(owner_line "$i")" != unknown ]; then
+      p=$(sed -n 2p "$f" 2>/dev/null)
+      n=$(need_in "$f" 1)
+      u=$(scope_used_mb "$p")
+      t=$(mtime "$f")
+      [ "$t" -le "$last_start" ] || last_start=$t
+    fi
+    reserve "$n" "$u"
+  done
+}
+slot_lines() {
+  local i=1 n=1 last
+  for last in $held; do n=$last; done
+  # Without a ceiling one number past the highest held one is shown, for the next start.
+  last=${slots:-$n}
+  [ -n "$slots" ] || [ "$busy" -eq 0 ] || last=$(( n + 1 ))
+  while [ "$i" -le "$last" ] || [ "$i" -le "$n" ]; do
+    case "$held" in
+      *" $i "*) echo "slot $i/$last: $(owner_line "$i")" ;;
+      *) [ "$i" -le "$last" ] && echo "slot $i/$last: free" ;;
+    esac
+    i=$(( i + 1 ))
+  done
+}
+load_line() {
+  [ "$live" -eq 1 ] && [ "$mem_total" -gt 0 ] || return 0
+  echo "load: CPU ${cpu_busy}% busy, RAM $(( mem_used * 100 / mem_total ))% in use," \
+    "$(( (mem_used + reserved) * 100 / mem_total ))% with what running commands may still take (start gate ${max_load}%)"
+}
+status() {
+  survey
+  read_mem
+  cpu_glance
+  slot_lines
+  load_line
   mem_line
   [ -n "$(io_full)" ] && echo "io: pressure full avg10 $(io_full)% (start gate ${io_max}%)"
   [ -n "$(disk_free_gb)" ] && echo "disk: $(disk_free_gb) GB free here (start gate ${disk_min} GB)"
-  hold_line
+  queue_line
   wait_line
   return 0
 }
@@ -375,8 +499,13 @@ mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; 
 # A waiter's ticket counts while its process lives and refreshed it in the last 10 s.
 ticket_live() { kill -0 "$2" 2>/dev/null && [ $(( $3 - $(mtime "$1") )) -le 10 ]; }
 flat() { printf '%s' "$1" | tr '[:cntrl:]' ' '; }
-self_line() { printf '%s  [%s, since %s]\n' "$1" "$(flat "$PWD")" "$(date +%H:%M:%S)"; }
-# Line 1: command, directory, start time; line 2: the wrapper's pid. The command stays whole: rule-checks.sh disk
+# At most 80 bytes of $1 on one line. The last character goes when the cut may have split it: half of one makes tools
+# in a UTF-8 locale take the whole output for binary.
+short() {
+  flat "$1" | LC_ALL=C sed -e 's/^\(.\{80\}\)..*$/\1/' -e 't cut' -e b -e ':cut' -e $'s/[\300-\377][\200-\277]*$//'
+}
+self_line() { printf '%s  [%s, since %s, needs %s MB]\n' "$1" "$(flat "$PWD")" "$(date +%H:%M:%S)" "$need_mb"; }
+# Line 1: command, directory, start time, RAM need; line 2: the wrapper's pid. The command stays whole: rule-checks.sh disk
 # keeps the build output of a worktree whose path it finds there.
 write_owner() { ( umask 077; rm -f "$1"; { self_line "$(flat "$cmdline")"; echo $$; } > "$1" ) 2>/dev/null; }
 # What holds slot $1; `unknown` when its owner file was left by a process that is gone.
@@ -388,7 +517,7 @@ owner_line() {
     ''|*[!0-9]*) ;;
     *) kill -0 "$p" 2>/dev/null || { echo unknown; return; } ;;
   esac
-  sed -n 1p "$f" 2>/dev/null | grep . || echo unknown
+  LC_ALL=C sed -n 1p "$f" 2>/dev/null | LC_ALL=C grep . || echo unknown
 }
 # Slot waits and runs of the last 60 minutes, those still going included, so starvation shows before a wait ends.
 # ALARM only while someone waits or just gave up: old waits must not hold back work on an idle machine.
@@ -412,7 +541,7 @@ wait_line() {
       [ "$own" != unknown ] || continue
       own=${own%, since *}
       printf '%s\t0\t%s\t-\tslot\t%s\t%s\n' "$now" $(( now - $(mtime "$f") )) "${own##*  [}" \
-        "$(printf '%s' "${own%  [*}" | cut -c1-80)"
+        "$(short "${own%  [*}")"
     done
   } | awk -F'\t' -v now="$now" '
     function part(a, b) { if (a < now - 3600) a = now - 3600; if (b > now) b = now; return b > a ? b - a : 0 }
@@ -441,8 +570,8 @@ log_run() {
   local now line
   [ -n "$start" ] || return 0
   now=$(date +%s)
-  line=$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s' "$now" $(( ${got_at:-$now} - start )) $(( now - ${got_at:-$now} )) "$1" \
-    "$lane" "$(flat "$PWD")" "$(flat "$cmdline" | cut -c1-80)")
+  line=$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$now" $(( ${got_at:-$now} - start )) $(( now - ${got_at:-$now} )) \
+    "$1" "$lane" "$(flat "$PWD")" "$(short "$cmdline")" "${peak_mb:--}" "$(run_key)")
   (
     umask 077
     if command -v flock >/dev/null 2>&1; then exec 8>>"$wait_log.lock" && flock -w 5 8; fi
@@ -466,29 +595,33 @@ on_exit() {
   [ -z "$got_at" ] && [ "$code" -ne 75 ] && code=143
   log_run "$code"
 }
-# Claims a place in the fast lane; refused when CPU threads / 2 of its runs are live (two claiming the last place at
-# once may both be refused, and then queue).
+# Claims a place in the fast lane; refused when CPU threads / 2 of its runs are live or its RAM need does not fit (two
+# claiming the last place at once may both be refused, and then queue).
 fast_room() {
   local f p n=0 max=$(( threads / 2 ))
   [ "$max" -ge 1 ] || max=1
   mkdir -p "$fast_dir" 2>/dev/null
   fast_file="$fast_dir/$$"
-  if echo $$ 2>/dev/null > "$fast_file"; then
+  if echo "$$ $need_mb" 2>/dev/null > "$fast_file"; then
     for f in "$fast_dir"/*; do
       p=${f##*/}
       if kill -0 "$p" 2>/dev/null; then n=$(( n + 1 )); else rm -f "$f"; fi
     done
-    [ "$n" -le "$max" ] && return 0
+    # Claimed before the RAM is counted, so that runs starting together count each other.
+    survey
+    read_mem
+    [ "$n" -le "$max" ] && ram_fits "$need_mb" && return 0
   fi
   rm -f "$fast_file"
   fast_file=""
   return 1
 }
-rejoin_key() { printf '%s\n%s' "$PWD" "$cmdline" | cksum | tr ' ' '-'; }
+# The same for every run of one command in one directory, however long the command is.
+run_key() { printf '%s\n%s' "$PWD" "$cmdline" | cksum | tr ' ' '-'; }
 # Arrival time left by an identical caller that got exit 75; the rename lets only one of several reruns take it.
 claim_arrival() {
   local f key t
-  key=$(rejoin_key)
+  key=$(run_key)
   for f in "$rejoin_dir"/*; do
     [ -f "$f" ] || continue
     if [ $(( $(date +%s) - $(mtime "$f") )) -gt "$rejoin_s" ]; then rm -f "$f"; continue; fi
@@ -507,29 +640,21 @@ join_queue() {
   [ -n "$arrived" ] || arrived=$start
   mkdir -p "$queue" 2>/dev/null
   ticket="$queue/$$"
-  # Arrival, pid, slot count; the start of this attempt; the command for --status.
+  # Arrival, pid, ceiling (0: none; the third field must stay a number, older versions read it as a slot count); the
+  # start of this attempt; the command with its RAM need.
   ( umask 077; rm -f "$ticket"
-    { echo "$arrived $$ $slots"; echo "$start"; self_line "$(flat "$cmdline" | cut -c1-80)"; } > "$ticket" ) 2>/dev/null \
+    { echo "$arrived $$ ${slots:-0}"; echo "$start"; self_line "$(short "$cmdline")"; } > "$ticket" ) 2>/dev/null \
     || ticket=""
   trap on_exit EXIT
 }
 give_up() {
-  echo "run-heavy: waited ${wait_s}s for a heavy slot" >&2
+  echo "run-heavy: waited ${wait_s}s for a heavy slot${why:+: $why}" >&2
   mkdir -p "$rejoin_dir" 2>/dev/null
-  echo "$arrived" 2>/dev/null > "$rejoin_dir/.new.$$" && mv -f "$rejoin_dir/.new.$$" "$rejoin_dir/$(rejoin_key).$$" 2>/dev/null
+  echo "$arrived" 2>/dev/null > "$rejoin_dir/.new.$$" && mv -f "$rejoin_dir/.new.$$" "$rejoin_dir/$(run_key).$$" 2>/dev/null
   exit 75
 }
-# Number of slots other than $1 that are held right now, by any project on the machine.
-others_busy() {
-  local i n=0
-  for i in $(slot_ids); do
-    if [ "$i" -ne "$1" ] && ! slot_free "$i"; then n=$(( n + 1 )); fi
-  done
-  echo "$n"
-}
-aged_s="${AI_DEV_TEAM_AGED:-120}"
-printf '%s' "$aged_s" | grep -Eq '^[0-9]+$' || aged_s=120
-# "arrival pid slot-count" of every live waiter, first in line first. A ticket not refreshed for 10 s or of a gone
+aged_s=$(whole "${AI_DEV_TEAM_AGED:-}" 120)
+# "arrival pid ceiling need" of every live waiter, first in line first. A ticket not refreshed for 10 s or of a gone
 # process does not count.
 live_waiters() {
   local f t p w now
@@ -539,44 +664,116 @@ live_waiters() {
     case "$t$p" in *[!0-9]*|'') continue ;; esac
     case "$w" in ''|*[!0-9]*) w=1 ;; esac
     if ! kill -0 "$p" 2>/dev/null; then rm -f "$f"; continue; fi
-    ticket_live "$f" "$p" "$now" && echo "$t $p $w"
+    ticket_live "$f" "$p" "$now" && echo "$t $p $w $(need_in "$f" 3)"
   done | sort -n -k1,1 -k2,2
 }
-# Callers that queued before this one and either could start now (their own slot count above the slots in use) or have
-# waited $aged_s s: held slots then drain for them, else overlapping commands of a project with more slots starve them.
+# Callers that queued before this one and go first: all but those that their own ceiling or RAM need keeps from
+# starting now and that have waited less than $aged_s s.
 waiters_ahead() {
+  local free_mb=-1
   [ -n "$ticket" ] || { echo 0; return; }
-  live_waiters | awk -v me=$$ -v since="$arrived" -v busy="$(others_busy 0)" -v old=$(( $(date +%s) - aged_s )) '
-    ($1 < since || ($1 == since && $2 < me)) && ($3 > busy || $1 <= old) { n++ }
+  if [ "$live" -eq 1 ]; then
+    free_mb=$(( mem_limit - mem_used - reserved ))
+    [ "$free_mb" -ge 0 ] || free_mb=0
+  fi
+  live_waiters | awk -v me=$$ -v since="$arrived" -v busy="$busy" -v free="$free_mb" -v old=$(( $(date +%s) - aged_s )) '
+    $1 < since || ($1 == since && $2 < me) {
+      kept = busy > 0 && (($3 > 0 && busy >= $3) || (free >= 0 && $4 > free))
+      if (!kept || $1 <= old) n++
+    }
     END { print n + 0 }'
 }
-# This caller starts while fewer slots than this are in use: its own count, or after 2 x $aged_s s the highest count of
-# the live waiters. One of those would take the free slot next, so going first adds no command to the machine.
-start_cap() {
-  if [ -z "$ticket" ] || [ $(( $(date +%s) - arrived )) -lt $(( 2 * aged_s )) ]; then echo "$slots"; return; fi
-  live_waiters | awk -v cap="$slots" '$3 > cap { cap = $3 } END { print cap }'
+why=""
+kind=""
+# Fails while a command that needs $1 MB, allows $2 running commands (0: any number) and waits since $3 may not start;
+# `why` is the reason, `kind` its name.
+gates_open() {
+  why="" kind=""
+  if [ "$busy" -gt 0 ]; then
+    if [ "$2" -gt 0 ] && [ "$busy" -ge "$2" ]; then
+      kind=slots why="$busy heavy command(s) running, at most $2 allowed for it"
+    elif [ "$live" -eq 1 ]; then
+      if ! ram_fits "$1"; then
+        kind=ram why="RAM would reach $(( (mem_used + reserved + $1) * 100 / mem_total ))% with the $1 MB it needs (start gate ${max_load}%)"
+      elif [ $(( $(date +%s) - last_start )) -lt "$gap_s" ]; then
+        kind=gap why="another heavy command started less than ${gap_s}s ago"
+      elif [ -z "$cpu_busy" ]; then
+        kind=sample why="measuring the CPU load"
+      elif [ "$cpu_busy" -ge "$max_load" ] && [ "$gap_s" -gt 0 ]; then
+        kind=cpu why="CPU ${cpu_busy}% busy (start gate ${max_load}%)"
+      fi
+    fi
+  fi
+  # The disk is already saturated (another build, a swap storm): starting now would stall the desktop too.
+  if [ -z "$kind" ] && io_busy && [ $(( $(date +%s) - $3 )) -lt "$io_wait_s" ]; then
+    kind=io why="I/O pressure is $(io_full)% (over ${io_max}%), waiting up to ${io_wait_s}s"
+  fi
+  [ -z "$kind" ]
 }
-# Printed while the first waiter has aged and callers behind it could start. No time: its gates have no fixed end, and
-# the next waiter may hold them as well. A ticket with no command line is of a version that waits for a low count.
-hold_line() {
-  local held busy name why="" gate="it waits at its memory or I/O gate, or starts within seconds"
-  busy=$(others_busy 0)
-  held=$(live_waiters | awk -v busy="$busy" -v old=$(( $(date +%s) - aged_s )) '
-    NR == 1 { if ($1 > old) exit; first = $0 }
-    NR > 1 && $3 > busy { later++ }
-    END { if (later) print first, later }')
-  [ -n "$held" ] || return 0
+my_turn() {
+  local ahead
+  survey
+  read_mem
+  ahead=$(waiters_ahead)
+  if [ "$ahead" -gt 0 ]; then
+    kind=queue why="queued behind $ahead earlier caller(s)"
+    return 1
+  fi
+  gates_open "$need_mb" "${slots:-0}" "$start"
+}
+queue_line() {
+  local waiters began name
+  waiters=$(live_waiters)
+  [ -n "$waiters" ] || return 0
   # shellcheck disable=SC2086
-  set -- $held
+  set -- $waiters
+  began=$(sed -n 2p "$queue/$2" 2>/dev/null)
+  case "$began" in ''|*[!0-9]*) began=$1 ;; esac
   name=$(sed -n 3p "$queue/$2" 2>/dev/null)
-  [ "$3" -gt "$busy" ] || why="it counts $3 slot(s), $busy in use"
-  if [ -z "$why" ]; then why=$gate
-  elif [ -n "$name" ] && [ $(( $(date +%s) - $1 )) -ge $(( 2 * aged_s )) ]; then why="$why; $gate"; fi
-  echo "queue: ${name:-pid $2} holds $4 later caller(s) back from a free slot: $why"
+  gates_open "$4" "$3" "$began" && why="it starts within seconds"
+  echo "queue: ${name:-pid $2} waits first: $why; $(( $# / 4 - 1 )) later caller(s)"
 }
+told=" "
+# Each reason once; the pause after another start and the first CPU reading last seconds and are not worth a line.
 say_waiting() {
-  echo "run-heavy: all $slots heavy slot(s) busy, waiting; held by:" >&2
-  status | sed 's/^/  /' >&2
+  case "$kind" in ''|gap|sample) return 0 ;; esac
+  case "$told" in *" $kind "*) return 0 ;; esac
+  echo "run-heavy: waiting: $why" >&2
+  if [ "$told" = " " ]; then
+    echo "run-heavy: held by:" >&2
+    slot_lines | sed 's/^/  /' >&2
+  fi
+  told="$told$kind "
+}
+max_gb=0
+# Sets the memory cap and the jobs from what is free now, before this command counts itself as running.
+size_run() {
+  local floor idle
+  max_gb="${AI_DEV_TEAM_MAX_GB:-$(local_value heavy_max_gb)}"
+  if [ -z "$max_gb" ] && [ "$live" -eq 1 ]; then
+    max_gb=$(( (mem_limit - mem_used - reserved) / 1024 ))
+    floor=$proven_mb
+    [ "$floor" -ge "$build_mb" ] || floor=$build_mb
+    floor=$(( (floor + 1023) / 1024 ))
+    [ "$floor" -ge 4 ] || floor=4
+    [ "$max_gb" -ge "$floor" ] || max_gb=$floor
+  fi
+  [ "$max_gb" -ge 0 ] 2>/dev/null || max_gb=0
+  jobs="${AI_DEV_TEAM_JOBS:-}"
+  if [ -z "$jobs" ]; then
+    if [ "$live" -eq 0 ]; then idle=$(( threads / slots ))
+    elif [ "$busy" -eq 0 ]; then idle=$cpus
+    else idle=$(( threads * (100 - ${cpu_busy:-0}) / 100 )); fi
+    jobs=$idle
+    [ "$cpus" -lt "$jobs" ] && jobs=$cpus
+    [ "$max_gb" -gt 0 ] && [ $(( max_gb / 2 )) -lt "$jobs" ] && jobs=$(( max_gb / 2 ))
+    [ "$jobs" -ge 2 ] || jobs=2
+  fi
+  export AI_DEV_TEAM_JOBS="$jobs"
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$jobs}"
+  export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-$jobs}"
+  export RUST_TEST_THREADS="${RUST_TEST_THREADS:-$jobs}"
+  [ -n "${MAKEFLAGS:-}" ] || export MAKEFLAGS="-j$jobs"
 }
 
 if [ "$1" = "--status" ]; then
@@ -633,7 +830,6 @@ fi
 prio=""
 command -v nice >/dev/null 2>&1 && prio="nice -n 10"
 command -v ionice >/dev/null 2>&1 && ionice -c3 true 2>/dev/null && prio="$prio ionice -c3"
-low_priority() { $limit $prio "$@"; }
 
 # Run the command in its own systemd user scope (every descendant stays in its cgroup, also one that called
 # setsid), else in its own session; stop what it leaves behind when it ends or when this wrapper is stopped.
@@ -642,32 +838,26 @@ if [ "${AI_DEV_TEAM_KEEP_CHILDREN:-0}" != "1" ] && command -v systemd-run >/dev/
   && systemd-run --user --scope --quiet true >/dev/null 2>&1; then
   scope="ai-dev-team-heavy-$$-$(date +%s)"
 fi
-# Scope limits, kept only where the user manager accepts them: MemoryHigh makes the command reclaim its own page
-# cache and memory before the desktop's (RAM above heavy_min_free_gb, at least 2 GB); MemoryMax kills a command that
-# grows past heavy_max_gb after it started (no swap for it: a capped command that swaps is the thrash itself), so the
-# slots together never push the desktop into swap.
+# Scope limits, kept only where the user manager accepts them. MemoryMax without swap (a capped command that swaps is
+# the thrash itself), and no MemoryHigh: below what the command needs, the kernel slows it to a standstill without
+# ever killing it.
 scope_props=""
-if [ -n "$scope" ]; then
-  high=$(( $(mem_avail_mb || echo 0) - min_free_gb * 1024 ))
-  [ "$high" -ge 2048 ] || high=2048
-  if [ "$max_gb" -gt 0 ] 2>/dev/null; then
-    [ "$high" -le $(( max_gb * 1024 )) ] || high=$(( max_gb * 1024 ))
+limit_scope() {
+  local quota
+  [ -n "$scope" ] || return 0
+  systemd-run --user --scope --quiet -p CPUWeight=20 true >/dev/null 2>&1 || return 0
+  scope_props="-p CPUWeight=20"
+  if [ "$max_gb" -gt 0 ] \
+    && systemd-run --user --scope --quiet -p MemoryMax="${max_gb}G" -p MemorySwapMax=0 true >/dev/null 2>&1; then
+    scope_props="$scope_props -p MemoryMax=${max_gb}G -p MemorySwapMax=0"
   fi
-  if systemd-run --user --scope --quiet -p CPUWeight=20 -p MemoryHigh="${high}M" true >/dev/null 2>&1; then
-    scope_props="-p CPUWeight=20 -p MemoryHigh=${high}M"
-    if [ "$max_gb" -gt 0 ] 2>/dev/null \
-      && systemd-run --user --scope --quiet -p MemoryMax="${max_gb}G" -p MemorySwapMax=0 true >/dev/null 2>&1; then
-      scope_props="$scope_props -p MemoryMax=${max_gb}G -p MemorySwapMax=0"
-    fi
-    if [ "$cpu_pct" -gt 0 ] 2>/dev/null && [ "$cpu_pct" -lt 100 ]; then
-      quota=$(( threads * cpu_pct ))
-      [ "$quota" -ge 100 ] || quota=100
-      if systemd-run --user --scope --quiet -p CPUQuota="${quota}%" true >/dev/null 2>&1; then
-        scope_props="$scope_props -p CPUQuota=${quota}%"
-      fi
-    fi
+  if [ "$cpu_pct" -gt 0 ] 2>/dev/null && [ "$cpu_pct" -lt 100 ]; then
+    quota=$(( threads * cpu_pct ))
+    [ "$quota" -ge 100 ] || quota=100
+    systemd-run --user --scope --quiet -p CPUQuota="${quota}%" true >/dev/null 2>&1 \
+      && scope_props="$scope_props -p CPUQuota=${quota}%"
   fi
-fi
+}
 child=""
 oom=0
 leftover_pids() {
@@ -701,6 +891,25 @@ stop_leftovers() {
   echo "run-heavy: stopped $(echo $pids | wc -w) process(es) the command left running (a leak to report, COST-39):" >&2
   printf '%s\n' "$names" | sed '/^$/d' | sort | uniq -c | sort -rn | head -n 10 >&2
 }
+peak_mb=""
+nap=""
+# Reads what the scope uses until the command ends, at first every 0.1 s so that a short one is measured too. The
+# scope is gone with its last process, so its peak cannot be read afterwards; memory.peak would count page cache.
+watch_peak() {
+  local pause=0.1 used
+  while kill -0 "$child" 2>/dev/null; do
+    sleep "$pause" >/dev/null 2>&1 &
+    nap=$!
+    wait -n "$child" "$nap"
+    used=$(scope_used_mb $$)
+    # A reading of 0 is a run that needs next to nothing, not one that was not measured.
+    [ -z "$used" ] || [ "$used" -le "${peak_mb:-0}" ] || peak_mb=$used
+    [ -z "$used" ] || [ -n "$peak_mb" ] || peak_mb=1
+    pause=0.2
+  done
+  stop_nap
+}
+stop_nap() { [ -z "$nap" ] || { kill "$nap"; wait "$nap"; } 2>/dev/null; }
 run_command() {
   if [ -n "$scope" ]; then
     # shellcheck disable=SC2086
@@ -711,19 +920,25 @@ run_command() {
     # its pid is the new session id.
     setsid $limit $prio "$@" <&0 &
   else
-    low_priority "$@" <&0 &
+    # exec: a shell left waiting for the command would keep the slot lock when this wrapper is killed.
+    ( exec $limit $prio "$@" ) <&0 &
   fi
   child=$!
+  # bash 4 and older cannot wait for the first of two processes.
+  [ -z "$scope" ] || [ "${BASH_VERSINFO[0]}" -lt 5 ] || watch_peak
   wait "$child"
   rc=$?
   stop_leftovers
   if [ -n "$scope" ] && [ "$rc" -ne 0 ]; then
     [ "$(systemctl --user show -p Result --value "$scope.scope" 2>/dev/null)" = "oom-kill" ] && oom=1
     systemctl --user reset-failed "$scope.scope" >/dev/null 2>&1
+    # The last reading before the kill may be far under the cap the command ran into.
+    [ "$oom" -eq 0 ] || [ "${peak_mb:-0}" -ge $(( max_gb * 1024 )) ] || peak_mb=$(( max_gb * 1024 ))
   fi
 }
 on_signal() {
   [ -n "$child" ] && kill -TERM "$child" 2>/dev/null
+  stop_nap
   stop_leftovers
   exit "$1"
 }
@@ -736,89 +951,76 @@ timed_out() {
 conclude() {
   if [ "$oom" -eq 1 ]; then
     echo "run-heavy: killed at the ${max_gb} GB memory cap (heavy_max_gb), exit 137: $*" >&2
-    echo "run-heavy: report it; lower the command's workers, or the user raises heavy_max_gb in local.md" >&2
+    echo "run-heavy: report it; lower the command's workers, or the user sets heavy_max_gb in local.md (else the cap is the RAM free at the start)" >&2
     exit 137
   fi
   [ "$rc" -eq 124 ] && [ -n "$limit" ] && timed_out "$@"
   exit "$rc"
 }
 
-if fast_lane "$@" && mem_ok && fast_room; then
+small=0
+if fast_lane "$@"; then
+  small=1
+  # One small test run needs less than a build of the project.
+  [ "$need_mb" -le 1536 ] || need_mb=1536
+fi
+proven_mb=$(recorded_need)
+need_mb=${proven_mb% *}
+proven_mb=${proven_mb#* }
+if [ "$small" -eq 1 ] && fast_room; then
   start=$(date +%s)
   got_at=$start
   lane=fast
   trap on_exit EXIT
   trap 'on_signal 130' INT
   trap 'on_signal 143' TERM
+  [ "$busy" -eq 0 ] || cpu_glance
+  size_run
+  limit_scope
   run_command "$@"
   conclude "$@"
 fi
 
-if command -v flock >/dev/null 2>&1; then
-  # Take the first free slot; check again every 2 s until AI_DEV_TEAM_LOCK_WAIT. Callers queue in arrival order:
-  # one that finds an earlier live waiter does not take a freed slot, or an agent calling again right after its own
-  # command ended would win every slot back before a waiter polls.
+if [ "$flocks" -eq 1 ]; then
   release() { exec 9>&-; }
-  join_queue
-  announced=0
-  mem_announced=0
-  io_announced=0
-  queued_announced=0
-  got=0
-  while [ "$got" -eq 0 ]; do
-    [ -n "$ticket" ] && touch "$ticket" 2>/dev/null
-    i=1
-    cap=$(start_cap)
-    ahead=$(waiters_ahead)
-    if [ "$ahead" -gt 0 ]; then
-      i=$(( cap + 1 ))
-      if [ "$queued_announced" -eq 0 ]; then
-        echo "run-heavy: queued behind $ahead earlier caller(s)" >&2
-        queued_announced=1
-      fi
-    fi
-    while [ "$i" -le "$cap" ]; do
+  # The first free lock file; bounded, since a file system without locks refuses every one.
+  take_slot() {
+    local i=1
+    while [ "$i" -le $(( busy + 64 )) ]; do
       exec 9>>"$(slot_lock "$i")"
-      if flock -n 9; then got=$i; break; fi
+      if flock -n 9; then got=$i; return 0; fi
       exec 9>&-
       i=$(( i + 1 ))
     done
-    # The cap is machine-wide: slots held beyond this caller's own (a project sized for more) count too.
-    if [ "$got" -ne 0 ] && [ "$(others_busy "$got")" -ge "$cap" ]; then
-      exec 9>&-
-      got=0
-    fi
-    # A second or later concurrent heavy command also needs free RAM; the first always runs.
-    if [ "$got" -ne 0 ] && ! mem_ok && [ "$(others_busy "$got")" -gt 0 ]; then
-      exec 9>&-
-      got=0
-      if [ "$mem_announced" -eq 0 ]; then
-        echo "run-heavy: a slot is free but available RAM is under ${min_free_gb} GB, waiting; $(mem_line)" >&2
-        mem_announced=1
+    return 1
+  }
+  join_queue
+  got=0
+  while :; do
+    [ -n "$ticket" ] && touch "$ticket" 2>/dev/null
+    cpu_poll
+    if my_turn; then
+      # Asked again under the start lock, so no two waiters count the same free capacity. The kernel frees that lock
+      # with its holder; the command must not inherit it.
+      exec 7>>"$lock.start"
+      if flock -w 5 7 && my_turn && take_slot; then
+        holding=1
+        got_at=$(date +%s)
+        size_run
+        write_owner "$(slot_lock "$got").owner"
+        exec 7>&-
+        break
       fi
+      exec 7>&-
     fi
-    # The disk is already saturated (another build, a swap storm): starting now would stall the desktop too.
-    if [ "$got" -ne 0 ] && io_busy && [ $(( $(date +%s) - start )) -lt "$io_wait_s" ]; then
-      exec 9>&-
-      got=0
-      if [ "$io_announced" -eq 0 ]; then
-        echo "run-heavy: a slot is free but I/O pressure is $(io_full)% (over ${io_max}%), waiting up to ${io_wait_s}s" >&2
-        io_announced=1
-      fi
-    fi
-    [ "$got" -ne 0 ] && break
-    if [ "$announced" -eq 0 ] && [ "$mem_announced" -eq 0 ] && [ "$io_announced" -eq 0 ] && [ "$queued_announced" -eq 0 ]; then
-      say_waiting; announced=1
-    fi
+    say_waiting
     [ $(( $(date +%s) - start )) -lt "$wait_s" ] || give_up
     sleep 2
   done
-  got_at=$(date +%s)
   [ -n "$ticket" ] && rm -f "$ticket"
-  write_owner "$(slot_lock "$got").owner"
-  holding=1
   trap 'on_signal 130' INT
   trap 'on_signal 143' TERM
+  limit_scope
   # 9>&-: the command does not inherit the lock, so daemons it keeps (Gradle, Flutter, test containers)
   # cannot hold the slot after it exits.
   export AI_DEV_TEAM_HEAVY_HELD=1
@@ -835,10 +1037,9 @@ release() {
 }
 join_queue
 nopid_since=""
-announced=0
 while :; do
   [ -n "$ticket" ] && touch "$ticket" 2>/dev/null
-  if [ "$(waiters_ahead)" -eq 0 ] && mkdir "$dir" 2>/dev/null; then
+  if my_turn && mkdir "$dir" 2>/dev/null; then
     # Ours only if the pid lands in it (a breaker may have renamed the directory meanwhile).
     if echo $$ > "$dir/pid.tmp" 2>/dev/null && mv -f "$dir/pid.tmp" "$dir/pid" 2>/dev/null \
       && [ "$(cat "$dir/pid" 2>/dev/null || true)" = "$$" ]; then
@@ -873,16 +1074,18 @@ while :; do
     nopid_since=""
     continue
   fi
-  if [ "$announced" -eq 0 ]; then say_waiting; announced=1; fi
+  say_waiting
   [ $(( $(date +%s) - start )) -lt "$wait_s" ] || give_up
   sleep 2
 done
 got_at=$(date +%s)
 [ -n "$ticket" ] && rm -f "$ticket"
+size_run
 write_owner "$lock.owner"
 holding=1
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
+limit_scope
 export AI_DEV_TEAM_HEAVY_HELD=1
 run_command "$@"
 conclude "$@"

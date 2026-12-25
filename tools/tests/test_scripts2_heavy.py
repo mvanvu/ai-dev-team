@@ -11,6 +11,7 @@ import time
 import unittest
 
 import scripts_support as support
+from scripts_support import fake_proc
 from test_scripts2_common import Case, REFS, out_of, err_of, put, executable, wait_until, epoch, with_env
 
 ONLINE_CAT = (
@@ -34,6 +35,11 @@ def read(path):
         return f.read()
 
 
+def read_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def lines_of(path):
     try:
         return read(path).split("\n")[:-1]
@@ -53,6 +59,7 @@ class HeavyCase(Case):
         super().setUp()
         self.queue = os.path.join(self.t, "heavy.lock.queue")
         self.log = os.path.join(self.t, "heavy.lock.log")
+        self.proc = fake_proc(os.path.join(self.t, "proc"))
 
     def isolated(self, **more):
         over = dict(LIMITS)
@@ -60,7 +67,10 @@ class HeavyCase(Case):
             "AI_DEV_TEAM_LOCK": os.path.join(self.t, "heavy.lock"),
             "AI_DEV_TEAM_SLOTS": "1",
             "AI_DEV_TEAM_LOCK_WAIT": "0",
-            "AI_DEV_TEAM_MIN_FREE_GB": "0",
+            "AI_DEV_TEAM_PROC_DIR": self.proc,
+            "AI_DEV_TEAM_CGROUP_DIR": os.path.join(self.t, "cgroup"),
+            "AI_DEV_TEAM_START_GAP": "0",
+            "AI_DEV_TEAM_JOBS": None,
             "HOME": self.t,
             "PYTEST_ADDOPTS": None,
             "DART_TEST_CONFIG": None,
@@ -121,7 +131,6 @@ class RunHeavy(HeavyCase):
                 "AI_DEV_TEAM_LOCK": os.path.join(self.t, "heavy.lock"),
                 "AI_DEV_TEAM_SLOTS": "1",
                 "AI_DEV_TEAM_LOCK_WAIT": "3",
-                "AI_DEV_TEAM_MIN_FREE_GB": "0",
                 "RH": rh,
                 "AI_DEV_TEAM_HEAVY_HELD": None,
             })
@@ -161,47 +170,6 @@ class RunHeavy(HeavyCase):
         self.assertEqual(aged.returncode, 75, "an aged waiter is not overtaken")
         self.assertIn("queued behind 1 earlier", err_of(aged))
 
-    def test_run_heavy_sizes_slots_and_jobs_from_the_machine_not_from_local_md(self):
-        bin_dir = os.path.join(self.t, "bin")
-        os.makedirs(bin_dir)
-        real_path = os.environ["PATH"]
-        stub(bin_dir, "nproc", "echo 16")
-        stub(bin_dir, "cat", ONLINE_CAT)
-        stub(
-            bin_dir,
-            "awk",
-            'case "$1" in\n'
-            "  '/^MemAvailable:/ {print'*) echo 1; exit ;;\n"
-            "  '/^MemTotal:/ {print'*) echo 'MemTotal: 67108864 kB' | PATH=\"$REAL_PATH\" awk \"$1\"; exit ;;\n"
-            "esac\n"
-            'PATH="$REAL_PATH" exec awk "$@"',
-        )
-        put(
-            os.path.join(self.t, ".ai-dev-team/local.md"),
-            "---\nheavy_slots: 1\nheavy_workers: 77\nheavy_max_gb: 100\n---\n",
-        )
-
-        def run(args):
-            env = dict(LIMITS)
-            env.update({
-                "PATH": "%s:%s" % (bin_dir, real_path),
-                "REAL_PATH": real_path,
-                "ONLINE": "0-15",
-                "AI_DEV_TEAM_LOCK": os.path.join(self.t, "heavy.lock"),
-                "AI_DEV_TEAM_LOCK_WAIT": "2",
-                "AI_DEV_TEAM_SLOTS": None,
-                "AI_DEV_TEAM_JOBS": None,
-                "AI_DEV_TEAM_MIN_FREE_GB": None,
-                "AI_DEV_TEAM_MAX_GB": None,
-                "CARGO_BUILD_JOBS": None,
-                "AI_DEV_TEAM_HEAVY_HELD": None,
-            })
-            return out_of(self.script("run-heavy.sh", args, cwd=self.t, env=env))
-
-        status = run(["--status"])
-        self.assertIn("slot 4/4: free", status, "16 threads / 4")
-        self.assertEqual(run(["sh", "-c", "echo $CARGO_BUILD_JOBS"]).strip(), "4")
-
     def test_run_heavy_fast_lane_takes_only_small_test_file_runs(self):
         t = self.t
         bin_dir = os.path.join(t, "bin")
@@ -234,8 +202,8 @@ class RunHeavy(HeavyCase):
         path = "%s:%s" % (bin_dir, os.environ["PATH"])
         self.hold_slot()
 
-        def run(line, min_free):
-            return self.heavy(line.split(" "), PATH=path, AI_DEV_TEAM_MIN_FREE_GB=min_free)
+        def run(line):
+            return self.heavy(line.split(" "), PATH=path)
 
         for line in [
             "flutter test test/a_test.dart",
@@ -256,7 +224,7 @@ class RunHeavy(HeavyCase):
             "vendor/bin/phpunit --colors=never --testdox test/ATest.php",
         ]:
             with self.subTest(line):
-                out = run(line, "0")
+                out = run(line)
                 self.assertEqual(out.returncode, 3, "runs beside a held slot: %s: %s" % (line, err_of(out)))
                 self.assertIn("held=no", out_of(out), "a heavy command inside it still queues")
                 self.assertNotIn("nice=0", out_of(out), "low priority")
@@ -299,7 +267,7 @@ class RunHeavy(HeavyCase):
             "flutter test --platform=chrome test/a_test.dart",
         ]:
             with self.subTest(line):
-                self.assertEqual(run(line, "0").returncode, 75, "must queue: " + line)
+                self.assertEqual(run(line).returncode, 75, "must queue: " + line)
         for config, body, line in [
             ("vitest.config.ts", "export default { test: { browser: { enabled: true } } }",
              "npx vitest run test/a.test.ts"),
@@ -312,12 +280,14 @@ class RunHeavy(HeavyCase):
             with self.subTest(config):
                 file = os.path.join(t, config)
                 put(file, body)
-                self.assertEqual(run(line, "0").returncode, 75, "must queue: " + config)
+                self.assertEqual(run(line).returncode, 75, "must queue: " + config)
                 put(file, "plain\n")
-                self.assertEqual(run(line, "0").returncode, 3, "a plain %s: %s" % (config, line))
+                self.assertEqual(run(line).returncode, 3, "a plain %s: %s" % (config, line))
                 os.remove(file)
-        if os.path.exists("/proc/meminfo"):
-            self.assertEqual(run("flutter test test/a_test.dart", "99999").returncode, 75, "low RAM queues")
+        fake_proc(self.proc, total=10, used=6.5)
+        self.assertEqual(run("flutter test test/a_test.dart").returncode, 75, "6.5 + 1.5 the holder may take + 1.5 GB")
+        fake_proc(self.proc, total=10, used=5.5)
+        self.assertEqual(run("flutter test test/a_test.dart").returncode, 3, "fits under 9 GB")
 
     def test_run_heavy_logs_waits_and_status_raises_the_alarm(self):
         log = self.log
@@ -337,7 +307,7 @@ class RunHeavy(HeavyCase):
         self.assertEqual(self.heavy(["true"]).returncode, 75)
         got = rows()
         self.assertEqual(len(got), 2, got)
-        self.assertTrue(all(len(r) == 7 and r[5] == self.t for r in got), got)
+        self.assertTrue(all(len(r) == 9 and r[5] == self.t and r[7] == "-" for r in got), got)
         self.assertEqual((got[0][3], got[0][4], got[0][6]), ("4", "slot", "sh -c exit 4 a b c"))
         self.assertEqual((got[1][3], got[1][6]), ("75", "true"))
 
@@ -399,7 +369,7 @@ class RunHeavy(HeavyCase):
             w.wait(timeout=60)
         kept = rows()
         self.assertLessEqual(len(kept), 506, "bounded")
-        self.assertEqual(sum(1 for r in kept if len(r) == 7), 6, "no line lost beside a trim")
+        self.assertEqual(sum(1 for r in kept if len(r) == 9), 6, "no line lost beside a trim")
 
         os.remove(log)
         os.mkdir(log)
@@ -452,7 +422,7 @@ class RunHeavy(HeavyCase):
             self.assertIsNotNone(real, "no " + name)
             os.symlink(real, os.path.join(bin_dir, name))
 
-    def test_run_heavy_slot_count_ignores_the_callers_cpu_affinity(self):
+    def test_run_heavy_without_proc_counts_the_online_cpus_not_the_callers_affinity(self):
         bin_dir = os.path.join(self.t, "bin")
         os.makedirs(bin_dir)
         path = os.environ["PATH"]
@@ -460,7 +430,6 @@ class RunHeavy(HeavyCase):
             "bash", "sh", "awk", "sed", "grep", "date", "mkdir", "mv", "rm", "ls", "sleep", "stat", "tr", "cut", "head",
             "sort", "dirname", "df", "timeout", "nice", "tail", "wc", "touch", "cksum", "git", "true", "flock",
         ])
-        put(os.path.join(self.t, ".ai-dev-team/local.md"), "build_gb: 0.1\n")
 
         def sized(online, allowed):
             """Slots shown by --status, then the jobs a command gets."""
@@ -468,7 +437,7 @@ class RunHeavy(HeavyCase):
             def call(args):
                 return out_of(self.heavy(
                     args, clean=True, PATH=bin_dir, REAL_PATH=path, ONLINE=online, ALLOWED=allowed,
-                    AI_DEV_TEAM_MAX_GB="0", AI_DEV_TEAM_SLOTS=None, AI_DEV_TEAM_JOBS=None, CARGO_BUILD_JOBS=None,
+                    AI_DEV_TEAM_PROC_DIR=os.path.join(self.t, "none"), AI_DEV_TEAM_SLOTS=None, AI_DEV_TEAM_JOBS=None, CARGO_BUILD_JOBS=None,
                 ))
 
             slots = sum(1 for line in call(["--status"]).split("\n") if line.startswith("slot "))
@@ -492,30 +461,15 @@ class RunHeavy(HeavyCase):
         self.assertEqual(sized("", "1"), (2, "4"), "no tool")
 
     def test_run_heavy_reads_and_prints_decimals_alike_in_every_locale(self):
-        bin_dir = os.path.join(self.t, "bin")
-        os.makedirs(bin_dir)
         path = os.environ["PATH"]
-        # 64 GB in every machine, so only build_gb decides the slots.
-        awk = (
-            "case \"$1\" in '/^MemTotal:/ {print'*) echo 'MemTotal: 67108864 kB' | PATH=\"$REAL_PATH\" awk \"$1\";"
-            " exit ;; esac\n"
-            'PATH="$REAL_PATH" exec awk "$@"'
-        )
-        stub(bin_dir, "cat", ONLINE_CAT)
-        stub(bin_dir, "awk", awk)
         put(os.path.join(self.t, ".ai-dev-team/local.md"), "build_gb: 2.5\n")
 
         def check(locale):
             status = out_of(self.heavy(
-                ["--status"], clean=True, PATH="%s:%s" % (bin_dir, path), REAL_PATH=path, ONLINE="0-255",
-                LC_NUMERIC=locale, AI_DEV_TEAM_SLOTS=None,
+                ["bash", os.path.join(REFS, "run-heavy.sh"), "--status"], clean=True, PATH=path, LC_NUMERIC=locale,
             ))
-            slots = sum(1 for line in status.split("\n") if line.startswith("slot "))
-            self.assertEqual(slots, 25, "64 GB / 2.5 GB with LC_NUMERIC=%s: %s" % (locale, status))
-            _, found, memory = status.partition("memory: ")
-            if found:
-                free = memory.split(" ")[0]
-                self.assertRegex(free, r"^[0-9]+\.[0-9]+$", "LC_NUMERIC=%s: %s" % (locale, memory))
+            self.assertIn("needs 2560 MB]", status, "2.5 GB with LC_NUMERIC=%s" % locale)
+            self.assertIn("memory: 60.0 GB available", status, "LC_NUMERIC=%s" % locale)
 
         check("C")
         try:
@@ -538,47 +492,6 @@ class RunHeavy(HeavyCase):
             check(locale)
         else:
             sys.stderr.write("NOT CHECKED: no locale here makes awk use a decimal comma\n")
-
-    def test_run_heavy_status_names_the_waiter_that_holds_a_free_slot_back(self):
-        self.hold_slot()
-        os.makedirs(self.queue)
-        other = self.sleeper(60)
-        me = os.getpid()
-
-        def line(age, count, command, behind):
-            now = epoch()
-            put(os.path.join(self.queue, str(me)), "%d %d %d\n%d\n%s" % (now - age, me, count, now, command))
-            nxt = os.path.join(self.queue, str(other.pid))
-            if behind:
-                put(nxt, "%d %d 4\n%d\n" % (now, other.pid, now))
-            elif os.path.exists(nxt):
-                os.remove(nxt)
-            out = out_of(self.heavy(["--status"], AI_DEV_TEAM_SLOTS="4", AI_DEV_TEAM_AGED="20"))
-            return next((x for x in out.split("\n") if x.startswith("queue: ")), "")
-
-        named = "build all  [/p/one, since 01:00:00]\n"
-        who = "queue: build all  [/p/one, since 01:00:00] holds 1 later caller(s) back from a free slot: "
-        gate = "it waits at its memory or I/O gate, or starts within seconds"
-        got = [
-            line(25, 1, named, True),
-            line(100, 1, named, True),
-            line(100, 4, named, True),
-            line(100, 1, "", True),
-            line(1, 1, named, True),
-            line(1, 4, named, True),
-            line(100, 1, named, False),
-        ]
-        other.kill()
-        other.wait()
-        self.assertEqual(got, [
-            who + "it counts 1 slot(s), 1 in use",
-            who + "it counts 1 slot(s), 1 in use; " + gate,
-            who + gate,
-            "queue: pid %d holds 1 later caller(s) back from a free slot: it counts 1 slot(s), 1 in use" % me,
-            "",
-            "",
-            "",
-        ])
 
     def test_run_heavy_queue_files_are_private_short_and_printable(self):
         folder = os.path.join(self.t, "d\x1b[2J")
@@ -612,34 +525,6 @@ class RunHeavy(HeavyCase):
         for what, shown in [("owner", seen), ("ticket", stored), ("log", log), ("status", status)]:
             with self.subTest(what):
                 self.assertEqual(re.findall(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", shown), [], repr(shown))
-
-    def test_run_heavy_low_slot_count_holds_free_slots_only_for_a_while(self):
-        def settings(slots):
-            return {"AI_DEV_TEAM_SLOTS": slots, "AI_DEV_TEAM_AGED": "6", "AI_DEV_TEAM_LOCK_WAIT": "25"}
-
-        def status():
-            return out_of(self.heavy(["--status"], **settings("4")))
-
-        holder = self.hold_slot()
-        low = self.spawn(["sh", "-c", "echo low >> order"], **settings("1"))
-        ticket = os.path.join(self.queue, str(low.pid))
-        wait_until("the low caller queues", lambda: os.path.exists(ticket))
-        self.assertNotIn("queue: ", status(), "nobody waits behind it")
-        arrived = int(read(ticket).split(" ")[0])
-        wait_until("the low caller ages", lambda: epoch() >= arrived + 6)
-        later = [self.spawn(["sh", "-c", "echo later >> order"], **settings("4")) for _ in range(2)]
-        wait_until(
-            "both later callers queue", lambda: all(queued(os.path.join(self.queue, str(c.pid))) for c in later)
-        )
-        held = status()
-        codes = [c.wait(timeout=60) for c in [low] + later]
-        self.assertEqual(codes, [0, 0, 0], "all start while slot 1 stays held")
-        holder.close()
-        self.assertEqual(read(os.path.join(self.t, "order")), "low\nlater\nlater\n")
-        line = next((x for x in held.split("\n") if x.startswith("queue: ")), None)
-        self.assertIsNotNone(line, held)
-        self.assertIn("sh -c echo low >> order  [", line)
-        self.assertIn("holds 2 later caller(s) back", line)
 
     def test_run_heavy_never_runs_more_than_any_waiting_caller_allows(self):
         self.hold_slot()
@@ -786,6 +671,474 @@ class RunHeavy(HeavyCase):
                 out = self.heavy(["bash", "-c", script])
                 self.assertEqual(out.returncode, 0, "warning only")
                 self.assertEqual("COST-23" in err_of(out), warns, err_of(out))
+
+
+# Names itself in the file `order` and runs until the file `stop` or `stop.<name>` is there, or the folder is gone.
+UNTIL_STOPPED = (
+    'echo "$0" >> "$1/order"; n=0; '
+    'while [ -e "$1/order" ] && [ ! -e "$1/stop" ] && [ ! -e "$1/stop.$0" ] && [ $n -lt 900 ]; do sleep 0.1; n=$((n+1)); done'
+)
+
+
+class RunHeavyLoad(HeavyCase):
+    """Starts by what the machine has free: no caller has a ceiling unless the test sets one."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(put, os.path.join(self.t, "stop"), "")
+
+    def isolated(self, **more):
+        over = {"AI_DEV_TEAM_SLOTS": None, "AI_DEV_TEAM_LOCK_WAIT": "60"}
+        over.update(more)
+        return super().isolated(**over)
+
+    def project(self, need_gb):
+        folder = os.path.join(self.t, "needs%s" % need_gb)
+        put(os.path.join(folder, ".ai-dev-team/local.md"), "build_gb: %s\n" % need_gb)
+        return folder
+
+    def run_as(self, name, cwd=None, **env):
+        return self.spawn(["sh", "-c", UNTIL_STOPPED, name, self.t], cwd=cwd, **env)
+
+    def order(self):
+        return lines_of(os.path.join(self.t, "order"))
+
+    def started(self, name):
+        wait_until("%s starts" % name, lambda: name in self.order())
+
+    def stop(self, name):
+        put(os.path.join(self.t, "stop." + name), "")
+
+    def status(self, **env):
+        return out_of(self.heavy(["--status"], **env))
+
+    def waits(self, reason, **env):
+        """The first waiter's line, once it names `reason`."""
+        seen = []
+
+        def named():
+            seen.append(next((x for x in self.status(**env).split("\n") if x.startswith("queue: ")), ""))
+            return reason in seen[-1]
+
+        wait_until("a waiter waits: " + reason, named)
+        return seen[-1]
+
+    def cpu(self, share):
+        """Keeps the fake CPU busy for share[0] % of the time; the caller may change it."""
+        done = threading.Event()
+
+        def tick():
+            busy = ticks = 0
+            while not done.is_set():
+                ticks += 1000
+                busy += share[0] * 10
+                fake_proc(self.proc, busy=busy, ticks=ticks)
+                done.wait(0.05)
+
+        thread = threading.Thread(target=tick)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(done.set)
+        return share
+
+    def test_run_heavy_starts_beside_running_commands_while_the_machine_has_room(self):
+        for name in ("one", "two", "three", "four"):
+            self.run_as(name)
+            self.started(name)
+        status = self.status()
+        for number in (1, 2, 3, 4):
+            self.assertRegex(status, r"(?m)^slot %d/5: sh -c .* needs 1536 MB\]$" % number)
+        self.assertIn("slot 5/5: free\n", status)
+        self.assertIn("load: CPU 0% busy, RAM 6% in use, 15% with what running commands may still take (start gate 90%)",
+                      status)
+
+    def test_run_heavy_waits_for_the_cpu_and_starts_when_it_falls(self):
+        share = self.cpu([95])
+        gap = {"AI_DEV_TEAM_START_GAP": "1"}
+        self.run_as("alone", **gap)
+        self.started("alone")
+        self.run_as("second", **gap)
+        self.assertRegex(self.waits("CPU 9", **gap), r"waits first: CPU 9\d% busy \(start gate 90%\); 0 later caller")
+        put(os.path.join(self.t, "test_a.py"), "x\n")
+        bin_dir = os.path.join(self.t, "bin")
+        stub(bin_dir, "pytest", "exit 3")
+        fast = self.heavy(["pytest", "test_a.py"], PATH="%s:%s" % (bin_dir, os.environ["PATH"]),
+                          AI_DEV_TEAM_LOCK_WAIT="0", **gap)
+        self.assertEqual(fast.returncode, 3, "the fast lane does not look at the CPU: " + err_of(fast))
+        self.assertEqual(self.order(), ["alone"])
+        self.waits("CPU 9", AI_DEV_TEAM_MAX_LOAD="94", **gap)
+        share[0] = 80
+        self.started("second")
+
+    def test_run_heavy_counts_iowait_as_idle(self):
+        self.cpu([40])
+        self.assertRegex(self.status(AI_DEV_TEAM_START_GAP="1"), r"load: CPU (39|4[01])% busy")
+
+    def test_run_heavy_counts_the_ram_running_commands_may_still_take(self):
+        fake_proc(self.proc, total=10, used=2)
+        holder = self.run_as("four", cwd=self.project(4))
+        self.started("four")
+        waiter = self.run_as("later", cwd=self.project(3.5))
+        self.assertIn("RAM would reach 95% with the 3584 MB it needs (start gate 90%)", self.waits("RAM would"))
+        scope = "cgroup/user.slice/user-1.slice/user@1.service/app.slice/ai-dev-team-heavy-%d-1.scope" % holder.pid
+        put(os.path.join(self.t, scope, "memory.stat"), "anon 1000000000\nfile 9000000000\nshmem 73741824\n")
+        self.started("later")
+        self.assertIsNone(waiter.poll())
+
+    def test_run_heavy_starts_at_once_when_nothing_runs_on_a_full_machine(self):
+        fake_proc(self.proc, total=10, used=9.9)
+        out = self.heavy(["sh", "-c", "exit 4"], cwd=self.project(20), AI_DEV_TEAM_LOCK_WAIT="0",
+                         AI_DEV_TEAM_START_GAP="10")
+        self.assertEqual(out.returncode, 4, err_of(out))
+
+    def test_run_heavy_spaces_the_starts_of_waiters_that_poll_together(self):
+        gap = {"AI_DEV_TEAM_START_GAP": "3"}
+        fake_proc(self.proc, total=100, used=10)
+        for n in range(5):
+            self.run_as("w%d" % n, **gap)
+        wait_until("all start", lambda: len(self.order()) == 5)
+        owners = [os.path.join(self.t, "heavy.lock.owner")]
+        owners += [os.path.join(self.t, "heavy.lock.%d.owner" % n) for n in (2, 3, 4, 5)]
+        at = sorted(int(os.stat(f).st_mtime) for f in owners)
+        self.assertGreaterEqual(min(b - a for a, b in zip(at, at[1:])), 3, at)
+
+    def test_run_heavy_waiters_that_poll_together_never_overbook_the_ram(self):
+        fake_proc(self.proc, total=10, used=1)
+        folder = self.project(3)
+        for n in range(6):
+            self.run_as("w%d" % n, cwd=folder)
+        wait_until("two start", lambda: len(self.order()) == 2)
+        self.waits("RAM would reach 100%")
+        time.sleep(3)
+        self.assertEqual(len(self.order()), 2, "1 GB in use + 2 x 3 GB leave no room for a third under 9 GB")
+
+    def test_run_heavy_start_lock_and_reservation_go_with_a_killed_process(self):
+        fake_proc(self.proc, total=10, used=3)
+        folder = self.project(4)
+        locker = subprocess.Popen(
+            [sys.executable, "-c", "import fcntl, sys, time\nf = open(sys.argv[1], 'w')\n"
+             "fcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(60)",
+             os.path.join(self.t, "heavy.lock.start")], stdout=subprocess.PIPE)
+        self.addCleanup(locker.stdout.close)
+        self.addCleanup(self.reap, locker)
+        locker.stdout.readline()
+        holder = self.run_as("holder", cwd=folder)
+        wait_until("the first caller queues", lambda: queued(os.path.join(self.queue, str(holder.pid))))
+        time.sleep(1)
+        self.assertEqual(self.order(), [], "one start at a time")
+        locker.kill()
+        self.started("holder")
+        # The second runs in its own systemd scope or session, as commands do outside these tests.
+        second = self.run_as("second", cwd=folder, AI_DEV_TEAM_KEEP_CHILDREN=None)
+        self.waits("RAM would reach 110%")
+        holder.kill()
+        self.started("second")
+        self.run_as("third", cwd=folder)
+        self.waits("RAM would reach 110%")
+        self.assertIn("slot 1/2: sh -c", self.status(), "the slot number is used again")
+        second.kill()
+        self.started("third")
+
+    def test_run_heavy_small_command_passes_a_big_one_for_a_while(self):
+        fake_proc(self.proc, total=10, used=1)
+        aged = {"AI_DEV_TEAM_AGED": "8"}
+        self.run_as("runs", cwd=self.project(1), **aged)
+        self.started("runs")
+        big = self.run_as("big", cwd=self.project(8), **aged)
+        self.waits("RAM would reach 100%")
+        self.run_as("small", cwd=self.project(1), **aged)
+        self.started("small")
+        self.assertNotIn("big", self.order())
+        arrived = int(read(os.path.join(self.queue, str(big.pid))).split(" ")[0])
+        wait_until("the big one ages", lambda: epoch() > arrived + 8)
+        self.run_as("late", cwd=self.project(1), **aged)
+        self.assertIn("1 later caller(s)", self.waits("1 later caller"))
+        self.stop("small")
+        time.sleep(3)
+        self.assertEqual(self.order(), ["runs", "small"], "nobody passes it any more")
+        self.stop("runs")
+        self.started("big")
+        self.stop("big")
+        self.started("late")
+
+    def test_run_heavy_ceiling_is_optional_and_drains_for_its_waiter(self):
+        self.run_as("a")
+        self.started("a")
+        self.run_as("alone", AI_DEV_TEAM_SLOTS="1", AI_DEV_TEAM_AGED="4")
+        self.waits("1 heavy command(s) running, at most 1 allowed for it")
+        self.run_as("b", AI_DEV_TEAM_AGED="4")
+        self.started("b")
+        self.assertRegex(self.status(AI_DEV_TEAM_SLOTS="1"), r"(?m)^slot 2/1: sh -c ", "a holder past the ceiling")
+        self.stop("a")
+        self.stop("b")
+        self.started("alone")
+
+    def test_run_heavy_reads_the_files_of_older_versions(self):
+        os.makedirs(self.queue)
+        me = os.getpid()
+        with open(os.path.join(self.t, "heavy.lock.2"), "w") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            owner = os.path.join(self.t, "heavy.lock.2.owner")
+            put(owner, "cargo build  [/p/old, since 01:00:00]\n%d\n" % me)
+            os.utime(owner, (time.time() - 60,) * 2)
+            fake_proc(self.proc, total=10, used=4)
+            status = self.status()
+            self.assertIn("slot 1/3: free\nslot 2/3: cargo build  [/p/old, since 01:00:00]\nslot 3/3: free\n", status)
+            self.assertIn("RAM 40% in use, 55% with what", status, "a holder without a need counts 1.5 GB")
+            put(owner, "")
+            self.assertIn("55% with what", self.status(), "nor does a half-written file hide it")
+
+            ticket = os.path.join(self.queue, str(me))
+            fake_proc(self.proc)
+            put(ticket, "%d %d 2\n%d\nnpm test  [/p/old, since 01:00:00]\n" % (epoch() - 5, me, epoch()))
+            self.assertEqual(self.heavy(["true"], AI_DEV_TEAM_LOCK_WAIT="0").returncode, 75, "it counts 2, 1 runs")
+            put(ticket, "%d %d 1\n%d\nnpm test  [/p/old, since 01:00:00]\n" % (epoch() - 5, me, epoch()))
+            self.assertEqual(self.heavy(["true"], AI_DEV_TEAM_LOCK_WAIT="0").returncode, 0, "it cannot start yet")
+            os.remove(ticket)
+            waiter = self.run_as("new", AI_DEV_TEAM_SLOTS="1")
+            wait_until("it queues", lambda: queued(os.path.join(self.queue, str(waiter.pid))))
+            mine = lines_of(os.path.join(self.queue, str(waiter.pid)))
+            self.assertRegex(mine[0], r"^[0-9]+ %d 1$" % waiter.pid)
+            self.assertRegex(mine[1], r"^[0-9]+$")
+
+    def key(self, args, cwd=None):
+        """What the log calls runs of this command in this directory."""
+        both = "%s\n%s" % (cwd or self.t, " ".join(args))
+        return subprocess.run(["cksum"], input=both.encode(), stdout=subprocess.PIPE).stdout.decode().strip().replace(" ", "-")
+
+    def record(self, args, peak, code=0, cwd=None):
+        with open(self.log, "a", encoding="utf-8") as f:
+            f.write("%d\t0\t9\t%s\tslot\t%s\tx\t%s\t%s\n" % (epoch(), code, cwd or self.t, peak, self.key(args, cwd)))
+
+    def two_running(self, peak):
+        """Two of four commands that needed `peak` MB before run on a machine whose RAM is 55 % in use."""
+        fake_proc(self.proc, total=19.9, used=1)
+        for name in ("one", "two", "three", "four"):
+            self.record(["sh", "-c", UNTIL_STOPPED, name, self.t], peak)
+        for name in ("one", "two"):
+            self.run_as(name)
+            self.started(name)
+        fake_proc(self.proc, total=19.9, used=19.9 * 0.55)
+
+    def test_run_heavy_starts_more_commands_that_used_little_before(self):
+        self.two_running(1024)
+        for name in ("three", "four"):
+            self.run_as(name)
+            self.started(name)
+
+    def test_run_heavy_holds_back_a_command_that_used_much_before(self):
+        self.two_running(4096)
+        self.run_as("three")
+        self.assertRegex(self.waits("RAM would"), r"RAM would reach 12\d% with the 4915 MB it needs")
+        self.assertEqual(self.order(), ["one", "two"])
+
+    def test_run_heavy_takes_the_need_from_the_log(self):
+        local = os.path.join(self.t, ".ai-dev-team/local.md")
+        me = ["sh", "-c", 'sed -n "1s/.*needs \\([0-9]*\\) MB.*/\\1/p" "$1"', "sh", os.path.join(self.t, "heavy.lock.owner")]
+
+        def need(*runs, build=None, cwd=None):
+            """The need this command counts after `runs`, each a peak and an exit code."""
+            put(local, "build_gb: %s\n" % build if build else "")
+            put(self.log, "")
+            for peak, code in runs:
+                self.record(me, peak, code, cwd=cwd)
+            out = self.heavy(me)
+            self.assertEqual(out.returncode, 0, err_of(out))
+            return int(out_of(out))
+
+        for expected, why, got in [
+            (1536, "no run", need()),
+            (2560, "no run, build_gb", need(build=2.5)),
+            (1200, "20 % more, whatever build_gb says", need((1000, 0), build=2.5)),
+            (2560, "a small failed run keeps build_gb", need((1, 1), build=2.5)),
+            (4800, "a small failed run keeps the peak before it", need((4000, 0), *[(100, 1)] * 6)),
+            (4800, "a big failed run", need((1000, 0), (4000, 1))),
+            (6000, "the highest of five", need((5000, 0), *[(1000, 0)] * 4)),
+            (1200, "only the last five", need((5000, 0), *[(1000, 0)] * 5)),
+            (256, "the least", need((1, 0))),
+            (4800, "killed at its cap", need((1000, 0), (4000, 137))),
+            (1200, "killed, then five whole runs", need((4000, 137), *[(1000, 0)] * 5)),
+            (4800, "timed out early", need((4000, 0), *[(100, 124)] * 6)),
+            (1536, "stopped at the start", need((100, 143))),
+            (1536, "in another directory", need((4000, 0), cwd=os.path.join(self.t, "x"))),
+        ]:
+            with self.subTest(why):
+                self.assertEqual(got, expected)
+        for value in ("-", "", "0", "12x", "-5", "1e9", "999999999999"):
+            with self.subTest(value):
+                self.assertEqual(need((value, 0)), 1536, "not recorded")
+        put(self.log, "%d\t0\t9\t0\tslot\t%s\t%s\n" % (epoch(), self.t, " ".join(me)[:80]))
+        self.assertEqual(int(out_of(self.heavy(me))), 1536, "a line of an older version")
+
+    def test_run_heavy_records_the_peak_without_page_cache(self):
+        env = self.scope_stubs()
+        bin_dir = os.path.join(self.t, "bin")
+        stub(bin_dir, "systemctl", 'case "$*" in *"-p Result"*) [ -e "%s/oom" ] && echo oom-kill ;; esac' % self.t)
+        # Every pause between two readings leaves a line, so the command knows when its RAM was read.
+        stub(bin_dir, "sleep", 'echo "$1" >> "%s/naps"; exec /bin/sleep "$@"' % self.t)
+        measured = [
+            "sh", "-c",
+            'root=$1; d=$root/cgroup/user.slice/user-1.slice/user@1.service/app.slice/ai-dev-team-heavy-$PPID-1.scope\n'
+            'naps() { cat "$root/naps" 2>/dev/null | wc -l; }\n'
+            'use() { printf "anon %d\\nfile 9000000000\\nshmem 1048576\\n" "$1" > "$d/new"; mv "$d/new" "$d/memory.stat"\n'
+            '  c=$(naps); n=0\n'
+            '  while [ $(naps) -lt $((c + 2)) ] && [ $n -lt 300 ]; do /bin/sleep 0.1; n=$((n + 1)); done; }\n'
+            'mkdir -p "$d"; use 1047527424; use 10485760; rm -r "$d"; exit "$(cat "$root/code")"', "sh", self.t,
+        ]
+
+        def run(code):
+            put(os.path.join(self.t, "code"), str(code))
+            out = self.heavy(measured, **dict(env, AI_DEV_TEAM_TIMEOUT="0"))
+            row = lines_of(self.log)[-1].split("\t")
+            self.assertEqual((out.returncode, len(row)), (code, 9), err_of(out))
+            self.assertEqual(row[3:6], [str(code), "slot", self.t])
+            self.assertTrue(row[6].startswith("sh -c root=$1; "), "the seven columns older versions read")
+            return row[7:]
+
+        self.assertEqual(run(3), ["1000", self.key(measured)])
+        self.assertLessEqual(max(float(x) for x in lines_of(self.t + "/naps")), 0.2, "a short peak is read too")
+        put(os.path.join(self.t, "oom"), "")
+        self.assertEqual(run(137)[0], str(53 * 1024), "killed at its cap: it needs at least that")
+
+    def test_run_heavy_measures_a_real_scope_and_leaves_no_helper(self):
+        try:
+            works = self.run_cmd(["systemd-run", "--user", "--scope", "--quiet", "true"]).returncode == 0
+        except OSError:
+            works = False
+        if not works:
+            self.skipTest("no systemd user scope here")
+        script = os.path.join(self.t, "job.py")
+        put(script, "import sys, time\nheld = bytearray(64 << 20)\nwith open(sys.argv[1], 'wb') as f:\n"
+                    "    for _ in range(300):\n        f.write(held[:1 << 20])\ntime.sleep(2)\n")
+        out = self.heavy([sys.executable, script, os.path.join(self.t, "big")], AI_DEV_TEAM_KEEP_CHILDREN=None,
+                         AI_DEV_TEAM_CGROUP_DIR=None)
+        self.assertEqual((out.returncode, err_of(out)), (0, ""), "no helper is taken for a leak of the command")
+        peak = int(lines_of(self.log)[-1].split("\t")[7])
+        self.assertTrue(64 <= peak < 200, "64 MB held, 300 MB in the page cache: %d" % peak)
+
+    def test_run_heavy_reads_commands_cut_inside_a_character(self):
+        utf8 = {"LC_ALL": "C.UTF-8"}
+        fake_proc(self.proc, total=10, used=2)
+        self.run_as("four", cwd=self.project(4))
+        self.started("four")
+        folder = self.project(5)
+        for pad in ("x ", "xx ", "xxx "):
+            with self.subTest(pad):
+                waiter = self.spawn(["sh", "-c", "sleep 0", pad + "\u1ea1" * 60], cwd=folder, **utf8)
+                ticket = os.path.join(self.queue, str(waiter.pid))
+                wait_until("it queues", lambda: os.path.exists(ticket) and read_bytes(ticket).count(b"\n") == 3)
+                self.assertLessEqual(len(read(ticket).split("\n")[2].split("  [")[0].encode()), 80)
+                out = self.heavy(["--status"], **utf8)
+                self.assertEqual(out.returncode, 0, err_of(out))
+                self.assertIn("RAM would reach 110% with the 5120 MB it needs", out_of(out))
+                self.assertIn("last 60 min: ", out_of(out))
+                self.reap(waiter)
+        self.assertEqual(len(lines_of(self.log)), 3, "the log reads as UTF-8")
+        fake_proc(self.proc, total=10, used=8)
+        me = os.getpid()
+        for need, shown in [(b"6144", "6144"), (b"", "1536"), (b"9999999999", "1536")]:
+            with self.subTest(need):
+                with open(os.path.join(self.queue, str(me)), "wb") as f:
+                    f.write(b"%d %d 0\n%d\nsh \xe1\xba  [/p, since 01:00:00, needs %s MB]\n" % (epoch(), me, epoch(), need))
+                out = self.heavy(["--status"], **utf8)
+                self.assertEqual(out.returncode, 0, err_of(out))
+                self.assertIn("with the %s MB it needs" % shown, out.stdout.decode(errors="replace"))
+
+    def test_run_heavy_counts_the_ram_of_fast_runs(self):
+        put(os.path.join(self.t, "test_a.py"), "x\n")
+        bin_dir = os.path.join(self.t, "bin")
+        stub(bin_dir, "pytest", 'echo up >> up; n=0; while [ ! -e stop ] && [ $n -lt 900 ]; do sleep 0.1; n=$((n+1)); done')
+        env = {"PATH": "%s:%s" % (bin_dir, os.environ["PATH"]), "AI_DEV_TEAM_LOCK_WAIT": "0"}
+        fake_proc(self.proc, total=10, used=6.2)
+        self.hold_slot()
+        put(os.path.join(self.t, "heavy.lock.owner"), "make  [/p, since 01:00:00, needs 1 MB]\n%d\n" % os.getpid())
+        self.record(["pytest", "test_a.py"], 1280)
+        self.spawn(["pytest", "test_a.py"], **env)
+        wait_until("it starts", lambda: lines_of(os.path.join(self.t, "up")) == ["up"])
+        self.assertIn("in use, 77% with what", self.status(), "1.5 GB: 1280 MB and 20 %")
+        self.assertEqual(self.heavy(["pytest", "test_a.py"], **env).returncode, 75, "6.2 + 2 x 1.5 is over 9 GB")
+        put(os.path.join(self.t, "stop"), "")
+        wait_until("it ends", lambda: "in use, 62% with what" in self.status())
+        put(os.path.join(self.t, "heavy.lock.fast", str(os.getpid())), "%d\n" % os.getpid())
+        put(os.path.join(self.t, "heavy.lock.fast", str(self.gone_pid())), "1 9000\n")
+        self.assertIn("in use, 77% with what", self.status(), "an older version's run; none of a dead one")
+
+    def scope_stubs(self):
+        """The environment for a machine of 16 threads whose systemd-run only notes its arguments."""
+        bin_dir = os.path.join(self.t, "bin")
+        real = os.environ["PATH"]
+        stub(bin_dir, "nproc", "echo 16")
+        stub(bin_dir, "cat", ONLINE_CAT)
+        stub(bin_dir, "systemctl", "exit 1")
+        stub(bin_dir, "systemd-run", 'case "$*" in *--unit=*) echo "$*" >> "%s/scopes"; while [ "$1" != -- ]; do '
+             'shift; done; shift; exec "$@" ;; esac' % self.t)
+        return {"PATH": "%s:%s" % (bin_dir, real), "REAL_PATH": real, "ONLINE": "0-15", "CARGO_BUILD_JOBS": None,
+                "AI_DEV_TEAM_KEEP_CHILDREN": None, "AI_DEV_TEAM_MAX_GB": None}
+
+    def test_run_heavy_sizes_jobs_and_cap_from_what_is_free_at_the_start(self):
+        env = self.scope_stubs()
+        local = os.path.join(self.t, ".ai-dev-team/local.md")
+        jobs = ["sh", "-c", 'echo "$AI_DEV_TEAM_JOBS $CARGO_BUILD_JOBS"']
+
+        def sized(**more):
+            out = self.heavy(jobs, **dict(env, **more))
+            self.assertEqual(out.returncode, 0, err_of(out))
+            return out_of(out).strip(), re.findall(r"Memory(?:High|Max)=\S+", lines_of(self.t + "/scopes")[-1])
+
+        put(local, "heavy_workers: 77\nheavy_slots: 1\nheavy_min_free_gb: 30\n")
+        self.assertEqual(sized(), ("16 16", ["MemoryMax=53G"]), "57.6 GB less 4 in use")
+        fake_proc(self.proc, total=10, used=8)
+        self.assertEqual(sized(), ("2 2", ["MemoryMax=4G"]), "never under 4 GB and 2 jobs")
+        put(local, "build_gb: 5.5\n")
+        self.assertEqual(sized()[1], ["MemoryMax=6G"], "never under the need")
+        self.record(jobs, 9000, 137)
+        self.assertEqual(sized()[1], ["MemoryMax=6G"], "a kill at the cap does not raise the cap of the rerun")
+        self.record(jobs, 6500, 1)
+        self.assertEqual(sized()[1], ["MemoryMax=8G"], "what a failed run held without being killed does")
+        for _ in range(5):
+            self.record(jobs, 100)
+        self.assertEqual(sized()[1], ["MemoryMax=6G"], "small runs never lower it under build_gb")
+        self.record(jobs, 6500)
+        self.assertEqual(sized()[1], ["MemoryMax=8G"], "what a whole run needed raises it")
+        put(local, "build_gb: 5.5\nheavy_max_gb: 20\n")
+        fake_proc(self.proc)
+        self.assertEqual(sized(), ("10 10", ["MemoryMax=20G"]), "the user's cap")
+        put(local, "")
+
+        self.run_as("beside")
+        self.started("beside")
+        self.assertEqual(sized()[1], ["MemoryMax=52G"], "1.5 GB kept for the one that runs")
+        self.cpu([50])
+        got = int(sized(AI_DEV_TEAM_START_GAP="1")[0].split(" ")[0])
+        self.assertIn(got, (7, 8), "half of 16 threads are idle")
+
+    def test_run_heavy_status_and_clean_up_see_a_holder_on_a_high_slot(self):
+        repo = os.path.join(self.t, "repo")
+        put(os.path.join(repo, ".ai-dev-team/workspace/02_tasks.md"),
+            "| ID | Task | Status |\n|---|---|---|\n| T1 | a | done |\n")
+        put(os.path.join(repo, "target/debug/incremental/a"), "x")
+        put(os.path.join(repo, ".gitignore"), "target/\n.ai-dev-team/\n")
+        self.git(self.t, "init", "-q", "repo")
+        self.git(repo, "add", ".")
+        self.git(repo, "commit", "-qm", "init")
+        kept = os.path.join(repo, "target/debug/incremental/a")
+
+        def clean(*args):
+            env = {"AI_DEV_TEAM_LOCK": os.path.join(self.t, "heavy.lock"), "AI_DEV_TEAM_PROC_SCAN": "0",
+                   "AI_DEV_TEAM_DISK_MIN_MB": "0", "AI_DEV_TEAM_SLOTS": None}
+            return out_of(self.script("rule-checks.sh", args, cwd=repo, env=env))
+
+        with open(os.path.join(self.t, "heavy.lock.5"), "w") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            put(os.path.join(self.t, "heavy.lock.5.owner"), "make  [/p, since 01:00:00, needs 1 MB]\n%d\n" % os.getpid())
+            self.assertIn("slot 5/6: make  [/p, since 01:00:00, needs 1 MB]\nslot 6/6: free\n", self.status())
+            self.assertIn("a heavy command is running", clean("end-clean", repo, "--fix"))
+            disk = clean("disk", repo, "999999", "--fix")
+            self.assertIn("kept the build output of done tasks: a heavy command is running", disk)
+            self.assertTrue(os.path.exists(kept), disk)
+        self.assertIn("slot 1/1: free\n", self.status())
+        clean("end-clean", repo, "--fix")
+        self.assertFalse(os.path.exists(kept), "nothing runs any more")
 
 
 if __name__ == "__main__":
