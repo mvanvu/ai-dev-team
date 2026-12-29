@@ -13,7 +13,7 @@ Paths are relative to the plugin's `skills/`. "Verified by" names the one agent 
 | Pack | Applies when the task… | Must read | Numbered checks | Verified by |
 |---|---|---|---|---|
 | `BASE` | always (implied, not written in the `Rules` column) | this file §3 | §3 | reviewer; `BASE-3`, `BASE-4`, `BASE-5`, `BASE-11`, `BASE-13`, `BASE-14`, `BASE-15`, `BASE-17`, `BASE-18`, `BASE-19`, `BASE-24`, `BASE-29`, `BASE-31`, `BASE-34`, `BASE-40`, `BASE-41`, `BASE-43`, `BASE-49`, `BASE-50`, `BASE-51`, `BASE-54` self-attested; qc too for `BASE-23`, `BASE-26` and `BASE-53` |
-| `COST` | always (implied, not written) | `dev-team/references/resource-budget.md` | §7 | self-attested; qc for its own runs |
+| `COST` | always (implied, not written) | `dev-team/references/resource-budget.md`; leader: `dev-team/references/leader-budget.md` | `resource-budget.md` §7, `leader-budget.md` §2 | self-attested; qc for its own runs; leader-only items: no verifier |
 | `SWEEP` | builds or changes a screen: items 1–4 web-rendered (web app, PWA, Capacitor WebView), item 5 Flutter or native | `dev-team/references/resource-budget.md` | `resource-budget.md` §8 | qc |
 | `TOOL` | scaffolds a new project, app or package | `technical-design/SKILL.md` → Latest-stable toolchain | this file §4 | reviewer |
 | `ARCH` | adds or changes web frontend code in a project on the headless core-component architecture (profile or plan says so) | `pwa-headless-ui/SKILL.md`, `pwa-headless-ui/references/architecture.md` | `architecture.md` §9 | reviewer |
@@ -130,7 +130,7 @@ Paths are relative to the plugin's `skills/`. "Verified by" names the one agent 
 List every pack whose "Applies when" matches in the task's `Rules` column, plus its `AC-n` and `SEC-n`; `BASE` and `COST` are implied. Assign by what the task touches, not by tags alone: a backend task for a CRUD entity gets `LIFE`, a list endpoint `ABUSE` and `QUERY`. When unsure, assign the pack.
 
 ## 6. Compliance report (developer)
-Read the brief's rule list and the `BASE` and `COST` files once; open another pack only for the section behind a rule the task exercises. Before `DONE`, add this section to the task notes, covering every rule ID of `BASE`, `COST` and the assigned packs. A light-tier task (dev-team routing) reports only `BASE-1`, `BASE-2`, `BASE-3`, `BASE-4`, `BASE-9` and its assigned packs; `BASE-25`'s guard line, `COST-23`'s `## Proof results` (or its `n-a` line) and `COST-31`'s `## Self-review` stay as sections.
+Read the brief's rule list and the `BASE` and `COST` files once; open another pack only for the section behind a rule the task exercises. Before `DONE`, add this section to the task notes, covering every rule ID of `BASE`, `COST` and the assigned packs (`COST` here is the agent range of `resource-budget.md` §6, without the leader-only items). A light-tier task (dev-team routing) reports only `BASE-1`, `BASE-2`, `BASE-3`, `BASE-4`, `BASE-9` and its assigned packs; `BASE-25`'s guard line, `COST-23`'s `## Proof results` (or its `n-a` line) and `COST-31`'s `## Self-review` stay as sections.
 
 ```markdown
 ## Rule compliance

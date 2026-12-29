@@ -132,6 +132,17 @@ class HangUp(GuardCase):
             "🏁 Done.\n`11:20 · waiting for your approval`",
             "🏁 Xong.\n**Đề xuất:**\n- hai cách sửa để bạn chọn",
             "🏁 Done.\n## Orders you have to confirm\n- a",
+            "🏁 Done.\n- The migration is waiting for the user's approval",
+            "🏁 Done.\n- Deleting the old rows: you have to confirm",
+            "🏁 Done.\n- To delete the old rows you need to confirm",
+            "🏁 Done.\n- Two commits are waiting for the user's approval",
+            "🏁 Done.\n- The deletion of the old rows is waiting for the user's approval",
+            "🏁 Done.\n- Removing the old rows: you have to confirm",
+            "🏁 Done.\n- Dropping the old table: you have to confirm",
+            "🏁 Xong.\n- Xoá các hàng cũ: chờ người dùng xác nhận",
+            "🏁 Xong.\n- Việc xóa dữ liệu cũ chờ người dùng duyệt",
+            "🏁 Xong.\n- Migration chờ người dùng duyệt",
+            "🏁 Xong.\n- Hai commit chờ người dùng duyệt",
         ]
         kept = [
             "🏁 Done.\n\n**Proposals:** none.",
@@ -175,6 +186,13 @@ class HangUp(GuardCase):
             "🏁 Xong.\n- Hộp thoại hỏi khách có muốn lưu địa chỉ",
             "🏁 Done.\n**Orders** waiting for the user's confirmation have a list",
             "🏁 Done.\n**Proposals:** none.\n**Built:**\n- a list of orders waiting for the user's confirmation",
+            "🏁 Done.\n- Deleted orders waiting for the user's confirmation are hidden",
+            "🏁 Done.\n**Commits:**\n- 3ba68cbe Add the list of orders waiting for the user's confirmation",
+            "🏁 Xong.\n**Commit:**\n- 3ba68cbe Thêm danh sách đơn chờ người dùng xác nhận",
+            "🏁 Done.\n- T3 (commit 3ba68cbe): the list of orders waiting for the user's confirmation",
+            "🏁 Done.\n- T3 (commit `3ba68cbe`): the list of orders waiting for the user's confirmation",
+            "🏁 Done.\n**Delete account:**\n- You have to confirm with the password",
+            "🏁 Done.\n- The drop-down shows the sizes for you to choose from",
         ]
         counted = os.path.join(rt.gettempdir(), "ai-dev-team-final-test-hang")
         for t in left:

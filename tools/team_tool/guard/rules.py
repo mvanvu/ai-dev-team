@@ -2143,6 +2143,11 @@ LEFT_MAYBE = Re(
 RUN_WORD = Re(
     r"\b(?:proposals?|suggestions?|recommendations?|options?|follow-?ups?|push|release|merge|deploy(?:ment)?|scope)\b"
     r"|\b(?:đề xuất|gợi ý|khuyến nghị|kiến nghị|phương án|phát hành)\b", 'I')
+# in a heading these name a part of the report or the product ("Commits:", "Delete account:"), so only their own line
+# counts; a commit with its hash (in backticks: `""` after QUOTED) names finished work
+LINE_WORD = Re(
+    r"\b(?:migrations?|delet(?:e|ing|ion)|remov(?:ing|al)|dropping|xoá|xóa)\b"
+    r"|\bcommits?\b(?!\s*(?:[0-9a-f]{7,40}\b|\"\"))", 'I')
 REPORT_HEADING = Re(
     r"\s*#+[ \t].*|\s*\*\*[^*]*(?:\*\*[\s:]*|:\*\*.*|\*\*:.*)|(?!\s*[-*+]\s)[^:]*:[\s*_]*")
 # a label of the product is quoted; a line that is all code is the leader's status line
@@ -2192,7 +2197,7 @@ def offers_work(line, section):
     line = QUOTED.sub('""', line)
     if LEFT_PHRASE.search(line) or says(LEFT_OFFER, line):
         return True
-    if RUN_WORD.search(line) or RUN_WORD.search(section):
+    if RUN_WORD.search(line) or LINE_WORD.search(line) or RUN_WORD.search(section):
         return says(LEFT_MAYBE, line)
     return bool(REPORT_HEADING.fullmatch(line)) and says(LEFT_MAYBE, HEAD_END.split(line, 1)[0])
 

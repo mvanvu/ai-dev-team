@@ -15,8 +15,10 @@ TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, TOOLS)
 sys.path.insert(0, os.path.join(TOOLS, "check_plugin"))
 
+import docs  # noqa: E402
 import presets  # noqa: E402
 import statics  # noqa: E402
+from common import Checker  # noqa: E402
 
 from team_tool import accounts, golden  # noqa: E402
 from team_tool.accounts import clock, live, rt, sys_, watch  # noqa: E402
@@ -40,6 +42,35 @@ def read(path):
             return file.read()
     except OSError:
         return ""
+
+
+class SplitPackTest(unittest.TestCase):
+    def problems(self, agent, leader, named):
+        root = Path(temp_folder(self))
+        folder = root / "skills" / "dev-team" / "references"
+        folder.mkdir(parents=True)
+        items = {"a.md": "## 6. Rest\n%s\n\n## 7. Checks\n" % named, "b.md": "## 2. Checks\n"}
+        for name, numbers in (("a.md", agent), ("b.md", leader)):
+            write(folder / name, items[name] + "".join("%d. x\n" % n for n in numbers))
+        registry = folder / "rule-packs.md"
+        write(registry, "| `COST` | always | `dev-team/references/a.md` | `a.md` §7, `b.md` §2 | qc |\n")
+        checker = Checker(root)
+        packs = docs.check_packs(checker, registry, {name: [folder / name] for name in items})
+        return packs["COST"], checker.problems
+
+    def test_a_split_pack_holds_each_number_once(self):
+        named = "an agent's `COST` range is `COST-1..2`, `COST-4`."
+        self.assertEqual(self.problems([1, 2, 4], [3, 5], named), (5, []))
+        _, gap = self.problems([1, 2, 4], [5], named)
+        self.assertTrue(len(gap) == 1 and "each of 1..5 once" in gap[0], gap)
+        _, double = self.problems([1, 2, 4], [3, 4, 5], named)
+        self.assertTrue(len(double) == 1 and "each of 1..5 once" in double[0], double)
+
+    def test_the_named_agent_range_is_what_the_file_holds(self):
+        for named in ("an agent's `COST` range is `COST-1..3`.", "an agent's `COST` range is `COST-1..2`.", "none"):
+            with self.subTest(named=named):
+                _, found = self.problems([1, 2, 4], [3, 5], named)
+                self.assertTrue(len(found) == 1 and "agent range" in found[0], found)
 
 
 class GoldenTest(unittest.TestCase):

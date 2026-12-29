@@ -90,7 +90,7 @@ Run at every width of the profile's `ui_widths` (Flutter and native: `ui_sizes`)
 3. Adjacent button pairs whose labels fit share one row; no stacked full-width column where a row fits.
 4. Icon/text rows: §3 (column no wider than icon + gap, no empty strip, no blank icon slot).
 5. Short fields and label/value pairs that fit are paired; section actions sit on the header line.
-6. A long-content screenshot (worst-case strings) per screen in the task notes; Flutter test and debug output contains no `overflowed` (`RenderFlex overflowed` is a defect, never accepted).
+6. Worst-case strings on every screen: the task notes give the path of the sweep's contact sheet that shows them (Flutter and native: a test render), no separate screenshot; Flutter test and debug output contains no `overflowed` (`RenderFlex overflowed` is a defect, never accepted).
 7. Horizontal scrollers (chip rows, tabs, carousels, wide tables) swipe and draw no scrollbar on phones (also reported by `overflow-check.mjs`).
 8. No redundant instruction text (§4a).
 9. Touch targets: every control has a hit area of at least 44 × 44 px on the web (48 × 48 dp in Android-sized app screens and their designs); a smaller drawn control is padded or extended with a pseudo-element. Decided by `overflow-check.mjs --touch 44` (`--touch 48` for Android-sized screens and designs), which probes with `elementFromPoint`; Flutter and native per §6.
