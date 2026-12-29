@@ -1007,11 +1007,18 @@ class RunHeavyLoad(HeavyCase):
             works = False
         if not works:
             self.skipTest("no systemd user scope here")
+        # a file on tmpfs is held in RAM and rightly counts, so the page cache needs a folder on a disk
+        folders = [self.t, "/var/tmp", os.path.dirname(os.path.abspath(__file__))]
+        disk = next((folder for folder in folders if os.access(folder, os.W_OK) and out_of(
+            self.run_cmd(["stat", "-f", "-c", "%T", folder])).strip() not in ("", "tmpfs", "ramfs")), None)
+        if disk is None:
+            self.skipTest("no writable folder on a disk here")
         script = os.path.join(self.t, "job.py")
-        put(script, "import sys, time\nheld = bytearray(64 << 20)\nwith open(sys.argv[1], 'wb') as f:\n"
-                    "    for _ in range(300):\n        f.write(held[:1 << 20])\ntime.sleep(2)\n")
-        out = self.heavy([sys.executable, script, os.path.join(self.t, "big")], AI_DEV_TEAM_KEEP_CHILDREN=None,
-                         AI_DEV_TEAM_CGROUP_DIR=None)
+        # the file has no name, so nothing stays behind even when the job is killed
+        put(script, "import sys, tempfile, time\nheld = bytearray(64 << 20)\n"
+                    "with tempfile.TemporaryFile(dir=sys.argv[1]) as f:\n"
+                    "    for _ in range(300):\n        f.write(held[:1 << 20])\n    f.flush()\n    time.sleep(2)\n")
+        out = self.heavy([sys.executable, script, disk], AI_DEV_TEAM_KEEP_CHILDREN=None, AI_DEV_TEAM_CGROUP_DIR=None)
         self.assertEqual((out.returncode, err_of(out)), (0, ""), "no helper is taken for a leak of the command")
         peak = int(lines_of(self.log)[-1].split("\t")[7])
         self.assertTrue(64 <= peak < 200, "64 MB held, 300 MB in the page cache: %d" % peak)
