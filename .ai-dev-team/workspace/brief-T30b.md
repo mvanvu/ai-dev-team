@@ -1,0 +1,9 @@
+# T30b: leader-only COST items apart, five files shorter
+
+User's order (translated): "What is left, why not do all of it?" after: "condense the Markdown to its main ideas so the plugin's context does not bloat." Quality, security and evidence rules keep full strength.
+1. skills/dev-team/references/resource-budget.md (33.6 KB) is read by every developer, reviewer and qc. Move the items that only the leader follows (marked `(leader)`, and other parts only the leader uses) to a new skills/dev-team/references/leader-budget.md, word for word unless a pointer changes. IDs and numbers stay; in the old file a moved ID is named in one line in all ("COST-12, … : leader-budget.md"). An item both sides need stays, whole. Then: the registry and read instructions of rule-packs.md, pointers in all skills, agents and README, check_plugin (its COST count of 40 and its size limits must hold over both files) and whatever scripts or guard texts name the file: `grep -rn "resource-budget" skills agents tools hooks README.md .claude`. The leader's skill says when to read the new file. Texts in tools/team_tool/guard belong to another developer now: if one must change, write the exact line in your notes.
+2. Shorten by the method of brief-T29.md: skills/dev-team/references/{team-paths,device-preview,fable,request-research,test-scenarios}.md. Only real savings; already terse text stays.
+3. Audit findings on the UI and PWA references may reach you as a message; they join this build.
+Prove first: the list of items to move, each with who follows it (leader, developer, reviewer, qc), read from its text and not only from its mark.
+Checks: `python3 tools/check_plugin`, and the tests that cover check_plugin or the moved file if any. No commit, push or bump.
+Notes 04_dev_T30b.md: items moved, bytes before and after per file and per role (what a developer reads), check output, `## Rule compliance`, `## Self-review`. End with DONE T30b, at most 8 lines.
