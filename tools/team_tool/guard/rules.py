@@ -1215,6 +1215,151 @@ def e2e_lint_line(data, root):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# COST-36: heavy work held for a quiet machine
+
+MESSAGES = ("SendMessage", "ScheduleWakeup", "CronCreate")
+PROSE_NOTE = (".md", ".txt")
+# Claude Code's folder for a session's temporary files: briefs and notes are written there too
+SCRATCHPAD = Re(r"(?:^|/)claude-[^/]+/(?:[^/]+/)+scratchpad/")
+PROSE_PATH = Re(
+    r'''(?<=")[^"\n]+\.(?:md|txt)(?=")|(?<=')[^'\n]+\.(?:md|txt)(?=')'''
+    r'''|(?<![^\s'"=<>;|&()])[^\s'"=<>;|&()]+\.(?:md|txt)\b''')
+APPENDS = Re(r'''>>|\btee\s+(?:-\w+\s+)*(?:-a|--append)\b|\bopen\([^)\n]*['"]a''')
+PRINTED = Re(r'''\b(?:echo|printf)\s+(?:-[a-zA-Z]+\s+)*(?:'[^'\n]*'\s+)?(['"])((?:\\.|(?!\1).)*)\1''', 'S')
+HOLD_FIX = (
+    "The 90 % CPU/RAM gate of run-heavy.sh is the only reason to hold heavy work for the machine's sake: nobody "
+    "reserves the machine, declares a quiet period, asks another session to pause or waits for its measuring. Send "
+    "the command through $TEAM_BIN/run-heavy.sh now; it waits by itself when the machine is full. To measure, run "
+    "old and new alternately, several runs each, note the load beside the numbers and judge the comparison.")
+HOLD_REASON = (
+    "ai-dev-team guard (COST-36): this text reserves the machine or holds work until it is free: {words}. " + HOLD_FIX
+    + " Take the hold out and repeat the call. A real hold passes when its sentence names the reason: the gate (CPU or "
+    "RAM at 90 % or more, the `queue:` line, ALARM, swap pressure, a desktop the user calls slow), the one database or "
+    "stack both runs share, or the user's own order (`the user ordered it`, only when true).")
+HOLD_STOP_REASON = (
+    "ai-dev-team leader guard (COST-36): your message says heavy work is held for a quiet or free machine or for "
+    "another session's measuring: {words}. " + HOLD_FIX + " Queue the held work through run-heavy.sh now, tell the "
+    "agents or the session you asked to wait to go on, then end the turn. If the message only tells of the past or "
+    "nothing is held, end the turn again: the same words are sent back once.")
+HOLD_AGAIN = 3  # send-backs on stops the hook already sent back, until a 🏁 report goes out
+
+
+def strings_in(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from strings_in(item)
+
+
+def judged_note(path):
+    return path.endswith(PROSE_NOTE) and (
+        "$TEAM_WS" in path or "${TEAM_WS" in path or "/.ai-dev-team/workspace/" in "/" + path
+        or bool(SCRATCHPAD.search(path)))
+
+
+def holds_added(found, present):
+    """The holds of `found` without those the files had, each counted once per occurrence."""
+    left = list(found)
+    for hit in present if left else ():
+        if hit in left:
+            left.remove(hit)
+    return left
+
+
+def written_holds(command, data):
+    """The holds a shell command adds to the prose files of the workspace and the scratchpad."""
+    from .holds import holds
+    root = find_run_root(data)
+    assigned = dict({"TEAM_WS": rt.join(root, ".ai-dev-team/workspace")} if root else {}, **assignments(command))
+    into = [path for path in command_writes(command, cwd_or(data), assigned) if judged_note(path)]
+    named = [rt.join(cwd_or(data), fill_vars(path, assigned)) for path in PROSE_PATH.findall(command)]
+    coded = not into and inline_code_writes(command) and any(judged_note(path) for path in named)
+    lines, texts, shell_lines, i = command.splitlines(), [], [], 0
+    while i < len(lines):
+        heredoc = HEREDOC_START.search(lines[i])
+        shell_lines.append(lines[i])
+        i += 1
+        if heredoc:
+            start = i
+            while i < len(lines) and lines[i].strip() != heredoc[1]:
+                i += 1
+            texts.append(("\n".join(lines[start:i]), coded))
+    if coded:
+        texts = texts or [(command, True)]
+    elif into:
+        texts += [(m[2], False) for m in PRINTED.finditer(command)]
+        if IN_PLACE.search(command):
+            texts += [(text, False) for text in SED_REPLACEMENT.findall(command)]
+    else:
+        texts = [(text, False) for text, _ in note_text_of_command(command)]
+    found = [hit for text, code in texts for hit in holds(text, code=code)]
+    if not found or APPENDS.search(command if coded else "\n".join(shell_lines)):
+        return found
+    files = dict.fromkeys(into or [path for path in named if judged_note(path)])
+    return holds_added(found, [hit for path in files for hit in holds(note_prose(current_text(path), path))])
+
+
+def note_prose(text, path):
+    return "\n".join(line for line, above in marked_lines(text.splitlines(), path) if above is None)
+
+
+def held_words(data):
+    """COST-36: the words with which a call holds heavy work for a quiet machine. A file edit counts only the holds it
+    adds to those the file has."""
+    from .holds import holds
+    ti, tool = tool_input(data), data.get("tool_name")
+    if tool == "Workflow":
+        found = [hit for text in strings_in(ti.get("args")) for hit in holds(text)]
+        if not resumes_workflow(data):
+            script, path = str_or(ti.get("script"), ""), str_or(ti.get("scriptPath"), "")
+            if path:
+                script += "\n" + current_text(rt.abspath(rt.join(cwd_or(data), path)))
+            found += holds(script, code=True)
+        return found
+    if tool == "Agent" or tool in MESSAGES:
+        titles = [text for key in ("description", "summary", "reason") for text in strings_in(ti.get(key))]
+        texts = [text for key in ("prompt", "message") for text in strings_in(ti.get(key))]
+        return ([hit for text in texts for hit in holds(text, title=" ".join(titles))]
+                + [hit for text in titles for hit in holds(text)])
+    if tool == "Bash":
+        command = command_of(data)
+        if not any(word in command + cwd_or(data) for word in (".ai-dev-team", "TEAM_WS", "scratchpad")):
+            return []
+        return written_holds(command, data)
+    target = tool_target(data)
+    if tool not in EDITS or not target or not judged_note(target):
+        return []
+    current = current_text(target)
+    found = holds(note_prose(edited_text(data, current), target))
+    return holds_added(found, holds(note_prose(current, target)) if found else [])
+
+
+def hold_denial(data):
+    try:
+        found = held_words(data)
+    except Exception:
+        return None  # what this rule cannot read must not end the checks after it
+    return HOLD_REASON.format(words="; ".join(shown_line(hit[:120]) for hit in found[:3])) if found else None
+
+
+def hold_sent_back(data, transcript):
+    """The Stop reason for a leader's message that holds heavy work, once per hold: a status line repeats its hold
+    with another clock time. Else None."""
+    from zlib import crc32
+    from .holds import holds
+    marks = {"hold:%08x" % crc32("".join(c for c in hit if not c.isdigit()).encode("utf-8")): hit
+             for hit in holds(final_text(data, transcript), to_user=True)}
+    seen = read_blocks(data).split()
+    new = [mark for mark in marks if mark not in seen]
+    if not new or data.get("stop_hook_active") and not may_block(data, "hold-again", HOLD_AGAIN):
+        return None
+    if not all([may_block(data, mark, 1) for mark in new]):
+        return None
+    return HOLD_STOP_REASON.format(words="; ".join(shown_line(marks[mark][:120]) for mark in new[:3]))
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # note times, spawns, the team Chrome
 
 NOTE_FILES = ("02_tasks.md", "decisions.md")
@@ -1954,7 +2099,7 @@ def read_blocks(data):
 
 
 def may_block(data, check, most):
-    """Counts one more send-back of a 🏁 report by `check`; False when it has had `most` of them already."""
+    """Counts one more send-back of a turn's end by `check`; False when it has had `most` since the last 🏁 report."""
     stored = read_blocks(data)
     if stored.split().count(check) >= most:
         return False
@@ -2045,8 +2190,8 @@ def final_checks(data, root, transcript, out):
 
 
 def stop_check(data, out):
-    """Stop hook: the leader may not end a turn with agents running and no checkpoint armed, nor with a task in build
-    whose qc prepares nothing."""
+    """Stop hook: the leader may not end a turn with agents running and no checkpoint armed, with a task in build
+    whose qc prepares nothing, or with heavy work held for a quiet machine."""
     transcript = str_or(data.get("transcript_path"), "")
     if not transcript.endswith(".jsonl") or not leading_run(data, True):
         return
@@ -2055,15 +2200,24 @@ def stop_check(data, out):
     if not root or guard_off(root) or hotfix_active(data):
         return
     agents = running_work(data, transcript)
+    try:
+        held = hold_sent_back(data, transcript)
+    except Exception:
+        held = None
     if data.get("stop_hook_active"):
-        if not agents:
+        if held:
+            out.block(held)
+        elif not agents:
             final_checks(data, root, transcript, out)
         return
     if not agents:
+        if held:
+            out.block(held)
+            return
         if not final_checks(data, root, transcript, out) and handoff_nudge(data, transcript, out):
             keep_steps_for_hand_off(data, root, transcript)
         return
-    reasons = []
+    reasons = [held] if held else []
     if not checkpoint_armed(transcript):
         reasons.append("%s Running: %s." % (CHECKPOINT_REASON, join_names(agents, 6)))
     try:
@@ -2484,6 +2638,9 @@ def denial(data):
         return None
     if marker_touched(data):
         return MARKER_REASON
+    if data.get("tool_name") in MESSAGES:
+        judged = data.get("agent_id") or leading_run(data, True)
+        return hold_denial(data) if judged else None
     if data.get("agent_id"):
         return agent_denial(data, root)
     leads = leading_run(data, True)
@@ -2518,6 +2675,9 @@ def common_denial(data, root, agent, judged):
         board = second_board(data, root)
         if board:
             return BOARD_REASON.format(file=board, board=rt.join(dirname(board), "02_tasks.md"))
+        held = hold_denial(data)
+        if held:
+            return held
     if agent:
         if tool == "Bash" and retype_denied(data):
             return RETYPE_REASON
@@ -2564,7 +2724,7 @@ def agent_denial(data, root):
 def leader_denial(data, root):
     tool = data.get("tool_name")
     if tool in ("Agent", "Workflow"):
-        return spawn_denial(data, root)
+        return hold_denial(data) or spawn_denial(data, root)
     if tool == "Bash":
         if cd_denied(data):
             return CD_REASON

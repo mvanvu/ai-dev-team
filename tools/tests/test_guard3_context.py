@@ -206,7 +206,7 @@ class ContextLimitTest(gs.GuardCase):
         clear_env()
         for entry in hooks_matchers():
             names = entry.get("matcher", "*")
-            self.assertTrue(names != "*" and "SendMessage" not in names.split("|"), names)
+            self.assertNotEqual(names, "*")
 
     def test_clean_up_and_context_checks_hold_on_the_same_calls(self):
         tmp, lead = gs.sized_run("test-both", 270)

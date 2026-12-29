@@ -5,8 +5,8 @@ The hook reads one event from stdin and prints at most one decision; `rules.hand
 
 It holds a team session (the leader that loaded the dev-team skill, and its agents) to the rules a script can check:
 the leader's project-file writes, staging and spawns; the shared tree, detached commands and waits; what an edit adds
-to code, specs and team notes; the end-of-run steps before a final report. Each reason text names the rule, and the
-rules themselves live in the plugin's skills.
+to code, specs and team notes; heavy work held for a quiet machine; the end-of-run steps before a final
+report. Each reason text names the rule, and the rules themselves live in the plugin's skills.
 
 It judges every session in four things only: the account folders and the guard's own state files stay untouched,
 memory is written to the project's `.ai-dev-team/memory/`, the dev-team skill and team agents wait for a switched-on
@@ -19,7 +19,7 @@ error: the hook exits 0 with nothing on stderr whatever happens.
 import os
 import sys
 
-from . import notes, rt, rules, session as sessions, shell, tabs  # `session` is a function of it, see below
+from . import holds, notes, rt, rules, session as sessions, shell, tabs  # `session` is a function of it, see below
 from .rules import *  # noqa: F401,F403
 from .session import *  # noqa: F401,F403
 
@@ -119,6 +119,6 @@ def patterns():
     """(name, pattern) of every fixed pattern of the guard, for the test that all of them compile."""
     from ..snippets import HISTORY_COMMENT
     found = {"HISTORY_COMMENT": rt.Re(HISTORY_COMMENT)}
-    for module in (rt, shell, sessions, notes, tabs, rules):
+    for module in (rt, shell, sessions, notes, tabs, holds, rules):
         found.update((name, value) for name, value in vars(module).items() if isinstance(value, rt.Re))
     return list(found.items())

@@ -35,6 +35,7 @@ Every changed web screen is checked at **every width tier and every theme** the 
 ## 4. Waiting for queued work
 `BASE-14` and `COST-3`, and:
 - `run-heavy.sh` waits for its start by itself and prints why; a holder from another project is normal: note the wait, never work around the wrapper. Past `AI_DEV_TEAM_LOCK_WAIT` (exit 75) or on a full disk (exit 76; the leader runs `disk --fix`), report to the leader, no retry loop.
+- Never hold a run back yourself, or ask anyone to, because the machine looks busy or someone measures: queue it (guard). Your own speed figures come from alternating old and new, with the load beside them.
 - **Shared limits on a shared stack** (rate limiters, quotas, one-time tokens): use the test stack's reset (a test-only route or command); without one, qc agents that hit the same limited endpoint run one after the other. A 429 seen during a check is the environment, not a defect.
 
 ## 5. Feature sign-off
