@@ -33,6 +33,7 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 | T30a | The two open guard minors: a 🏁 line that describes the product, `Planned: T1, 3` | be | tools/team_tool/guard/**, tools/tests/test_guard*.py, .claude-plugin/plugin.json | T29 | the repository CLAUDE.md, D41 | done | 0 | 0 |
 | T30b | Leader-only COST items in a file of their own; shorten the five files left; fixes of the audit of the UI and PWA references | be | skills/**, agents/**, tools/check_plugin/**, README.md, .claude/CLAUDE.md | T29 | the repository CLAUDE.md, D42, D43 | done | 1 | 0 |
 | T31 | Remove THIRD-PARTY-NOTICES.md and the QR feature; the phone preview gives the address only | be | THIRD-PARTY-NOTICES.md, skills/project-profiling/references/**, skills/dev-team/**, README.md, .claude/CLAUDE.md, tools/** where they name QR | - | the repository CLAUDE.md | done | 1 | 0 |
+| T32 | Heavy work waits only on the 90 % gate: no reserved quiet machine, no asking another session to pause; guard check | be | skills/dev-team/SKILL.md, skills/dev-team/references/{leader-budget,resource-budget}.md, tools/team_tool/guard/rules.py, tools/tests/test_guard_team.py, hooks/hooks.json, .claude/CLAUDE.md, README.md | - | COST-36 | done | 2 | 0 |
 
 ## Notes
 - log: 172 earlier notes in 02_tasks-log.md (finished work, superseded resume and eta notes; read it only for the ETA basis or a question about past work)
@@ -89,3 +90,20 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 - 13:50 T31 round 1 DONE, DONE gate ok; the same reviewer re-checks the new diff.
 - 13:51 T31 re-check: APPROVED, six findings closed, one new minor listed in the digest. verdict gate ok. Uncommitted: the user was not asked for a commit or push yet.
 - 15:21 T31 commit and push to master approved by the user; version stays 1.0.112.
+- 17:17 T32 own row: user
+- 17:17 route: light tier
+- 17:17 T32 opened: the user ordered the fix now. Two sessions held their tests and measuring for each other for about two hours although the machine had room; the 90 % rule existed and was not followed. No commit or push asked.
+- 17:17 T32 single-verifier: one opus reviewer after DONE, as the repository CLAUDE.md asks; no app to walk.
+- 17:17 spawn T32: developer, model opus because the guard changes, effort medium, dev 1/8.
+- 17:17 T32 scope: the user wants the guard strict. Added to the brief: brief files and notes, ScheduleWakeup prompts, the Stop check, Vietnamese wordings.
+- 17:21 proposal on qc's e2e per batch and one total run on the same build (user, 17:20): critique by a reviewer, model opus because it judges conflicts between rules, verifiers 1/6. Nothing is built before the user answers; T32 goes on.
+- 17:24 the user extends the e2e proposal: the e2e build stays usable for a manual retest through a launcher command; test variables prepared beforehand in a git-ignored .env.test. Same reviewer critiques the extension; still waits for the user's answer on the whole proposal.
+- 17:25 e2e proposal final: proposal-e2e.md, waits for the user's yes.
+- 17:26 the user dropped the e2e proposal (proposal-e2e.md). Nothing waits on the user.
+- 17:26 T32 commit and push to master approved by the user. Order: DONE gate, opus review beside the whole suite, fixes, version 1.0.113 (the guard ships), commit, push, message to the other local sessions.
+- 17:35 T32 DONE, 122 guard tests ok by its report. Spawn T32 review: reviewer, model opus because hooks/ and the guard change, effort high, verifiers 1/6; the whole suite runs beside it in parts.
+- 17:38 T32 review (opus): CHANGES_REQUESTED, 4 major, 6 minor, verdict gate ok. T32 round 1/3 with all ten: a fresh developer, model opus because the guard changes, effort medium (the first one is at 217k); brief-T32-round1.md. dev 1/8.
+- 17:53 T32 round 1 DONE (replay of 138 calls: 46 refused, 0 missed, 0 wrongly refused by its report; version 1.0.113 set). The same reviewer re-checks, the whole suite runs on the final code.
+- 17:55 T32 re-check: CHANGES_REQUESTED, nine of ten closed, 1 new major (a stated gate reading or queue is refused), 4 minor. T32 round 2/3 to the same developer, model opus, although at 221k: a small edit in the file it just wrote, and the user waits. Guard suite 126 OK on the round 1 code.
+- 17:57 T32 round 2 DONE (15 red first, then green). The reviewer re-checks the diff; guard suite runs on it.
+- 17:59 T32 re-check round 2: APPROVED, two new minors listed in the digest; verdict gate ok. Suites on the final code: guard 126 OK; accounts, scripts and the rest 273 OK (1 skipped) on round 1, unchanged by round 2. T32 done; commit and push 1.0.113.
