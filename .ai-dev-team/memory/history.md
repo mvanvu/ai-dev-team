@@ -1,5 +1,11 @@
 # Finished batches
 
+- 2026-12-29 — Findings stay in their task, and the Markdown is shorter (T28, version 1.0.111; T29, no bump; workspace still in place)
+  Decisions in force: D41 findings are fixed on their task's row in one round, after it only blockers, high security findings and defects of the fix reopen it, the rest goes to one capped leftover batch; the guard refuses a developer for a row that is neither on the board's `Planned:` line nor has an `own row:` note; born rows past a quarter of the planned ones, or 1.5 times the first ETA, are told to the user and only serious rows open from then on; only a major or higher gives QC_FAIL; a hang-up report may list what is known and not built. D42 the Markdown keeps rules, limits, commands and exceptions only; check_plugin holds the new sizes.
+  Open for a later update: a `Planned:` range counts a split row such as T5a as planned; a late ID written onto that line gets past the guard; a report line that describes a waiting state of the product can be sent back once; the leader-only COST items could move to a file of their own (about 8 KB less for each agent).
+  To measure on the next run: born rows against planned ones, hand-overs per task, the leader's context at the first spawn.
+  Trap: /tmp can be tmpfs, where a written file is RAM.
+  Durations: 09:32 to 10:12 for T28, 09:51 to 10:20 for T29; one fix round each.
 - 2026-12-25 — Heavy commands start by live load, no computed slot count (T27, version 1.0.110; workspace still in place)
   Decisions in force: a heavy command waits only while CPU or projected RAM is over 90 % (AI_DEV_TEAM_MAX_LOAD); with nothing heavy running it always starts; starts are 10 s apart; its RAM need is the measured peak of its own last 5 runs plus 20 %, else build_gb, else 1.5 GB; a failed or killed run only raises that need; jobs keep about 2 GB of the memory cap each; AI_DEV_TEAM_SLOTS is an optional strict ceiling; heavy_min_free_gb is gone; the `slot n/m:` lines of --status keep their format, rule-checks.sh reads them before it deletes build output.
   Open for a later update: work of docker or a running Gradle daemon is not in a command's peak; macOS keeps the old formula (not run there); a session on an older version ignores the 10 s spacing; a new worktree or a changed file list has no recorded peak yet.

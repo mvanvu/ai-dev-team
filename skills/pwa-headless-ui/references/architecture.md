@@ -78,38 +78,8 @@ Rules:
 
 ## 3. Template provider
 
-**Vue 3**
-```ts
-// src/ui/template/provider.ts
-import { inject, type App, type InjectionKey, shallowRef, type ShallowRef } from 'vue'
-import type { UiTemplate } from './contract'
-
-const KEY: InjectionKey<ShallowRef<UiTemplate>> = Symbol('ui-template')
-
-export function createUi(initial: UiTemplate) {
-  const current = shallowRef(initial)
-  return {
-    current,
-    install(app: App) {
-      app.provide(KEY, current)
-      document.documentElement.dataset.template = initial.name
-    },
-    // Runtime switch: tokens follow the data attribute, recipes follow the ref.
-    use(t: UiTemplate) {
-      current.value = t
-      document.documentElement.dataset.template = t.name
-    },
-  }
-}
-
-export function useTemplate() {
-  const t = inject(KEY)
-  if (!t) throw new Error('UiTemplate not provided — call app.use(createUi(template))')
-  return t
-}
-```
-
-**React** differs only in the mechanism: `provider.tsx` holds a `createContext<UiTemplate | null>(null)`, a `UiProvider({ template, children })` that renders the context provider and sets `document.documentElement.dataset.template` in a `useEffect` on `template.name`, and a `useTemplate()` that reads the context and throws when it is missing.
+- **Vue 3** (`src/ui/template/provider.ts`): `createUi(initial)` returns `{ current: shallowRef(initial), install(app) { app.provide(KEY, current) }, use(t) }` with a typed `InjectionKey`; `install` and `use` set `document.documentElement.dataset.template` to the template name (tokens follow the attribute, recipes follow the ref). `useTemplate()` injects it and throws when it is missing.
+- **React** (`provider.tsx`): `createContext<UiTemplate | null>(null)`, a `UiProvider({ template, children })` that provides it and sets `dataset.template` in a `useEffect` on `template.name`, and `useTemplate()` that throws when the context is missing.
 
 ## 4. Core component example
 
@@ -142,14 +112,13 @@ const cls = computed(() => template.value.recipes.button({ variant: props.varian
 
 ## 4a. Pagination (`UiPagination`)
 
-Page numbers are never all rendered when the list is long. The control shows the first and last pages, the current page with its neighbors, and an ellipsis for each gap — e.g. `1 2 3 4 5 6 7 … 18 19 20` (page 1 of 20), `1 2 3 … 9 10 11 … 18 19 20` (page 10 of 20), `1 2 3 … 6 7 8 9 10 11 12` (page 12 of 12).
+Never render every page number of a long list. The control shows the first and last pages, the current page with its neighbors, and an ellipsis for each gap — e.g. `1 2 3 4 5 6 7 … 18 19 20` (page 1 of 20), `1 2 3 … 9 10 11 … 18 19 20` (page 10 of 20), `1 2 3 … 6 7 8 9 10 11 12` (page 12 of 12).
 
 ```ts
 // src/ui/core/pagination.ts
 export type PageItem = number | 'ellipsis-start' | 'ellipsis-end'
 
-// Keeps the item count constant while the current page moves, so the control
-// never changes width and the next/previous buttons stay under the pointer.
+// Item count stays constant as the current page moves, so next/previous do not shift.
 export function paginationRange(
   page: number, count: number, boundaryCount = 3, siblingCount = 1,
 ): PageItem[] {
@@ -186,53 +155,16 @@ export function paginationRange(
 - Defaults come from the template (`pagination: { boundaryCount, siblingCount, mobileBoundaryCount, mobileSiblingCount }` in `UiTemplate`) so a template can be denser or sparser; features pass only `page`, `pageCount` and `onPageChange`.
 - Markup: `<nav aria-label="Pagination">` with a list; the current page has `aria-current="page"`; previous/next buttons with labels, disabled at the ends; ellipses are non-interactive (`aria-hidden="true"`). Optionally, when `pageCount` > ~50, a "Go to page" input.
 - The current page lives in the URL (`?page=6`), so reload, share and back keep it; out-of-range values clamp to the last page.
-- Vue may render it with Reka UI's `Pagination` primitives (`PaginationRoot`, `PaginationList`, `PaginationEllipsis`) as long as the items come from `paginationRange()`; React renders the items directly (Radix and React Aria have no pagination primitive).
+- Vue may render it with Reka UI's `Pagination` primitives (`PaginationRoot`, `PaginationList`, `PaginationEllipsis`) as long as the items come from `paginationRange()`; React renders the items directly.
 - Unknown total (cursor pagination) → previous/next only, no page numbers. Mobile feeds prefer infinite scroll or "Load more" (`native-feel.md` §6); numbered pagination on mobile is for tables, search results and admin lists.
 - Tests: unit-test `paginationRange()` for count ≤ max items (no ellipsis), current at start, middle and end, a one-page gap (number, not ellipsis), and a constant item count while the page changes.
 
 ## 5. Template pack example
 
-```css
-/* src/templates/default/tokens.css */
-[data-template='default'] {
-  --color-bg: oklch(0.99 0 0);
-  --color-fg: oklch(0.21 0.02 260);
-  --color-primary: oklch(0.55 0.2 260);
-  --color-primary-fg: oklch(0.99 0 0);
-  --radius-control: 0.75rem;
-  --space-control-x: 1rem;
-  --font-sans: 'Inter', system-ui, sans-serif;
-}
-@media (prefers-color-scheme: dark) {
-  [data-template='default'] { --color-bg: oklch(0.18 0.02 260); --color-fg: oklch(0.96 0 0); }
-}
-```
-
-The variables are mapped into Tailwind v4 utilities once, for all templates, in `src/styles/app.css` (`@import 'tailwindcss'; @theme inline { --color-bg: var(--color-bg); … }`).
-
-```ts
-// src/templates/default/recipes/button.ts
-import { tv } from 'tailwind-variants'
-import type { UiRecipes } from '@/ui/template/contract'
-
-const button = tv({
-  base: 'inline-flex items-center justify-center gap-2 rounded-control font-medium min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50 disabled:pointer-events-none',
-  variants: {
-    variant: {
-      primary: 'bg-primary text-primary-fg',
-      secondary: 'bg-fg/5 text-fg',
-      ghost: 'bg-transparent text-fg hover:bg-fg/5',
-      danger: 'bg-red-600 text-white',
-    },
-    size: { sm: 'px-3 text-sm', md: 'px-4 text-base', lg: 'px-6 text-lg' },
-    block: { true: 'w-full' },
-  },
-})
-
-export const buttonRecipe: UiRecipes['button'] = (p) => button(p)
-```
-
-`src/templates/default/index.ts` imports `tokens.css` and exports a `UiTemplate` built from the recipes, shells and motion — typed, with no `as` cast, so the compiler checks completeness.
+- `tokens.css`: CSS variables under `[data-template='<name>']` (`--color-bg`, `--color-fg`, `--color-primary`, `--color-primary-fg`, `--radius-control`, `--space-control-x`, `--font-sans`), with a `prefers-color-scheme: dark` override.
+- The variables are mapped into Tailwind v4 utilities once, for all templates, in `src/styles/app.css` (`@import 'tailwindcss'; @theme inline { --color-bg: var(--color-bg); … }`).
+- `recipes/button.ts`: a `tv()` recipe (`tailwind-variants`) typed `UiRecipes['button']`, with `min-h-11`, a `focus-visible` outline, `disabled` styles and `variant` / `size` / `block` variants.
+- `index.ts` imports `tokens.css` and exports a `UiTemplate` built from recipes, shells and motion, typed with no `as` cast, so the compiler checks completeness.
 
 ## 6. Adaptive shells
 

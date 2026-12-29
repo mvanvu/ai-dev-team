@@ -1,6 +1,6 @@
 # Design gate: from request to an approved design
 
-A design is the user's first look at the work. It is kept basic: the UI spec (`$TEAM_WS/02_ui-spec.md`) with a wireframe per screen, shown in the chat and approved there before any screen is built. No visual design page, mockup or published page is drawn for approval. This file is the procedure for UI design mode and the `DESIGN` rule pack; the checks in §6 are the rules, the sections before them the steps.
+A design is kept basic: the UI spec (`$TEAM_WS/02_ui-spec.md`) with a wireframe per screen, approved in the chat before any screen is built; no visual design page, mockup or published page. This is the procedure for UI design mode and the `DESIGN` rule pack; §6 holds the rules, the earlier sections the steps.
 
 ## Contents
 1. Inventory first
@@ -45,14 +45,14 @@ For a new product, template or app (not a change to one screen), the leader show
 - **Contract from the design**: when the API the screens need does not exist yet, the fake adapter's interface is the draft API contract. After the user approves the screens, the leader turns it into the plan's contract, a reviewer checks it against the server-side rules the screens cannot show (pagination and limits, `LIFE`, `QUERY`, `ABUSE`, `SEC-n`), the user hears about any change it forces on the screens, and then the server tasks build it. When the API already exists, the fake adapter implements the existing contract and the screens adapt to it.
 
 ## 6. `DESIGN` checks
-1. **Inventory** — the product type, every page type and chrome region it needs, real content per screen and the visible assumptions were listed before drawing; the user confirmed the assumptions (and, for a new product, template or app, the whole list).
+1. **Inventory** — §1's list made before drawing; the user confirmed the assumptions (for a new product, template or app, the whole list).
 2. **Skills used** — `ai-dev-team:ui-ux-design` was loaded and `design-gate.md` and `authentic-design.md` were read; the notes name them.
-3. **Spec only** — the design is the UI spec with its wireframes, shown in the chat; no visual design page, mockup or published page was drawn for approval, and no design draft or mockup code went into the app's source tree (`rule-checks.sh stray-team-files`).
+3. **Spec only** — the design is the UI spec with wireframes, shown in the chat; no visual design page, mockup or published page for approval, no draft or mockup code in the app's source tree (`rule-checks.sh stray-team-files`).
 4. **Rules hold** — the design passes `REAL` and `EASE` and, for phone-sized screens, `COMPACT`; the developer's notes hold its self-check per §6.
-5. **Approved before build** — the user saw the wireframes before being asked, and no build task of the design's screens started before the board recorded `approved by user`; the build tasks' notes carry the UI spec path.
+5. **Approved before build** — the user saw the wireframes before being asked; no build task of the screens started before the board recorded `approved by user`; build tasks' notes carry the UI spec path.
 6. **One content set** — every design of one product draws from one content set (names, categories, items, amounts), built from the product's real data where it exists, recorded with the inventory and reused as the seed data.
 7. **Drawn in UI design mode** — the design came from a developer in UI design mode under this gate, never from the leader, inside brainstorming or as code injected into a running page.
 8. **Taste and platform** — the user's references and `design_taste` are followed; the palette meets `REAL-4`; native-app designs (Flutter, Swift / SwiftUI, Kotlin / Compose) follow the platform design system — Material 3 on Android, Cupertino / Human Interface on iOS, or an adaptive mix the user chose — with its components, density and touch sizes, and adaptive layouts for every `ui_sizes` tier; a layout that reads as a web page fails.
 9. **Licensed images and fonts** — photos and fonts came from the project, the user, or official open-licence sources with `CREDITS.md`; no scraping, no faked `User-Agent`, no bot-wall workarounds.
-10. **Screens on a fake adapter** — with a runnable frontend, the approved design was built in the project's frontend on a fake adapter before the wiring task, fakes of existing endpoints from captured answers.
+10. **Screens on a fake adapter** — with a runnable frontend, the approved design was built in it on a fake adapter before the wiring task (§5).
 11. **Terminal UIs stay in the terminal** — for a product that runs inside a terminal (a TUI, a CLI with screens), no browser page is made: when a design is needed, it is shown as ANSI renders `cat`-able in the user's terminal at the profile's sizes, or as the app's own snapshot output; a change to an existing TUI screen skips the design step — the developer builds it, design QA runs on the built app's snapshots, and the user sees the real build — unless the user asks for options first.

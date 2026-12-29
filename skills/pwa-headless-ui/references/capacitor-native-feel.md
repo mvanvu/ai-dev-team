@@ -15,8 +15,7 @@ Read this when the user chose **Capacitor wrapping the PWA**. Everything in `nat
 10. Checks before marking a task done
 
 ## 1. What makes a wrapped PWA feel non-native
-
-A white flash at launch (§2), a root that rubber-bands (§3), layout jumps when the keyboard opens (§4), Android back closing the app and no transitions on older WebViews (§5), stutter on cheap Android (§7, `native-feel.md` §12).
+White flash at launch (§2), rubber-banding root (§3), layout jumps on keyboard open (§4), Android back closing the app and no transitions on older WebViews (§5), stutter on cheap Android (§7, `native-feel.md` §12).
 
 ## 2. Launch: splash, shell, cache
 
@@ -46,12 +45,12 @@ const config: CapacitorConfig = {
 }
 ```
 
-- With `scrollEnabled: false` the app shell is fixed (`height: 100dvh; overflow: hidden`) and each page scrolls inside its own container (`overflow-y: auto; overscroll-behavior: contain`). This keeps top bars and bottom nav still, gives native momentum and bounce per page, and restores per-page scroll position on back.
+- With `scrollEnabled: false` the app shell is fixed (`height: 100dvh; overflow: hidden`) and each page scrolls inside its own container (`overflow-y: auto; overscroll-behavior: contain`). Top bars and bottom nav stay still and each page keeps its scroll position on back.
 - Inner scroll containers break the browser's "scroll focused input into view"; the keyboard handling in section 4 covers it.
 
 ## 4. Keyboard
 
-- Default to `Keyboard.resize: 'none'` and react to the keyboard yourself: on `keyboardWillShow` set `--keyboard-height` on `<html>` from `info.keyboardHeight`, animate the bottom bar / composer with `transform: translateY(calc(-1 * var(--keyboard-height)))`, add matching `padding-bottom` to the active scroll container, and `scrollIntoView({ block: 'center' })` the focused input. Reset on `keyboardWillHide`. This moves with the keyboard instead of reflowing the whole WebView.
+- Default to `Keyboard.resize: 'none'` and react to the keyboard yourself: on `keyboardWillShow` set `--keyboard-height` on `<html>` from `info.keyboardHeight`, animate the bottom bar / composer with `transform: translateY(calc(-1 * var(--keyboard-height)))`, add matching `padding-bottom` to the active scroll container, and `scrollIntoView({ block: 'center' })` the focused input. Reset on `keyboardWillHide`.
 - If a screen is form-heavy and the custom handling is not worth it, `resize: 'body'` is the simpler fallback; never `'native'` with a fixed shell (the whole WebView resizes and every layout reflows).
 - Hide the iOS accessory bar (`Keyboard.setAccessoryBarVisible({ isVisible: false })`) only when the form has its own next/done controls.
 - Input keyboard attributes: `native-feel.md` §8.
@@ -83,7 +82,7 @@ Prefer the platform's own UI where web emulation feels off, wrapped in `src/nati
 - Share sheet (`@capacitor/share`), haptics (`native-feel.md` §9), camera/photos (`@capacitor/camera`), biometric login, push notifications (`@capacitor/push-notifications`).
 - System alerts or action sheets (`@capacitor/dialog`, `@capacitor/action-sheet`) only where the UI spec asks for a system look; otherwise core components keep the template look.
 
-These also add the native value Apple expects under guideline 4.2 (`capacitor.md`).
+They add the native value Apple expects (guideline 4.2) (`capacitor.md`).
 
 ## 9. Profiling on devices
 

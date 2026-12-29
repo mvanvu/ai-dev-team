@@ -4,12 +4,12 @@ import re
 from common import read, walk
 
 BUDGETS = {
-    "skills/dev-team/SKILL.md": 72_000,
-    "skills/dev-team/references/rule-packs.md": 46_000,
+    "skills/dev-team/SKILL.md": 52_000,
+    "skills/dev-team/references/rule-packs.md": 38_500,
 }
 BUDGET_AGENT = 8_000
 BUDGET_SKILL = 20_000
-BUDGET_REFERENCE = 40_000
+BUDGET_REFERENCE = 35_000
 DESCRIPTION_MAX = 260
 SHARED_OK = (
     "applies only when the tools",

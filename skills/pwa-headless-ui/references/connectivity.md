@@ -22,9 +22,9 @@ One `ConnectivityService` (or provider/store) in the app shell owns this state; 
 
 ## 2. Detecting "really online"
 
-OS signals say a network interface is up, not that the internet works (captive portal, Wi-Fi without uplink, server down). Combine both:
-1. **OS signal** — fast trigger: `@capacitor/network` `networkStatusChange`, browser `online`/`offline` events, Flutter `connectivity_plus`, iOS `NWPathMonitor`, Android `ConnectivityManager.NetworkCallback`.
-2. **Reachability probe** — the truth: a small `GET /health` (or `HEAD`) to the app's own API with a 3–5s timeout and `cache: 'no-store'`. Online = probe succeeds. Also treat repeated network-level request failures from the API client as an "offline suspected" trigger for a probe.
+OS signals only say an interface is up (captive portal, no uplink, server down). Combine both:
+1. **OS signal** (fast trigger): `@capacitor/network` `networkStatusChange`, browser `online`/`offline` events, Flutter `connectivity_plus`, iOS `NWPathMonitor`, Android `ConnectivityManager.NetworkCallback`.
+2. **Reachability probe** (the truth): a small `GET /health` (or `HEAD`) to the app's own API with a 3–5s timeout and `cache: 'no-store'`. Online = probe succeeds. Also treat repeated network-level request failures from the API client as an "offline suspected" trigger for a probe.
 3. Debounce flapping: require the new state to hold ~1–2s before switching UI.
 
 `navigator.onLine === true` alone never means online.
@@ -32,7 +32,7 @@ OS signals say a network interface is up, not that the internet works (captive p
 ## 3. Offline UI
 
 - **Banner** (default): when the screen has cached data, keep it visible with a persistent offline banner below the top bar (above the safe area), and mark stale data ("Last updated 10:42").
-- **Offline screen**: when the screen has nothing to show (first load, uncached route, online-only feature such as payment or live chat), render the designed offline screen in place of the content: illustration/icon, message, **Retry** button, and a visible "Reconnecting…" indicator while probes run. It is a state of the current route, not a navigation, so back history stays intact and the route is restored automatically on reconnect.
+- **Offline screen**: when the screen has nothing to show (first load, uncached route, online-only feature such as payment or live chat), render the designed offline screen in place of the content: illustration/icon, message, **Retry** button, and a visible "Reconnecting…" indicator while probes run. A state of the current route, not a navigation; the route is restored on reconnect.
 - Online-only actions (submit payment, upload) are disabled with an explanation, or queued when the design marks them as queueable.
 - Announce changes to screen readers (`aria-live="polite"` / platform equivalents).
 - The UI spec gives every screen these `offline` and `reconnecting` states.
@@ -67,7 +67,7 @@ With `server.url`, losing the network before the PWA has loaded shows the bundle
 - Listen to `online` events and probe the PWA URL with backoff (section 5), plus a **Retry** button.
 - On success, `location.replace('<server.url>' + lastPath)` so the user lands back where they were (store the last path in `localStorage` from the app).
 - Inline styles and assets only; no network dependencies.
-Once the PWA has loaded once on iOS (App-Bound Domains) or Android, the service worker serves the shell offline and the in-app offline UI from section 3 takes over.
+After one load on iOS (App-Bound Domains) or Android, the service worker serves the shell offline and section 3 takes over.
 
 ## 8. Flutter
 
@@ -89,4 +89,4 @@ Once the PWA has loaded once on iOS (App-Bound Domains) or Android, the service 
 3. Wi-Fi connected without internet (or blocked API host) → app shows offline, not an endless spinner.
 4. Capacitor remote URL: cold start in airplane mode → bundled offline page; network back → app loads at the last path by itself.
 5. Browser: DevTools offline toggle / Playwright `context.setOffline(true|false)` for the PWA (requires a real rendering engine, not Lightpanda).
-6. A build that runs on a fake or demo data adapter exposes development-only switches in that adapter for the states qc must walk — offline, a server refusal of a queued action, a slow or timed-out answer — reachable from the build (a URL query or debug menu, compiled out of release builds), so offline and refusal flows are walked on the build and not only proven by widget renders.
+6. A build that runs on a fake or demo data adapter exposes development-only switches in that adapter for the states qc must walk — offline, a server refusal of a queued action, a slow or timed-out answer — reachable from the build (a URL query or debug menu, compiled out of release builds), so these flows are walked on the build, not only proven by widget renders.

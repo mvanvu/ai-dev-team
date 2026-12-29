@@ -5,7 +5,7 @@ description: "Writes a web/mobile UI spec (flows, screens with all states, token
 
 # UI/UX design
 
-The UI spec removes visual guesswork from implementation. A developer should be able to build every screen state from it without asking.
+A developer should be able to build every screen state from the UI spec without asking.
 
 ## Procedure
 In UI design mode follow `references/design-gate.md` (pack `DESIGN`) around these steps: inventory first, the design kept to the UI spec with wireframes, approved by the user in the chat.

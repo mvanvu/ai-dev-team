@@ -4,7 +4,7 @@
 1. **List page** — the resource's page (`/products`), with row actions and bulk actions.
 2. **Picker** — an input that selects records of that resource (in a form or a filter of another list). Clicking it opens a modal containing the same list component; the user picks **one or many** depending on the input's props.
 
-There is never a second, simplified list for picking: filters, columns and fixes are written once.
+Never write a second, simplified list for picking.
 
 ## Contents
 1. Building blocks
@@ -21,7 +21,7 @@ There is never a second, simplified list for picking: filters, columns and fixes
 
 | Layer | Piece | Role |
 |---|---|---|
-| Core (`src/ui/core/`) | `UiDataList` | Generic list shell: filter bar slot, column chooser, table (cards on mobile), selection, `UiPagination`, states. Built on TanStack Table (`@tanstack/vue-table` / `@tanstack/react-table`) for column visibility, row selection and manual sorting — wrapped here, never imported by features |
+| Core (`src/ui/core/`) | `UiDataList` | Generic list shell: filter bar slot, column chooser, table (cards on mobile), selection, `UiPagination`, states. Built on TanStack Table (`@tanstack/vue-table` / `@tanstack/react-table`) for column visibility, row selection and manual sorting, never imported by features |
 | Core | `UiPickerInput` | Input that shows the selected value(s) and opens `UiDialog` (sheet below `md`) with the list inside |
 | Core | `useListQuery()` | Filters, search, sort, page and page size; URL query (history state) when `syncUrl`, memory otherwise — never localStorage (section 5) |
 | Core | `useColumnVisibility()` | Hidden columns per list in localStorage (section 3) |
@@ -58,16 +58,16 @@ interface ResourceListProps<Row> {
 - **Actions before ID**: one icon button (`⋮` / more icon, `aria-label="Actions"`) that opens a menu of row actions; the menu hides actions the user may not run. The column exists only when something can appear in it: on the page when there are row actions, in a single-select picker for the **Choose** button; otherwise it is omitted (no empty "Actions" column).
 - **Always-visible columns**: columns marked `alwaysVisible` — the identifying ones such as title, name, description — plus selection and actions cannot be hidden and are not listed as toggleable in the column chooser.
 - **Column chooser**: a columns button in the filter bar opens a checklist of toggleable columns with "Reset columns". Visibility is saved in localStorage per list:
-  - key `list-columns:v1:<host>:<listKey>`, value = array of **hidden** column ids, so new columns appear with their default visibility;
-  - unknown ids are ignored; reads/writes are wrapped in try/catch and fall back to defaults (private mode, blocked storage);
-  - the picker uses its own key (`<listKey>:picker`) with narrower defaults, since the modal has less width than the page.
+  - key `list-columns:v1:<host>:<listKey>`, value = array of **hidden** column ids (new columns get default visibility);
+  - unknown ids are ignored; reads/writes are wrapped in try/catch and fall back to defaults (private mode);
+  - the picker uses its own key (`<listKey>:picker`) with narrower defaults.
 - Columns declare `id`, `header`, `cell`, `alwaysVisible?`, `defaultHidden?`, `sortKey?` (API field name; only these are sortable), `minWidth?`, `mobile: 'title' | 'subtitle' | 'meta' | 'hidden'` for the card layout.
 
 ## 4. Filter bar, sorting, pagination
 
 - Soft-deleting resources have the status select of `record-lifecycle.md` §6.
 - Filter bar: search input (debounced ~300ms, grows to fill), **Filters** button opening a menu/sheet with the resource's filter fields (label shows the single active value or a count), **Reset filters** (only when something is set), **Reload**, **Columns**.
-- Filter fields that select records of another resource use that resource's picker (`<Resource>Picker multiple`) — the same pattern recursively.
+- Filter fields that select records of another resource use that resource's picker (`<Resource>Picker multiple`).
 - Sorting is server-side: clicking a sortable header sets `order` (e.g. `name asc`); the table never re-sorts the current page locally.
 - Pagination: `UiPagination` with the truncated range (`architecture.md` §4a), page-size selector (e.g. 10 / 25 / 50 / 100, capped by the API's maximum), total count ("1–25 of 342"). Changing filters, search or page size resets to page 1. A page past the end after a delete clamps to the last page.
 
@@ -75,9 +75,9 @@ interface ResourceListProps<Row> {
 
 `useListQuery(defaults, { syncUrl })`:
 - **Filters are never saved to localStorage** (or sessionStorage / IndexedDB); the URL query is their only home on a page. Column visibility is the only list preference kept in localStorage (section 3).
-- **Page (`syncUrl: true`)**: filters, search, order, page and page size are read from and written to the URL query params through the router's history (`router.replace` / `history.replaceState`), so the current view is a shareable link, survives reload, and is restored when the user comes back to the list with Back from a detail page. Using `replace` keeps typing and paging from piling up history entries.
+- **Page (`syncUrl: true`)**: filters, search, order, page and page size are read from and written to the URL query params through the router's history (`router.replace` / `history.replaceState`), so the current view is a shareable link, survives reload, and is restored when the user comes back to the list with Back from a detail page. Use `replace` (no history pile-up).
 - Only non-default values are written (`?status=active&page=3`, no `?page=1`); unknown or invalid params fall back to defaults and are dropped from the URL.
-- Opening the list from the menu (no query) shows the defaults — the previous session's filters are not brought back.
+- Opening the list from the menu (no query) shows the defaults.
 - **Picker (`syncUrl: false`)**: everything stays in memory; opening a picker must never change the page's URL. Each opening starts from defaults + `fixedFilters`.
 - One state change → one request; in-flight requests are cancelled when the query changes (AbortController / TanStack Query keys).
 
@@ -96,7 +96,7 @@ interface ResourcePickerProps<Row> {
 }
 ```
 
-- **Input**: shows the selected record's label (single) or chips (multiple, "+N" when they overflow), a clear button, and opens the modal on click, Enter or Space. It is a button-like control with `aria-haspopup="dialog"`, not a free-text field.
+- **Input**: shows the selected record's label (single) or chips (multiple, "+N" when they overflow), a clear button, and opens the modal on click, Enter or Space. A button-like control with `aria-haspopup="dialog"`, not a text field.
 - **Labels for ids**: when the value holds ids without rows (from the URL or a saved form), the input fetches labels with `GET /<resource>?ids=1,2,3` and caches them.
 - **Modal**: `UiDialog` (full-screen sheet below `md`) with a title ("Choose product"), the `<Resource>List` in picker mode, and:
   - **single**: clicking a row (or its **Choose** button) emits the value and closes the modal;
@@ -106,7 +106,7 @@ interface ResourcePickerProps<Row> {
 
 ## 6a. Row actions and bulk actions
 
-Row actions (the `⋮` menu), the active switch and the bulk bar follow `ai-dev-team:technical-design` → `references/record-lifecycle.md` (§2–§9: which actions appear where — Activate/Deactivate is the switch, never a row-menu item — permissions returned by the server, confirmations and undo, batch endpoint, partial failure, selection clearing). This file does not restate them.
+Row actions (the `⋮` menu), the active switch and the bulk bar follow `ai-dev-team:technical-design` → `references/record-lifecycle.md` (§2–§9: which actions appear where — Activate/Deactivate is the switch, never a row-menu item — permissions returned by the server, confirmations and undo, batch endpoint, partial failure, selection clearing).
 - `UiDataList` provides the selection, the bulk bar shell and a `useBulkActions()` runner (one batch request, per-row result summary; the per-row fallback of record-lifecycle §9 when no batch endpoint exists); the page supplies the actions.
 
 ## 7. Screen states and mobile layout

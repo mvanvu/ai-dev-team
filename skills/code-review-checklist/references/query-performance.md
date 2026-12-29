@@ -2,7 +2,7 @@
 
 **Rule:** the number of database queries and network requests a piece of code makes must not grow with the number of rows it handles. Loading a page of 50 records costs the same number of queries as loading a page of 5.
 
-Applies to backend data access (ORM, query builder, raw SQL, GraphQL resolvers, serializers, background jobs) and to clients (web and mobile) that fetch data per row.
+Applies to backend data access (ORM, query builder, raw SQL, GraphQL resolvers, serializers, background jobs) and to web and mobile clients fetching per row.
 
 ## Contents
 1. What N+1 looks like

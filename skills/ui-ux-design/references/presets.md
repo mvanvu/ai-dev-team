@@ -1,6 +1,6 @@
 # Style presets
 
-A preset is a fast, checked starting point for a template: its structure and neutral scale are fixed, its brand colours and type families are examples the product replaces. It is used for a new product or template, and for an existing template only when the user asks to restyle it; otherwise the existing template and its tokens win. The user's `design_taste` and references win over any preset value.
+A preset is a checked starting point for a template: structure and neutral scale fixed, brand colours and type families are examples to replace. It is used for a new product or template, and for an existing template only when the user asks to restyle it; otherwise the existing template and its tokens win. The user's `design_taste` and references win over any preset value.
 
 ## Contents
 1. How to use a preset

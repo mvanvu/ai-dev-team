@@ -6,10 +6,10 @@ description: "Mobile-first Vue 3 / React PWA on headless core components with sw
 # PWA + headless UI + Capacitor
 
 ## When this applies
-The three-layer architecture below is required for new Vue/React frontends and for projects whose profile records `frontend_arch: headless-core`. An existing frontend on another architecture or framework (Angular, Svelte, server-rendered templates, a component kit) keeps its own conventions; the cross-platform rules here (compact layout, connectivity, pull to refresh, native feel, lists, PWA, mobile platform choice) still apply where their rule packs are assigned.
+The three-layer architecture is required for new Vue/React frontends and for projects whose profile records `frontend_arch: headless-core`. An existing frontend on another architecture or framework (Angular, Svelte, server-rendered templates, a component kit) keeps its own conventions; the cross-platform rules here (compact layout, connectivity, pull to refresh, native feel, lists, PWA, mobile platform choice) still apply where their rule packs are assigned.
 
 ## Goal of the architecture
-One codebase → responsive PWA (mobile-first, desktop-ready) → a mobile app on the platform the user chose (`references/mobile-options.md`). The look is a **replaceable template pack**: changing or adding a template must not touch any core or feature component.
+One codebase → responsive PWA (mobile-first, desktop-ready) → a mobile app on the platform the user chose (`references/mobile-options.md`). The look is a replaceable template pack: changing or adding one must not touch any core or feature component.
 
 ## The three layers
 

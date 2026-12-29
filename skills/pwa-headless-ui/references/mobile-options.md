@@ -1,6 +1,6 @@
 # Mobile app platform options
 
-Whenever a request needs an iOS/Android app and the platform is not already fixed, the user chooses between three options. Never pick one silently.
+When a request needs an iOS/Android app and the platform is not fixed, the user chooses among three options. Never pick silently.
 
 ## When to ask
 - Ask: greenfield with a mobile app, adding a mobile app to a web-only project, or a request that explicitly reopens the platform choice ("should we go native?").

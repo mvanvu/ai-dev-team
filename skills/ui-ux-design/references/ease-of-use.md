@@ -1,6 +1,6 @@
 # Ease of use first
 
-**Rule:** the best design is the one users finish their work with fastest and with the fewest mistakes. Looks matter, but when ease of use and looks pull apart, ease of use wins. This file is the `EASE` rule pack, used by UI design mode, every task that builds or changes a screen, and design QA.
+**Rule:** the best design is the one users finish their work with fastest and with the fewest mistakes. When ease of use and looks conflict, ease wins. This file is the `EASE` rule pack, used by UI design mode, every task that builds or changes a screen, and design QA.
 
 ## Contents
 1. Main tasks

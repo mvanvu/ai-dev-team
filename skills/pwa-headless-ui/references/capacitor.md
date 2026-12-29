@@ -1,11 +1,11 @@
 # Capacitor wrapping the PWA's HTTPS URL
 
-For launch, scrolling, keyboard, back-button and performance tuning inside the WebView, also read `capacitor-native-feel.md`.
+WebView tuning (launch, scrolling, keyboard, back button, performance): `capacitor-native-feel.md`.
 
 ## Risks to report to the user (once, with mitigations)
-1. **Capacitor documents `server.url` as intended for live reload**, not production. It works, but it is outside the officially recommended path. Mitigation: keep a bundled offline/error page (`webDir` + `server.errorPath`), test on real devices each release.
+1. **Capacitor documents `server.url` as intended for live reload**, not production. It works but is unofficial. Mitigation: keep a bundled offline/error page (`webDir` + `server.errorPath`), test on real devices each release.
 2. **App Store guideline 4.2 (minimum functionality)**: Apple may reject apps that are only a website in a wrapper. Mitigation: add native value (`capacitor-native-feel.md` §8) and deep links (below).
-3. **Web/native version skew**: the web deploys instantly, the native binary does not. New web code calling a plugin that the installed binary lacks will fail. Mitigation: guard every plugin call with `Capacitor.isPluginAvailable('Name')` and degrade gracefully.
+3. **Web/native version skew**: the web deploys instantly, the native binary does not. Web code calling a plugin the installed binary lacks fails. Mitigation: guard every plugin call with `Capacitor.isPluginAvailable('Name')` and degrade gracefully.
 4. **iOS service workers in WKWebView** only work with App-Bound Domains enabled (below). Without it the PWA runs but has no SW caching/offline inside the iOS app.
 
 If the user prefers lower risk, offer the alternative: bundle the built PWA into `webDir` (standard Capacitor) and ship web updates via a live-update service. Let the user decide.

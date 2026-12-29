@@ -1,6 +1,6 @@
 # Pull to refresh
 
-**Rule:** every screen that shows server data in a vertically scrolling list or feed supports pull to refresh — in the native app (Capacitor, Flutter, native) and the installed PWA (`display-mode: standalone`). In an ordinary phone browser tab the app adds no custom control and does not override overscroll: the browser's own pull to refresh stays. It looks and feels like the platform's own control, refreshes only what the user is looking at, and never fights another gesture.
+**Rule:** every screen that shows server data in a vertically scrolling list or feed supports pull to refresh — in the native app (Capacitor, Flutter, native) and the installed PWA (`display-mode: standalone`). In an ordinary phone browser tab the app adds no custom control and does not override overscroll: the browser's own pull to refresh stays. It looks like the platform's control, refreshes only what the user is looking at, and never fights another gesture.
 
 ## Contents
 1. Behavior contract
@@ -13,12 +13,11 @@
 8. Checks
 
 ## 1. Behavior contract
-- Available only while the list is scrolled to the very top. Pulling down then shows a circular, platform-style indicator.
-- The indicator follows the finger with resistance (it moves less than the finger) and its arc / rotation grows with the pull distance, so the user sees how close they are to triggering.
-- Trigger threshold: **64–72px** of indicator travel. Crossing it gives one light haptic (`PTR-3`, `native-feel.md` §9). Pulling back above the threshold before release cancels without refreshing.
-- On release past the threshold: the indicator settles at its resting position and spins until the refresh finishes, then animates away. On release before the threshold: it springs back, nothing is fetched.
-- The current content stays on screen during the refresh — no skeleton, no blank list, no spinner replacing the list.
-- On failure the old content stays and a toast explains the error (with Retry when it makes sense). On success nothing extra is shown beyond the updated data.
+- Available only while the list is at the very top; pulling down shows a circular, platform-style indicator that follows the finger with resistance, its arc / rotation growing with the pull.
+- Trigger threshold: **64–72px** of indicator travel; crossing it gives one light haptic (`PTR-3`, `native-feel.md` §9). Pulling back above it before release cancels.
+- Release past the threshold: the indicator settles at its resting position and spins until the refresh finishes. Release before it: spring back, no fetch.
+- Current content stays on screen during the refresh (no skeleton, blank list or replacing spinner).
+- On failure the old content stays and a toast explains (with Retry when useful); on success nothing extra is shown.
 
 ## 2. Gesture rules
 1. Start only when the scroll container's `scrollTop` is 0 (or within 1px) at touch start **and** the first movement is downward.
@@ -38,14 +37,14 @@
 ## 4. Conflicts to prevent
 1. **Browser and WebView native refresh off — in the installed PWA and the native shell only.** Chrome on Android (the browser and installed PWAs) reloads the whole page on overscroll at the top, and an Android WebView host may add its own native `SwipeRefreshLayout`; there the app's own control replaces that: set `overscroll-behavior-y: none` on `html, body` (scoped as in `native-feel.md` §8: `display-mode: standalone` or the native-shell marker) and `contain` on the scroll container that owns the gesture. In Capacitor, also make sure no native `SwipeRefreshLayout` wraps the WebView. In an ordinary browser tab neither is set and the browser's reload stays.
 2. **Horizontal gestures win their axis.** Tab swiping, carousels and row swipe actions keep working; the direction lock in §2 item 2 decides per touch.
-3. **Not while a modal, sheet, dialog, popover or menu is open**, and not while any text input, textarea, select or contenteditable has focus (the keyboard is up and a downward drag means "scroll / dismiss keyboard").
+3. **Not while a modal, sheet, dialog, popover or menu is open**, and not while any text input, textarea, select or contenteditable has focus (a downward drag then scrolls or dismisses the keyboard).
 4. **Not inside nested scrollers** that are not at their own top; only the screen's main list owns the gesture.
 5. **No conflict with system gestures**: iOS edge swipe back and the Android back gesture take precedence at the screen edges.
 
 ## 5. Web / PWA / Capacitor (Vue, React)
 - One core component, `UiPullToRefresh`, wraps the screen's scroll container: props `onRefresh: () => Promise<unknown>` and `disabled`; it reads the threshold, spinner and motion values from the template, and calls `haptics.impact('light')` (`native-feel.md` §9) when crossing the threshold.
 - It is active only in the installed PWA (`matchMedia('(display-mode: standalone)')`) and the native shell; in an ordinary browser tab it renders its children untouched and the browser's own pull to refresh works.
-- It renders a platform-style indicator from the template (Material circular indicator on Android, iOS-style activity indicator on iOS, chosen by the platform helper), not a custom brand animation.
+- It renders a platform-style indicator from the template (Material circular indicator on Android, iOS-style activity indicator on iOS, chosen by the platform helper).
 - It disables itself automatically when the overlay stack is not empty or `document.activeElement` is an editable element; features can add `disabled` for their own cases.
 - Gesture tracking: with `touch-action: pan-y` the browser owns vertical panning and sends `pointercancel` once it starts, so pointer events alone cannot follow a downward drag at the top. This component is the one allowed exception to the pointer-events rule in `native-feel.md` §4: it registers non-passive `touchstart`/`touchmove` listeners on its container, and calls `preventDefault()` on `touchmove` only while the direction is locked vertical, `scrollTop` is 0 and the movement is downward; in every other case the touch is left to the native scroll, and it stops handling as soon as the direction lock says horizontal.
 - The scoped `html, body { overscroll-behavior-y: none; }` belongs in the template base styles (`native-feel.md` §8); in the same modes the scroll container gets `overscroll-behavior-y: contain`.

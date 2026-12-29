@@ -1,6 +1,6 @@
 # Record lifecycle: active, inactive, trash — for single rows and bulk actions
 
-**Scope is a design decision, made per entity.** The lifecycle applies by default to user-managed master data — customers, products, staff, categories, suppliers and the like. It does not apply to child / line rows (order lines, addresses owned by a parent), join tables, settings, audit and event logs, messages, or data governed by erasure or retention rules. The design lists, for every entity it adds or changes, whether the lifecycle applies (full, trash only, active only, or none); when the request did not say, it records an open question with "lifecycle" as the proposed default for master data. The same rules govern an action on **one row** (toggle, row menu) and on **many rows** (bulk bar) — a bulk action is the single-row action applied to each selected row, never a different code path with looser rules.
+**Scope is decided per entity in the design.** The lifecycle applies by default to user-managed master data — customers, products, staff, categories, suppliers and the like. It does not apply to child / line rows (order lines, addresses owned by a parent), join tables, settings, audit and event logs, messages, or data governed by erasure or retention rules. The design lists, for every entity it adds or changes, whether the lifecycle applies (full, trash only, active only, or none); when the request did not say, it records an open question with "lifecycle" as the proposed default for master data. An action on **many rows** (bulk bar) follows the same rules as on **one row** (toggle, row menu), never a looser code path.
 
 ## Contents
 1. Status model
@@ -23,8 +23,8 @@
 
 ## 2. Moving to the trash (soft delete)
 
-- The action, its confirmation title and its button say **"Move to trash"**, never "Delete" — nothing is destroyed; it sets `deletedAt` and `deletedBy`.
-- **No confirmation question** — the action is reversible. It runs at once and the toast says "Moved to the trash" with an **Undo** action (Undo restores it as it was, including `active`). No explanation of soft-delete mechanics; the trash filter shows where it went.
+- The action, its confirmation title and its button say **"Move to trash"**, never "Delete"; it sets `deletedAt` and `deletedBy`.
+- **No confirmation question**. It runs at once and the toast says "Moved to the trash" with an **Undo** action (Undo restores it as it was, including `active`). No explanation of soft-delete mechanics.
 - One rule for every confirmation in the app: reversible actions (move to trash, deactivate) run immediately with an undo toast; irreversible ones (delete permanently, hard delete on a table without trash) ask for confirmation with a warning (section 5).
 - A trashed row takes no edit and no second soft delete: the server returns no edit or move-to-trash permission for it.
 
@@ -40,8 +40,8 @@ Every lifecycle action is guarded by a permission: view the trash, restore, dele
 `POST /<entities>/:id/restore`:
 - requires the restore and view-trash permissions, and **only a trashed row** (`400 NOT_IN_TRASH` otherwise);
 - clears `deletedAt` **and** `deletedBy`; writes `updatedBy`;
-- sets `active = false` where the column exists — restoring undoes the delete, not the decision to enable the record; someone turns it on deliberately afterwards.
-- UI: offered when the server returns the restore permission for the row, **no confirmation** (nothing is lost); the toast says the record came back inactive.
+- sets `active = false` where the column exists; someone turns it on afterwards.
+- UI: offered when the server returns the restore permission for the row, **no confirmation**; the toast says the record came back inactive.
 
 ## 5. Delete permanently (purge)
 
@@ -69,7 +69,7 @@ The frontend keeps one `status` value (`active | inactive | trash`) in the list 
 - The `active` column is a **switch**, saved on click without confirmation: `PATCH /<entities>/:id { active }` → toast naming the result (with Undo after a deactivation) → list reloads.
 - Enabled only when the server returns the edit permission for the row and nothing else would be refused (e.g. one's own account, a root/owner record); a disabled switch has a tooltip saying why.
 - In the trash view the column shows a "Trash" chip instead of the switch; in a picker it shows a status chip (choosing is not the place to change status).
-- Activate/Deactivate is not repeated in the row's actions menu — the switch is that action.
+- Activate/Deactivate is not repeated in the row's actions menu.
 
 ## 8. Permissions returned by the server
 

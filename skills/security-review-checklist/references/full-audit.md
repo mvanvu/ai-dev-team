@@ -5,7 +5,7 @@ For "audit / pen-test the codebase", a full or end-to-end security review, or an
 ## 1. Rules of engagement
 - State the scope first (repo, paths, subsystem, diff) and the depth. Anything not examined is `out_of_scope`, never "fine"; a scoped pass is reported as partial coverage.
 - Target source is read-only. Target code runs only isolated: no external network, dummy users, data and secrets, writes in a scratch folder, bounded time, no installs or downloads. Nothing live, shared or third-party is probed, loaded, fuzzed or scanned.
-- Prove a defect with the smallest effect that shows it (a wrong return value, a dummy record read across tenants). Without isolation, do not run it: `needs_validation` with a safe plan.
+- Prove a defect with the smallest effect (a wrong return value, a dummy cross-tenant read). Without isolation, do not run it: `needs_validation` with a safe plan.
 
 ## 2. What counts
 A finding names who (the lower-trust principal), what they send or do, the control that fails, the boundary crossed, whose data or resource is hit, and the result. Not findings: a missing best practice with no victim (a hardening note), self-impact or intended same-user power, a guessed deployment behaviour, a crash with no stated damage. Never inflate (a crash is not code execution); one root cause is one record.
