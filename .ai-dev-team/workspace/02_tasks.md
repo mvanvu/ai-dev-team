@@ -36,29 +36,11 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 | T32 | Heavy work waits only on the 90 % gate: no reserved quiet machine, no asking another session to pause; guard check | be | skills/dev-team/SKILL.md, skills/dev-team/references/{leader-budget,resource-budget}.md, tools/team_tool/guard/rules.py, tools/tests/test_guard_team.py, hooks/hooks.json, .claude/CLAUDE.md, README.md | - | COST-36 | done | 2 | 0 |
 
 ## Notes
-- log: 172 earlier notes in 02_tasks-log.md (finished work, superseded resume and eta notes; read it only for the ETA basis or a question about past work)
+- log: 190 earlier notes in 02_tasks-log.md (finished work, superseded resume and eta notes; read it only for the ETA basis or a question about past work)
 - 22:50 held for user: the credential matter of D12 (D12)
 - 05:58 phase0: paths ✓ · upstream ✓ (fetched, 3 ahead, not pushed) · plugin ✓ (1.0.106 current) · stack n-a · caps 3 developers, 4 verifiers, 2 slots (8 threads, 11 GB available, 77 GB disk) · no profile (the plugin itself, commands in .claude/CLAUDE.md)
 - 05:58 held for user: the push of 1.0.107 (three local commits); one account needs /login
 - eta: ~09:00 (review of the guard's quick pass and T16 side by side until 08:35, whole suite and last review 08:55)
-- 09:53 T28 text part DONE (check_plugin ok). The same reviewer (104k) reads it now; its findings join round 1. verifiers 1/6, dev 1/8 (round 1).
-- 09:55 T28 review of the text (opus): 4 major, 8 minor, verdict gate ✓; they join round 1, same text developer resumed (~200k, twelve small edits). Ruling: majors found after the batch get grouped rows with the reason leftover, review and qc, and the growth brake never holds back a major the run caused.
-- 10:01 T28 round 1 DONE (code and text). Same reviewer re-checks; whole suite runs beside it on the final code.
-- 10:02 T28 review round 1: APPROVED (22 findings closed), 2 minors listed: a 🏁 line that describes a product's waiting state can be sent back (reword it); `Planned: T1, 3` refuses T3 (the deny text says how to write it). verdict gate ✓. Committed; the push waits for the suite.
-- 10:02 spawn T29b in two parts, files disjoint: b1 dev-team SKILL.md with the leader's small references, b2 rule-packs, resource-budget, gates and the role skills. Two developers, model opus because every rule must keep its meaning, effort medium, dev 2/8, disk 154 GB.
-- 10:09 T28 whole suite: 372 tests in 450 s, 1 failure, 1 skipped. The failure repeats: a test of run-heavy.sh writes 300 MB to /tmp, which is tmpfs on this machine and so real RAM; the script measures right. QP 1/2: same developer (180k) moves the test's file to a disk and sets the version 1.0.111; the leader reads the diff and runs the class, then the push.
-- 10:10 T29b1 handed back at ~200k: dev-team SKILL.md 72 KB to 50 KB, plan-phases, hang-up, other-systems, hangs-up shorter; moments moved to references. Accepted at 50 KB; the five files left (team-paths, device-preview, fable, request-research, test-scenarios) are read rarely and stay as they are, no new agent.
-- 10:10 spawn review of T29b1 and T29a: reviewer, model opus because lost meaning in rules is the risk, effort high, verifiers 1/6, disk 154 GB; T29b2 goes to the same reviewer when it is done.
-- 10:11 T28 quick pass DONE: the test writes to a real disk, green 3 of 3, RunHeavyLoad 20 OK; the leader read the diff. Version 1.0.111, push of master follows (user's order of 09:31).
-- 10:12 pushed: master d409fdb, version 1.0.111; a clean clone passed check_plugin and validate. One peer session told.
-- 10:13 T29 review of b1 and T29a (opus): T29a no rule lost, done. b1: 1 major (the pre-run changes rule had no trigger left), 6 minor; round 1 to the same developer (204k, small edits). verdict gate ✓. b2 still builds.
-- 10:14 the user approved: push T29 (shortened Markdown) as soon as its review passes. check_plugin's limits are not part of the shipped tool, so no version bump by the repository's rule.
-- 10:15 T29b2 DONE: 223 KB to 190 KB (rule-packs 37, resource-budget 33.5, gates 13.7 KB), check_plugin ok; targets not met, accepted: what is left is conditions, commands and formats. Fresh opus reviewer for b2 (the first stands at 185k and re-checks b1 only), verifiers 2/6; the suite runs beside it in parts.
-- 10:16 T29b1 re-check: APPROVED, its two one-line minors fixed by the leader. b2 review and the suite still run.
-- 10:18 T29b2 review (opus): 1 major, 7 minor, verdict gate ✓; round 1 (Rounds of T29b stays 1, the b1 round is the same one) to the b1 developer (215k), since b2's stands at 262k. Suite: guard 110, accounts 81, swap and units 86 OK (1 skipped); scripts still run.
-- 10:20 T29 done: review APPROVED (b1, b2, T29a), last minor of BASE-34 fixed by the leader; suite 372 tests OK, 1 skipped, before the last text fixes, check_plugin ok after them. Pushed without a bump: no shipped tool file changed and the user has not answered the question about 1.0.112.
-- 10:43 T30a own row: user. T30b own row: user. Both single-verifier: one opus reviewer, no app to walk.
-- 10:43 spawn T30a: the guard developer of T28 resumed (192k), model opus; T30b: fresh developer, model opus because rules move between files, effort medium; audit of the unread references: reviewer, model sonnet because it is a bounded read, effort medium; its findings join T30b. dev 2/8, verifiers 1/6, disk 153 GB. parallel: T30a ∥ T30b, files disjoint.
 - 10:43 correction: only T30a runs. The guard refused the T30b developer and the auditor (leader at 324k, past ~320k), so T30b is todo and goes to the next session with brief-T30b.md and brief-T30b-audit.md.
 - 10:50 T30a DONE: guard modules 110 OK, check_plugin ok, version 1.0.112 set, uncommitted. Review by the T28 code reviewer (212k, small diff), verifiers 1/6.
 - 10:51 T30a review (opus): APPROVED, 2 minors in `offers_work`; the cheap one (RUN_WORD) joins T30b, the other clears by rewording. Committed locally.
