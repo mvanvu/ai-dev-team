@@ -34,6 +34,7 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 | T30b | Leader-only COST items in a file of their own; shorten the five files left; fixes of the audit of the UI and PWA references | be | skills/**, agents/**, tools/check_plugin/**, README.md, .claude/CLAUDE.md | T29 | the repository CLAUDE.md, D42, D43 | done | 1 | 0 |
 | T31 | Remove THIRD-PARTY-NOTICES.md and the QR feature; the phone preview gives the address only | be | THIRD-PARTY-NOTICES.md, skills/project-profiling/references/**, skills/dev-team/**, README.md, .claude/CLAUDE.md, tools/** where they name QR | - | the repository CLAUDE.md | done | 1 | 0 |
 | T32 | Heavy work waits only on the 90 % gate: no reserved quiet machine, no asking another session to pause; guard check | be | skills/dev-team/SKILL.md, skills/dev-team/references/{leader-budget,resource-budget}.md, tools/team_tool/guard/rules.py, tools/tests/test_guard_team.py, hooks/hooks.json, .claude/CLAUDE.md, README.md | - | COST-36 | done | 2 | 0 |
+| T33 | Close the leftovers of the hold guard | be | tools/team_tool/guard/{holds,rules,__init__}.py, tools/tests/test_guard_holds.py, hooks/hooks.json, .claude/CLAUDE.md | T32 | COST-36 | todo | 0 | 0 |
 
 ## Notes
 - log: 190 earlier notes in 02_tasks-log.md (finished work, superseded resume and eta notes; read it only for the ETA basis or a question about past work)
@@ -89,3 +90,11 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 - 17:55 T32 re-check: CHANGES_REQUESTED, nine of ten closed, 1 new major (a stated gate reading or queue is refused), 4 minor. T32 round 2/3 to the same developer, model opus, although at 221k: a small edit in the file it just wrote, and the user waits. Guard suite 126 OK on the round 1 code.
 - 17:57 T32 round 2 DONE (15 red first, then green). The reviewer re-checks the diff; guard suite runs on it.
 - 17:59 T32 re-check round 2: APPROVED, two new minors listed in the digest; verdict gate ok. Suites on the final code: guard 126 OK; accounts, scripts and the rest 273 OK (1 skipped) on round 1, unchanged by round 2. T32 done; commit and push 1.0.113.
+- 18:00 T33 own row: user
+- 18:00 route: light tier
+- 18:00 T33 single-verifier: one opus reviewer after DONE, as the repository CLAUDE.md asks; no app to walk.
+- 18:00 resume: hand-off on vu-dev-MS-7D90
+  Run: 1.0.113 (T32) is pushed, master = origin. The user asked why the guard's leftovers were not fixed; they had ordered the guard strict and the task finished, then committed and pushed. T33 closes them. No agent runs, no stack.
+  Next: developer (opus, medium) on brief-T33.md; then an opus reviewer beside the suite in four parts through run-heavy.sh (guard, scripts, accounts, rest; about 4 minutes); fixes; version 1.0.114; commit; push to master (the user's order for the resource task covers it); message to the other local sessions; digest (rewrite the T32 entry's Open line); end-clean --fix; report.
+  The user wants it fast, small changes in about 5 minutes: hold the round to the five items. The e2e proposal is dropped, do not raise it.
+  To the user: Vietnamese, short, plain; say what is still not caught and why.
