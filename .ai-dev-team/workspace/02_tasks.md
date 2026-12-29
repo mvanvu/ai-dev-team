@@ -274,3 +274,4 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 - 11:04 T30b review (opus): 1 major, 6 minor, verdict gate ✓; the major is in the leader's own one-line fix. Round 1 with all seven to the same developer (202k, small edits). Suite before the round: 7 of 8 parts OK, test_scripts2 still runs.
 - 11:08 T30b round 1 DONE (223k). Same reviewer re-checks; whole suite runs again on the final code. The user: updating the plugin is very slow, and a few small changes should take no more than 5 minutes.
 - 11:08 T30b re-check: APPROVED, seven findings closed, one leftover minor listed. verdict gate ✓. Committed; the push waits for the suite.
+- 11:18 whole suite on the final code, six parts at once: 374 tests, OK (1 skipped), 2 min 57 s for the longest part. check_plugin and claude plugin validate pass on a clean clone. end-clean ok. Pushed to master as 1.0.112; no other local session to tell.
