@@ -271,6 +271,18 @@ class LateRows(GuardCase):
             ("P5-1, FR-1", "P5-1 FR-1", "P5-6 T2"),
             ("T1 \u2014 12 screens", "", "T2 T10"),
             ("T10, T13", "T13", "T2"),
+            ("T1, 2, 10", "T2 T10", "T13 FR-1"),
+            ("T1, 2 and 10 (relaxed)", "T2 T10", "T13"),
+            ("T1 \u00b7 2 \u00b7 10", "T2 T10", "T13"),
+            ("T1/2/10.", "T2 T10", "T13"),
+            ("T1,\n  2,\n  10", "T2 T10", "T13"),
+            ("T1, 2, FR-1, 13", "T2 FR-1", "T10 T13"),
+            ("P5-1, 6", "P5-6", "T2 T10"),
+            ("T1, 9\u201312, 13", "T10 T13", "T2"),
+            ("T1-2, 13", "T2 T13", "T10"),
+            ("T1, 2 screens and 10 tests", "", "T2 T10"),
+            ("T1 done in 2, 10", "", "T2 T10"),
+            ("2, 10, T13", "T13", "T2 T10"),
         ):
             self.board("Planned: %s\n\n" % line, rows=rows)
             for task in (planned + " " + late).split():

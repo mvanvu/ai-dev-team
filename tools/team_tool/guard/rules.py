@@ -1424,10 +1424,14 @@ PLANNED_LINE = (
 PLANNED = Re(r"^[ \t>#*_-]*planned(?:[ \t]*\([^()]*\))?[*_]*:(.*)", 'I')
 BULLET = Re(r"[ \t]*(?:[-*+]|\d+[.)])[ \t]")
 OTHER_LINE = Re(r"[ \t]*(?:[|#]|[-*+][ \t]+\d\d?:\d\d\b|[*_]*[A-Za-z][A-Za-z ]*[*_]*:)")
+RANGE_SIGN = (
+    r"(?:[ \t]*(?:[-\u2013\u2014~]|->|\u2192)[ \t]*|[ \t,]*(?:\.{2,}|\u2026)[ \t,]*|[ \t]+(?:to|through|thru)[ \t]+)")
 ID_RANGE = Re(
-    r"(?<![\w-])(?P<head>[A-Za-z](?:[\w-]*[A-Za-z-])?)(?P<low>\d+)[a-z]?"
-    r"(?:[ \t]*(?:[-\u2013\u2014~]|->|\u2192)[ \t]*|[ \t,]*(?:\.{2,}|\u2026)[ \t,]*|[ \t]+(?:to|through|thru)[ \t]+)"
+    r"(?<![\w-])(?P<head>[A-Za-z](?:[\w-]*[A-Za-z-])?)(?P<low>\d+)[a-z]?" + RANGE_SIGN +
     r"(?:(?P=head)|(?<![-\u2013\u2014~>\u2192][ \t]))(?P<high>\d+)[a-z]?(?![\w-])")
+NUMBERED = Re(r"(?<!\w)(?P<head>[A-Za-z](?:[\w-]*[A-Za-z-])?)?\d+[a-z]?(?!\w)")
+NUMBER_JOIN = Re(r"[\s*`]*(?:[,/&+\u00b7]|\band\b)[\s*`]*|" + RANGE_SIGN)
+NUMBER_END = Re(r"[ \t*`]*(?:[,/&+\u00b7;.()\n]|and\b|$|%s[A-Za-z-]*\d)" % RANGE_SIGN)
 OWN_ROW = (
     r"(?<![\w-])%s(?![\w-])(?:[ \t*`_]*(?:[,/&+]|\band\b)[ \t*`_]*(?=[\w-]*[\d-])[A-Za-z][\w-]*){0,40}[*`_]*"
     r"(?:[ \t]*\([^()\n]*\)[*`_]*)?(?::[*`_]*)?[ \t]+own row:[ \t*`_<]*(?:(?:high|critical) )?(?:%s)(?![\w-])")
@@ -1460,10 +1464,30 @@ def planned_text(lines):
     return "\n".join(said) if said else None
 
 
+def whole_ids(text, ids):
+    """`T1, 3, 10` as `T1, T3, T10`: a number that follows an ID in a list takes the letters of that ID."""
+    parts, last, head = [], 0, ""
+    for found in NUMBERED.finditer(text):
+        gap, letters = text[last:found.start()], ""
+        if found["head"]:
+            head = found["head"]
+            # letters with a number among them begin a range, unless the board has such IDs
+            if not any(task.startswith(head) for task in ids):
+                head = re.match(r"[A-Za-z]+", head)[0]
+        else:
+            if not (NUMBER_JOIN.fullmatch(gap) and NUMBER_END.match(text, found.end())):
+                head = ""
+            letters = head
+        parts += [gap, letters, found[0]]
+        last = found.end()
+    return "".join(parts) + text[last:]
+
+
 def planned_tasks(text, rows):
-    """The board tasks `text` names, by ID or in a range such as `T1 to T9`."""
-    planned = set(named_tasks(text, rows))
+    """The board tasks `text` names, by ID, by its number in a list, or in a range such as `T1 to T9`."""
     ids = {row.id for row in rows}
+    text = whole_ids(text, ids)
+    planned = set(named_tasks(text, rows))
     for found in ID_RANGE.finditer(text):
         if found[0] in ids:
             continue
@@ -2091,19 +2115,38 @@ LEFT_PHRASE = Re(
     r"|\b(?:want me to|shall (?:i|we)|should (?:i|we)|do you want|would you like|if you(?:\'d| would)? (?:like"
     r"|want),? i can"
     r"|let me know if)\b"
-    r"|\b(?:có muốn|muốn tôi|có cần tôi|nếu (?:anh|bạn|chị|em) muốn)\b|\blàm tiếp\b[^\n]*\?", 'I')
+    r"|\b(?:(?:anh|bạn|chị|em) có muốn|muốn tôi|có cần tôi|nếu (?:anh|bạn|chị|em) muốn)\b"
+    r"|^[\s>*-]*có muốn\b|\blàm tiếp\b[^\n]*\?", 'I')
 # each needs its place or its next word: "fix: pick any free port" and "bộ lọc đơn chờ duyệt" are work, not offers
 LEFT_OFFER = Re(
-    r"\bfor you to (?:decide|choose|pick)\b|\b(?:để|chờ) (?:anh|bạn|chị|em) (?:quyết|chọn)"
+    r"\b(?:for you to|you (?:need|have) to) decide\b|\bleft for you to\b"
+    r"|\bwaiting (?:for|on) (?:your (?:decision|answer|approval|confirmation|reply)|the user'?s? decision)"
+    r"|\b(?:chờ|đợi) (?:anh|bạn|chị|em) (?:quyết|chọn|xác nhận|duyệt|trả lời)"
+    r"|\b(?:để|chờ|đợi) (?:anh|bạn|chị|em|user|người dùng) quyết"
+    r"|(?:^[\s>#*-]*|[.!;\u00b7]\s+)(?:waiting (?:for|on) the user|(?:chờ|đợi) (?:user|người dùng)\b)"
     r"|\b(?:pick|choose|select) (?:any|one|some|which(?: ones?)?|what)(?=[ \t]*(?:[)*:.,;!?]|$|of (?:these|them)\b"
     r"|you\b|to (?:build|do|fix|run|start|take)\b))"
     r"|\btell me (?:if|what|when|whether|which)\b|\blet me know\b|\bsay (?:the word|which)\b|\bup to you\b"
-    r"|\byour (?:call|choice|pick)(?=\s*(?:[)*:.,;!?]|$))|\b(?:awaiting|awaits|pending|needs) your\b"
+    r"|\byour (?:call|choice|pick)(?=\s*(?:[)*:.,;!?]|$))"
+    r"|\b(?:awaiting|awaits|pending|needs) your (?:answer|approval|choice|confirmation|decision|go|input|ok|reply)\b"
     r"|\bfor your (?:approval|decision|choice)\b"
     r"|\b(?:đề xuất|gợi ý|khuyến nghị|kiến nghị)\b[^\n.;:]{0,20}\bchờ (?:phê )?(?:duyệt|quyết|chọn|xác nhận)"
     r"|(?:^|[(:\u2013\u2014-])[\s*_]*(?:mời |nhờ |xin )?(?:anh|bạn|chị|em) (?:hãy )?(?:chọn|quyết|duyệt)"
     r"(?=\s*(?:[)*:.,;!?]|$|một\b|mục\b|nào\b|giúp\b))"
     r"|\b(?:mời|nhờ|xin) (?:anh|bạn|chị) (?:chọn|quyết|duyệt)\b|\bcho (?:tôi|mình|em) biết\b", 'I')
+# these also describe the product ("orders waiting for the user's confirmation"): they count in a heading or beside
+# a word of the run
+LEFT_MAYBE = Re(
+    r"\bwaiting (?:for|on) the user'?s? (?:answer|approval|confirmation|reply)|\bfor you to (?:choose|pick)\b"
+    r"|\byou (?:need|have) to (?:choose|confirm|approve)\b"
+    r"|\b(?:chờ|đợi) (?:user|người dùng) (?:chọn|xác nhận|duyệt|trả lời)|\bđể (?:anh|bạn|chị|em) chọn", 'I')
+RUN_WORD = Re(
+    r"\b(?:proposals?|suggestions?|recommendations?|options?|follow-?ups?|push|release|merge|deploy(?:ment)?|scope)\b"
+    r"|\b(?:đề xuất|gợi ý|khuyến nghị|kiến nghị|phương án|phát hành)\b", 'I')
+REPORT_HEADING = Re(
+    r"\s*#+[ \t].*|\s*\*\*[^*]*(?:\*\*[\s:]*|:\*\*.*|\*\*:.*)|(?!\s*[-*+]\s)[^:]*:[\s*_]*")
+# a label of the product is quoted; a line that is all code is the leader's status line
+QUOTED = Re(r"\"[^\"\n]*\"|\u201c[^\u201d\n]*\u201d|(?<=\w )`[^`\n]*`")
 LEFT_EXEMPT = Re(r"\b(?:held|blocked|needs user)\b|giữ (?:lại|chờ)|bị chặn|đã (?:làm|chạy|xong|sửa)", 'I')
 CLOSING_QUESTION = Re(r"\?[\s*`)]*$")
 LEFT_MAX_BLOCKS = 10  # more than FINAL_MAX_BLOCKS: each round may be real work the last report left
@@ -2142,16 +2185,31 @@ HANGUP_HOLD = (
     "it once to `held for user:` on the board and continue with other work.")
 
 
+def offers_work(line, section):
+    """Whether a line of a final report under the heading `section` offers the user work or waits for them, and does not
+    describe the product.
+    """
+    line = QUOTED.sub('""', line)
+    if LEFT_PHRASE.search(line) or says(LEFT_OFFER, line):
+        return True
+    if RUN_WORD.search(line) or RUN_WORD.search(section):
+        return says(LEFT_MAYBE, line)
+    return bool(REPORT_HEADING.fullmatch(line)) and says(LEFT_MAYBE, HEAD_END.split(line, 1)[0])
+
+
 def left_for_user(text):
     """The first line of a 🏁 report that leaves work unfinished or offers the away user more of it (a closing
     question included), or ''."""
     lines = [line for line in text.splitlines() if line.strip()]
+    section = ""
     for line in lines:
+        if REPORT_HEADING.fullmatch(line):
+            section = HEAD_END.split(line, 1)[0]
         if LEFT_EXEMPT.search(line):
             continue
         unfinished = ((LEFT_HEADING.match(line) or LEFT_COUNT.search(line))
                       and not LEFT_KNOWN.search(HEAD_END.split(line, 1)[0]))
-        if unfinished or LEFT_PHRASE.search(line) or says(LEFT_OFFER, line) or waits_on_user(line):
+        if unfinished or offers_work(line, section):
             return line.strip()[:160]
     if len(lines) > 1 and CLOSING_QUESTION.search(lines[-1]) and not LEFT_EXEMPT.search(lines[-1]):
         return lines[-1].strip()[:160]

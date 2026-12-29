@@ -116,6 +116,22 @@ class HangUp(GuardCase):
             "🏁 Xong.\nBản in chờ anh duyệt.",
             "🏁 Xong.\n**Còn lại:** sửa lỗi đã biết ở trang in",
             "🏁 Done.\n**Not done:** the known defect of the export",
+            "🏁 Done.\nThe export is built, waiting for your approval.",
+            "🏁 Done. Waiting for the user's confirmation.",
+            "🏁 Done.\n- The push is waiting for the user's approval",
+            "🏁 Done.\n**Waiting for the user's confirmation:**\n- a",
+            "🏁 Done.\n- 2 items are waiting for the user's decision",
+            "🏁 Done.\nYou have to decide what happens to the old rows.",
+            "🏁 Done.\nYou need to approve the release.",
+            "🏁 Done.\nThree options for you to choose.",
+            "🏁 Xong.\nChờ người dùng duyệt: bản in.",
+            "🏁 Xong.\n- Bản in chờ bạn duyệt",
+            "🏁 Xong.\n- Còn 2 phương án để bạn chọn",
+            "🏁 Xong.\nHai việc chờ user quyết.",
+            "🏁 Xong.\nBạn có muốn sửa nốt lỗi cũ.",
+            "🏁 Done.\n`11:20 · waiting for your approval`",
+            "🏁 Xong.\n**Đề xuất:**\n- hai cách sửa để bạn chọn",
+            "🏁 Done.\n## Orders you have to confirm\n- a",
         ]
         kept = [
             "🏁 Done.\n\n**Proposals:** none.",
@@ -143,6 +159,22 @@ class HangUp(GuardCase):
             "🏁 Done.\n- fix: pick any free port\n- the picker keeps your choice of theme",
             "🏁 Xong.\n- T3: bộ lọc đơn chờ duyệt\n- làm theo phương án bạn chọn lúc 9:40",
             "🏁 Done.\n**Held for user:** the push is waiting for your approval",
+            "🏁 Done.\n- Added the list of orders waiting for the user's confirmation",
+            "🏁 Done.\n- Sign-in: you have to confirm the code by e-mail",
+            "🏁 Done.\nYou have to choose a size before the item goes into the cart.",
+            "🏁 Done.\n- **Orders:** the ones waiting for the user's approval come first",
+            "🏁 Done.\n- The theme menu has five colours for you to choose from",
+            "🏁 Done.\n- The map needs your location, asked once",
+            "🏁 Done.\n- The tab \"Waiting for your confirmation\" shows a count",
+            "🏁 Done.\n- The dialog asks “Do you want to delete it?” first",
+            "🏁 Done.\n- The label `Waiting for your approval` fits on one line",
+            "🏁 Xong.\n- Thêm danh sách đơn chờ khách xác nhận",
+            "🏁 Xong.\n- Thêm danh sách đơn chờ người dùng xác nhận",
+            "🏁 Xong.\n- Màn hình chờ user duyệt có nút tải lại",
+            "🏁 Xong.\n- Thêm bảng màu để bạn chọn khi tạo nhãn",
+            "🏁 Xong.\n- Hộp thoại hỏi khách có muốn lưu địa chỉ",
+            "🏁 Done.\n**Orders** waiting for the user's confirmation have a list",
+            "🏁 Done.\n**Proposals:** none.\n**Built:**\n- a list of orders waiting for the user's confirmation",
         ]
         counted = os.path.join(rt.gettempdir(), "ai-dev-team-final-test-hang")
         for t in left:
@@ -152,9 +184,12 @@ class HangUp(GuardCase):
                 self.assertIn('"block"', hang_stop(hang, t, {}))
         for t in kept:
             with self.subTest(kept=t):
+                if os.path.exists(counted):
+                    os.remove(counted)
                 self.assertEqual(hang_stop(hang, t, {}), "")
         most = guard.LEFT_MAX_BLOCKS
-        os.remove(counted)
+        if os.path.exists(counted):
+            os.remove(counted)
         repeats = [hang_stop(hang, left[0], {"stop_hook_active": True}) for _ in range(most + 1)]
         self.assertTrue(all('"block"' in r for r in repeats[:most]), repeats)
         self.assertEqual(repeats[most], "")
