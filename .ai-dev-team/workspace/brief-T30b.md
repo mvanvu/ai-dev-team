@@ -7,3 +7,7 @@ User's order (translated): "What is left, why not do all of it?" after: "condens
 Prove first: the list of items to move, each with who follows it (leader, developer, reviewer, qc), read from its text and not only from its mark.
 Checks: `python3 tools/check_plugin`, and the tests that cover check_plugin or the moved file if any. No commit, push or bump.
 Notes 04_dev_T30b.md: items moved, bytes before and after per file and per role (what a developer reads), check output, `## Rule compliance`, `## Self-review`. End with DONE T30b, at most 8 lines.
+
+## Additions (T30a is finished, its files are free)
+4. tools/team_tool/guard/rules.py and tools/tests/test_guard_hangup.py are yours now. Add migration, delete/deleting and commit to RUN_WORD, so that "The migration is waiting for the user's approval" and "Deleting the old rows: you have to confirm" are sent back in a 🏁 report; test first (red, then green). Offers that are product text ("The export format is up to you") keep passing as they do. Change any guard text that names a moved COST item or its file yourself; the line above about another developer no longer holds.
+5. Checks at the end also: all tools/tests/test_guard*.py modules, `claude plugin validate .`.
