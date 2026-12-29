@@ -5,7 +5,9 @@
   Open for a later update: a `Planned:` range counts a split row such as T5a as planned; a late ID written onto that line gets past the guard; a report line that describes a waiting state of the product can be sent back once; the leader-only COST items could move to a file of their own (about 8 KB less for each agent).
   To measure on the next run: born rows against planned ones, hand-overs per task, the leader's context at the first spawn.
   Trap: /tmp can be tmpfs, where a written file is RAM.
-  Durations: 09:32 to 10:12 for T28, 09:51 to 10:20 for T29; one fix round each.
+  Sizes: all Markdown of agents and skills 575 KB to 513 KB, dev-team SKILL.md 72 KB to 50.7 KB.
+  Durations: 09:32 to 10:12 for T28, 09:51 to 10:20 for T29; one fix round each; 531k output tokens in all.
+  Waiting on the user: a bump to 1.0.112, since an update goes by the version number and an installed 1.0.111 does not get the shorter files.
 - 2026-12-25 — Heavy commands start by live load, no computed slot count (T27, version 1.0.110; workspace still in place)
   Decisions in force: a heavy command waits only while CPU or projected RAM is over 90 % (AI_DEV_TEAM_MAX_LOAD); with nothing heavy running it always starts; starts are 10 s apart; its RAM need is the measured peak of its own last 5 runs plus 20 %, else build_gb, else 1.5 GB; a failed or killed run only raises that need; jobs keep about 2 GB of the memory cap each; AI_DEV_TEAM_SLOTS is an optional strict ceiling; heavy_min_free_gb is gone; the `slot n/m:` lines of --status keep their format, rule-checks.sh reads them before it deletes build output.
   Open for a later update: work of docker or a running Gradle daemon is not in a command's peak; macOS keeps the old formula (not run there); a session on an older version ignores the 10 s spacing; a new worktree or a changed file list has no recorded peak yet.
