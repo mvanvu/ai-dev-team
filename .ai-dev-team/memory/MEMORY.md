@@ -4,4 +4,5 @@
 - [Keep plugin compact](feedback-keep-plugin-compact.md) — one source per rule, pointers by ID, trigger-only text in references, short descriptions; dedupe on every edit
 - [Measure compact run](project-measure-compact-run.md) — pending: compare real-run tokens before/after 1.0.52–1.0.53 on the next run
 - [State in the repo](feedback-state-in-repo.md) — memory and work state are committed with the project so another machine continues; nothing machine-local
+- [Small changes in 5 minutes](feedback-small-changes-in-five-minutes.md) — small batches start to push in about 5 minutes; review and suite side by side, no padded ETA
 - [Finished batches](history.md) — digest of finished work: decisions in force, open items, real durations
