@@ -1309,13 +1309,15 @@ class BoardRow:
     """A row of a board table whose first column is `ID`.
 
     `open` is None when the table or the row does not tell the status and the counts of fix rounds and quick passes
-    for sure, else whether the task is in its first build.
+    for sure, else whether the task is in its first build. `task` is False in a table without statuses, such as one of
+    requirements.
     """
 
-    def __init__(self, id, open, line):
+    def __init__(self, id, open, line, task):
         self.id = id
         self.open = open
         self.line = line
+        self.task = task
 
 
 def first_build(header, cells):
@@ -1330,36 +1332,69 @@ def first_build(header, cells):
     return fresh and all(row.get(name, "") in ("", "0", "-") for name in ("rounds", "qp"))
 
 
+BOARD = ".ai-dev-team/workspace/02_tasks.md"
+TABLE_RULE = Re(r"[ \t]*\|[ \t:|-]*-[ \t:|-]*")
+ID_WITH_REMARK = Re(r"([A-Za-z][\w-]*)[*`~]*[ \t]*\(")
+
+
 def read_board(root):
     """The task rows of the board and its lines outside every table."""
     rows, notes = [], []
-    header = None
-    for line in current_text(rt.join(root, ".ai-dev-team/workspace/02_tasks.md")).split("\n"):
+    lines = current_text(rt.join(root, BOARD)).split("\n")
+    header, headers = None, {}
+    for line, below in zip(lines, lines[1:] + [""]):
         row = line.strip()
         if not row.startswith("|"):
             header = None
             notes.append(line)
             continue
+        if TABLE_RULE.fullmatch(row):
+            continue
         row = row[1:]
         if row.endswith("|"):
             row = row[:-1]
         cells = [cell.strip(" *`~") for cell in row.split("|")]
-        if header is None:
-            header = cells
-        elif header[0] == "ID":
-            rows.append(BoardRow(cells[0], first_build(header, cells), line))
+        if header is None and (cells[0] == "ID" or TABLE_RULE.fullmatch(below.strip())):
+            header = headers[len(cells)] = cells
+            continue
+        # a row under a note or a blank line has no header of its own: it goes on with the table of its width
+        header = header or headers.get(len(cells))
+        if header and header[0] == "ID":
+            remark = ID_WITH_REMARK.match(cells[0])
+            rows.append(BoardRow(remark[1] if remark else cells[0], first_build(header, cells), line,
+                                 "status" in map(str.lower, header)))
     return rows, notes
 
 
-def named_tasks(text, rows):
-    """The board tasks `text` names, in its order: the longest leading part of a word that is an ID of the board."""
+def task_words(text, rows):
+    """(task, start, end) of each word of `text` whose longest leading part that is an ID of the board is that task."""
     ids = {row.id for row in rows}
-    found = []
-    for word in TASK_WORD.findall(text):
-        task = next((task for task in leading_parts(word) if task in ids), None)
-        if task is not None and task not in found:
-            found.append(task)
-    return found
+    for word in TASK_WORD.finditer(text):
+        task = next((task for task in leading_parts(word[0]) if task in ids), None)
+        if task is not None:
+            yield task, word.start(), word.end()
+
+
+def named_tasks(text, rows):
+    """The board tasks `text` names, in its order."""
+    return list(dict.fromkeys(task for task, _, _ in task_words(text, rows)))
+
+
+MENTION = Re(
+    r"\b(?:after|before|until|once|since|not|except|without|like|unlike|as in|than|from|beside|needs|follows"
+    r"|(?:depends|based|builds) on|waits for|waiting for|blocked by)[ \t]+(?:the[ \t]+)?(?:task[ \t]+)?[*`]*$", 'I')
+ID_JOIN = Re(r"[ \t*`]*(?:[,/&+]|\b(?:and|or)\b)[ \t*`]*", 'I')
+
+
+def built_tasks(text, rows):
+    """The tasks a spawn's description gives to its agent: those it names outside a mention such as `after T7`."""
+    built, mention, end = [], False, 0
+    for task, start, stop in task_words(text, rows):
+        mention = bool(MENTION.search(text[:start]) or mention and ID_JOIN.fullmatch(text[end:start]))
+        end = stop
+        if not mention:
+            built.append(task)
+    return list(dict.fromkeys(built)) or named_tasks(text, rows)
 
 
 def new_task(data, root):
@@ -1371,6 +1406,105 @@ def new_task(data, root):
     if not named or has_text(rt.join(root, ".ai-dev-team/workspace/04_dev_%s.md" % named[0])):
         return None
     return named[0]
+
+
+LATE_ROW_REASON = (
+    "ai-dev-team leader guard (COST-30): row {task} is not among the rows planned before the build started, and the "
+    "board gives no reason for a row of its own. A finding is fixed in the round of the task it came from, by that "
+    "task's developer (SendMessage), or joins the leftover batch (dev-team `references/gates.md` item 11): do that "
+    "and drop the row. A row of its own needs the board note `- HH:MM {task} own row: <blocker|security|data|money|"
+    "other side|split|leftover|user> — <short reason>`; a rule to fix or add whatever is found is no reason. "
+    "{line}")
+NO_PLANNED_LINE = (
+    "This board has no line of its planned rows yet: write `Planned: <ID>, <ID>, …` above its table once, ID by ID, on "
+    "one line, with every row that was planned before the first build and no other.")
+PLANNED_LINE = (
+    "The board's `Planned:` line names the rows of the first plan, ID by ID, on one line, and is never extended for a "
+    "finding.")
+PLANNED = Re(r"^[ \t>#*_-]*planned(?:[ \t]*\([^()]*\))?[*_]*:(.*)", 'I')
+BULLET = Re(r"[ \t]*(?:[-*+]|\d+[.)])[ \t]")
+OTHER_LINE = Re(r"[ \t]*(?:[|#]|[-*+][ \t]+\d\d?:\d\d\b|[*_]*[A-Za-z][A-Za-z ]*[*_]*:)")
+ID_RANGE = Re(
+    r"(?<![\w-])(?P<head>[A-Za-z](?:[\w-]*[A-Za-z-])?)(?P<low>\d+)[a-z]?"
+    r"(?:[ \t]*(?:[-\u2013\u2014~]|->|\u2192)[ \t]*|[ \t,]*(?:\.{2,}|\u2026)[ \t,]*|[ \t]+(?:to|through|thru)[ \t]+)"
+    r"(?:(?P=head)|(?<![-\u2013\u2014~>\u2192][ \t]))(?P<high>\d+)[a-z]?(?![\w-])")
+OWN_ROW = (
+    r"(?<![\w-])%s(?![\w-])(?:[ \t*`_]*(?:[,/&+]|\band\b)[ \t*`_]*(?=[\w-]*[\d-])[A-Za-z][\w-]*){0,40}[*`_]*"
+    r"(?:[ \t]*\([^()\n]*\)[*`_]*)?(?::[*`_]*)?[ \t]+own row:[ \t*`_<]*(?:(?:high|critical) )?(?:%s)(?![\w-])")
+OWN_ROW_REASONS = "blocker|security|data|money|other[ -]side|split|leftover|user(?! (?:visible|facing))"
+
+
+def planned_text(lines):
+    """What the `Planned:` lines of the board say, or None without one.
+
+    A line may wrap; bullets below it belong to it when it names nothing itself, also past a blank line.
+    """
+    said = []
+    for at, line in enumerate(lines):
+        found = PLANNED.search(line)
+        if not found:
+            continue
+        said.append(found[1])
+        listed = not re.search(r"\w", found[1])
+        gap = False
+        for more in lines[at + 1:]:
+            if not more.strip():
+                if not listed or said[-1].strip(" *_\r"):
+                    break
+                gap = True
+            elif OTHER_LINE.match(more) or PLANNED.search(more) or (not listed if BULLET.match(more) else gap):
+                break
+            else:
+                said.append(more)
+                gap = False
+    return "\n".join(said) if said else None
+
+
+def planned_tasks(text, rows):
+    """The board tasks `text` names, by ID or in a range such as `T1 to T9`."""
+    planned = set(named_tasks(text, rows))
+    ids = {row.id for row in rows}
+    for found in ID_RANGE.finditer(text):
+        if found[0] in ids:
+            continue
+        number = re.compile(re.escape(found["head"]) + r"(\d+)[a-z]?")
+        low, high = int(found["low"]), int(found["high"])
+        planned.update(task for task in ids if (m := number.fullmatch(task)) and low <= int(m[1]) <= high)
+    return planned
+
+
+def own_row(task, notes, reasons=OWN_ROW_REASONS):
+    """Whether a board note gives `task` one of the `reasons` for a row of its own."""
+    found = re.compile(OWN_ROW % (re.escape(task), reasons), re.I)
+    return any(map(found.search, notes))
+
+
+def late_row(data, root):
+    """(row, whether the board has a `Planned:` line) of a developer spawn for a row added after the build started that
+    has no `own row:` note, or None.
+    """
+    ti = tool_input(data)
+    if not root or ti.get("subagent_type") != "ai-dev-team:developer":
+        return None
+    ws = rt.join(root, ".ai-dev-team/workspace")
+    rows, notes = read_board(root)
+    rows = [row for row in rows if row.task]
+    named = [task for task in built_tasks(str(ti.get("description") or ""), rows)
+             if not has_text(rt.join(ws, "04_dev_%s.md" % task))]
+    if not named:
+        return None
+    try:
+        built = any(re.fullmatch(r"04_dev_.+\.md", name) and has_text(rt.join(ws, name)) for name in rt.listdir(ws))
+    except Fail:
+        return None
+    if not built:
+        return None
+    text = planned_text(current_text(rt.join(root, BOARD)).split("\n"))
+    planned = planned_tasks(text or "", rows)
+    for task in named:
+        if task not in planned and not own_row(task, notes):
+            return task, text is not None
+    return None
 
 
 PREPARE_QC_REASON = (
@@ -1404,8 +1538,10 @@ def qc_accounted(root, task, rows, notes):
     """Whether the run's files say that `task` has its qc or gets none beside the developer.
 
     They say it by the check set in its folder (a brief there is the leader's), its row, the route note of a light-tier
-    run, or a note that names it.
+    run, or a note that names it. A row of the leftover batch gets none.
     """
+    if task.startswith("POLISH-") or own_row(task, notes, "leftover"):
+        return True
     try:
         made = rt.listdir(rt.join(root, ".ai-dev-team/workspace/qa-artifacts/" + task))
     except Fail:
@@ -1931,25 +2067,43 @@ NEGATED_BEFORE = Re(
     r"\b(?:no|nothing|none|không(?: còn| có)?(?: gì| mục nào| việc nào)?)\s+(?:[^\s,.;:!?]+\s+){0,3}$", 'I')
 
 
+def says(pattern, text):
+    """Whether `text` holds the phrase, a negated one ("nothing is waiting for your decision") aside."""
+    return any(not NEGATED_BEFORE.search(text[:m.start()]) for m in pattern.finditer(text))
+
+
 def waits_on_user(text):
-    """Whether the message parks work on the user, a negated phrase ("nothing is waiting for your decision") aside."""
-    return any(not NEGATED_BEFORE.search(text[:m.start()]) for m in WAITS_ON_USER.finditer(text))
+    """Whether the message parks work on the user."""
+    return says(WAITS_ON_USER, text)
 
 
 # `(?=(…))\1` never gives back what it took: "remaining items: none" must not match as "remaining"
 LEFT_HEADING = Re(
-    r"^[\s#>*\-\d.]*(?:\*\*)?(?:(?:open |follow-up )?proposals?|suggestions?|recommendations?|next steps?"
-    r"|follow-?ups?|remaining(?=((?: items| work)?))\1|open items?|deferred|not done|đề xuất|gợi ý(?: tiếp theo)?"
+    r"^[\s#>*\-\d.]*(?:\*\*)?(?:next steps?"
+    r"|follow-?ups?|remaining(?=((?: items| work)?))\1|open items?|deferred|not done"
     r"|(?:việc )?còn lại|(?:việc |các mục )?chưa làm)\b(?![\s\d]*(?:applied|done|run|đã)\b)"
     r"(?![\s*:—-]*[(_]?(?:none|nothing|n/a|0|không có|không còn)(?![^\W_]))", "I")
+LEFT_COUNT = Re(r"\b[1-9]\d* (?:mục|việc) chưa làm", 'I')
+LEFT_KNOWN = Re(r"\bknown\b|\bđã biết\b", 'I')
+HEAD_END = Re(r":(?=[\s*_]|$)")
 LEFT_PHRASE = Re(
-    r"\b\d+ (?:mục|việc) chưa làm|\b(?:left )?for you to (?:decide|choose|pick)\b"
-    r"|\bwhen you(?:\'re| are)? back,? (?:please )?(?:decide|choose|pick)\b"
-    r"|\b(?:để|chờ) (?:anh|bạn|chị|em) (?:quyết|chọn)|\bquay lại,? (?:hãy )?chọn\b"
+    r"\bwhen you(?:\'re| are)? back,? (?:please )?(?:decide|choose|pick)\b|\bquay lại,? (?:hãy )?chọn\b"
     r"|\b(?:want me to|shall (?:i|we)|should (?:i|we)|do you want|would you like|if you(?:\'d| would)? (?:like"
     r"|want),? i can"
     r"|let me know if)\b"
     r"|\b(?:có muốn|muốn tôi|có cần tôi|nếu (?:anh|bạn|chị|em) muốn)\b|\blàm tiếp\b[^\n]*\?", 'I')
+# each needs its place or its next word: "fix: pick any free port" and "bộ lọc đơn chờ duyệt" are work, not offers
+LEFT_OFFER = Re(
+    r"\bfor you to (?:decide|choose|pick)\b|\b(?:để|chờ) (?:anh|bạn|chị|em) (?:quyết|chọn)"
+    r"|\b(?:pick|choose|select) (?:any|one|some|which(?: ones?)?|what)(?=[ \t]*(?:[)*:.,;!?]|$|of (?:these|them)\b"
+    r"|you\b|to (?:build|do|fix|run|start|take)\b))"
+    r"|\btell me (?:if|what|when|whether|which)\b|\blet me know\b|\bsay (?:the word|which)\b|\bup to you\b"
+    r"|\byour (?:call|choice|pick)(?=\s*(?:[)*:.,;!?]|$))|\b(?:awaiting|awaits|pending|needs) your\b"
+    r"|\bfor your (?:approval|decision|choice)\b"
+    r"|\b(?:đề xuất|gợi ý|khuyến nghị|kiến nghị)\b[^\n.;:]{0,20}\bchờ (?:phê )?(?:duyệt|quyết|chọn|xác nhận)"
+    r"|(?:^|[(:\u2013\u2014-])[\s*_]*(?:mời |nhờ |xin )?(?:anh|bạn|chị|em) (?:hãy )?(?:chọn|quyết|duyệt)"
+    r"(?=\s*(?:[)*:.,;!?]|$|một\b|mục\b|nào\b|giúp\b))"
+    r"|\b(?:mời|nhờ|xin) (?:anh|bạn|chị) (?:chọn|quyết|duyệt)\b|\bcho (?:tôi|mình|em) biết\b", 'I')
 LEFT_EXEMPT = Re(r"\b(?:held|blocked|needs user)\b|giữ (?:lại|chờ)|bị chặn|đã (?:làm|chạy|xong|sửa)", 'I')
 CLOSING_QUESTION = Re(r"\?[\s*`)]*$")
 LEFT_MAX_BLOCKS = 10  # more than FINAL_MAX_BLOCKS: each round may be real work the last report left
@@ -1975,25 +2129,29 @@ HANGUP_STOP_IDLE = (
     "ai-dev-team hang-up: the turn ends with nothing running and no checkpoint armed. Start the next ready task, or "
     "arm a checkpoint (ScheduleWakeup) while agents work; end idle only with the final report, which opens with `🏁`.")
 HANGUP_STOP_LEFTOVERS = (
-    "ai-dev-team hang-up (`ai-dev-team:hangs-up` → Keep working): this 🏁 report leaves proposals, not-done work or "
-    "an offer of more work for the user to pick, but they are away until /iam-back and the session would sit idle. "
-    "Open every follow-up that stays inside the project and can be undone (leftover findings, defects found, polish, "
-    "test or guard fixes, cleanup of the run's build output and leftover processes) as a task with the Recommended "
-    "option, log it in `decisions.md` and run it; only steps that `references/hang-up.md` item 5 never decides while "
-    "away go under `held for user`. A new decision takes the Recommended option, never waits for the user's return, "
-    "except what the user meant by their words (BASE-52, `blocked: needs user`). Held steps and blocked tasks go on "
-    "lines that say `held for user` or `blocked: needs user`. The next 🏁 report is checked the same way.")
+    "ai-dev-team hang-up (`ai-dev-team:hangs-up` → Keep working): this 🏁 report leaves work of the request unfinished "
+    "or asks the user about more work, but they are away until /iam-back and the session would sit idle. Finish what "
+    "the request needs with the Recommended option, logged in `decisions.md`; a confirmed defect is fixed in its "
+    "task's round or the leftover batch (COST-30), and a blocker or a confirmed major the run caused is never only "
+    "listed. Proposals nobody asked for, minors of the final review and older defects found after that batch are "
+    "listed as known and not built, never as a question. Only steps that `references/hang-up.md` item 5 never decides "
+    "while away stay open, on lines that say `held for user` or `blocked: needs user` (what the user meant by their "
+    "words, BASE-52, included). The next 🏁 report is checked the same way.")
 HANGUP_HOLD = (
     "ai-dev-team hang-up: an outward or out-of-project step is never approved for the user while they are away. Add "
     "it once to `held for user:` on the board and continue with other work.")
 
 
 def left_for_user(text):
-    """The first line of a 🏁 report that leaves in-project work or an offer of more work for the away user (a closing
+    """The first line of a 🏁 report that leaves work unfinished or offers the away user more of it (a closing
     question included), or ''."""
     lines = [line for line in text.splitlines() if line.strip()]
     for line in lines:
-        if not LEFT_EXEMPT.search(line) and (LEFT_HEADING.match(line) or LEFT_PHRASE.search(line)):
+        if LEFT_EXEMPT.search(line):
+            continue
+        unfinished = ((LEFT_HEADING.match(line) or LEFT_COUNT.search(line))
+                      and not LEFT_KNOWN.search(HEAD_END.split(line, 1)[0]))
+        if unfinished or LEFT_PHRASE.search(line) or says(LEFT_OFFER, line) or waits_on_user(line):
             return line.strip()[:160]
     if len(lines) > 1 and CLOSING_QUESTION.search(lines[-1]) and not LEFT_EXEMPT.search(lines[-1]):
         return lines[-1].strip()[:160]
@@ -2382,7 +2540,11 @@ def spawn_denial(data, root):
     left = unpruned_archive(data, root)
     if left:
         return PRUNE_REASON.format(left=left, state=rt.join(root, ".ai-dev-team"), bin=team_bin())
-    return new_work_denied(data, root)
+    new = new_work_denied(data, root)
+    late = None if new else late_row(data, root)
+    if late:
+        return LATE_ROW_REASON.format(task=late[0], line=PLANNED_LINE if late[1] else NO_PLANNED_LINE)
+    return new
 
 
 def handle(data, out):

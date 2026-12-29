@@ -16,7 +16,7 @@ This file is the single index of the team's rule packs and the report format eve
 ## 1. How it works
 - A **rule pack** is a numbered list of checks kept in one reference file. A **rule ID** is the pack ID plus the item number in that list: `COMPACT-3` is item 3 of the checks in `compact-layout.md` §7.
 - The leader writes the packs that apply to each task in the `Rules` column of the task board while planning (§5).
-- The leader puts those rules into the brief of the developer and of the task's reviewer and qc as a **rule list**: one line per rule ID with its check text, copied from the reference (`COMPACT-3 — <check text>`), plus the must-read file path per pack. Agents work from the rule list and open a reference only for the part they apply (§6), never every must-read file up front.
+- The leader puts them into each brief as a **rule list**: `BASE` and `COST` as ID ranges with their files, read once; other packs and `SEC-n` inline, one line per rule ID with its check text (`COMPACT-3 — <check text>`) and the pack's must-read path, opened only for the part applied (§6).
 - The developer reports one row per rule ID with evidence. The reviewer and qc re-check the rules they can observe and report one row per rule ID too.
 - The leader accepts a task by the gates and coverage in `gates.md`; **self-attested** rules (§2) need the developer's evidence plus the leader's spot-check.
 
@@ -55,7 +55,7 @@ Without a task board (a standalone review, QC or frontend task), each agent pick
 A check that names a tool or environment the task cannot use (a device, Xcode, an emulator) is reported `n-a` with the reason, never dropped.
 
 ## 3. `BASE` — rules for every task
-1. **Scope** — only the task's files and behavior change; every changed line traces to the task. Nearby code, comments and formatting are not tidied; imports, variables and helpers the change left unused are removed, while dead code that was already there is noted, not deleted. Unrelated problems are written in the notes, not fixed.
+1. **Scope** — only the task's files and behavior change; every changed line traces to the task. Nearby code, comments and formatting are not tidied; imports, variables and helpers the change left unused are removed, while dead code that was already there is noted, not deleted. Unrelated problems are written in the notes, and fixed only when a round lists them (`COST-30`).
 2. **Contracts** — request/response shapes, types, nullability and error codes match the design exactly; a wrong contract is reported `BLOCKED`, not changed.
 3. **Tests first** — each acceptance behavior the task touches has a test that was seen failing before the code existed, or the notes say why a test is impractical and how it was verified instead.
 4. **Evidence** — the notes hold the trimmed real output of the final related-test, lint and type-check/build runs.
@@ -125,7 +125,7 @@ A check that names a tool or environment the task cannot use (a device, Xcode, a
 For every task, walk the "Applies when" column and list each matching pack in the task board's `Rules` column (`BASE` and `COST` are implied and not written). Add the task's `AC-n` from the spec and `SEC-n` from the threat model. Assign by what the task touches, not by tags alone — a backend task for a CRUD entity gets `LIFE`, a list endpoint gets `ABUSE` and `QUERY`. When unsure, assign the pack: an `n-a` row costs less than a missed rule.
 
 ## 6. Compliance report (developer)
-Read the brief's rule list first. Open a pack file only for the section behind a rule the task exercises (building a list → `list-page.md`; a phone layout → the `compact-layout.md` sections the screen uses), and skip packs that are all `n-a`. Before `DONE`, add this section to the task notes, one row per rule ID of every assigned pack plus `BASE` and `COST`. A light-tier task (dev-team routing) reports only `BASE-1`, `BASE-2`, `BASE-3`, `BASE-4`, `BASE-9` and its assigned packs (only these rows; `BASE-25`'s guard line, `COST-23`'s `## Proof results` (or its `n-a` line) and `COST-31`'s `## Self-review` stay as sections):
+Read the brief's rule list and the `BASE` and `COST` files once; open another pack only for the section behind a rule the task exercises. Before `DONE`, add this section to the task notes, one row per rule ID of every assigned pack plus `BASE` and `COST`. A light-tier task (dev-team routing) reports only `BASE-1`, `BASE-2`, `BASE-3`, `BASE-4`, `BASE-9` and its assigned packs (only these rows; `BASE-25`'s guard line, `COST-23`'s `## Proof results` (or its `n-a` line) and `COST-31`'s `## Self-review` stay as sections):
 
 ```markdown
 ## Rule compliance
@@ -162,8 +162,7 @@ Each verifier adds this table to its verdict, covering the rule IDs of the packs
 - Result is `pass`, `fail` or `n-o` (not observable by this agent — say what it would take).
 - Check the rule itself, not the developer's claim: open the evidence, then look at the code or the running app.
 - A `fail` is also written as a normal finding or defect in the role's own format, with the rule ID in the title; severity follows the agent's checklist (a rule that protects data, access or a contract is at least `major` / `high`).
-- A developer `pass` whose evidence does not exist or does not show the rule is a `fail` plus a `major` finding ("unsupported compliance claim").
-- A missing `## Rule compliance` section in the notes is a `major` finding; do not review the rest as if it were there.
+- Weak or missing evidence, or no `## Rule compliance` section, is asked for first; it is a `fail` plus a `major` finding ("unsupported compliance claim") when the rule is not met or the evidence cannot be produced.
 - **Reviewer: the whole task diff** — the reviewer reads the task's diff itself (the task's commit, or `$TEAM_BIN/rule-checks.sh task-diff T{id} -- <task files>`), not the developer's description of it, and the verdict carries a `## Files read` list: every changed file, `read` or `skipped — <why>` (generated files, lockfiles). Response fields, serializers and log or audit output added by the task are read line by line (data leaks).
 
 ## 8. Leader gates

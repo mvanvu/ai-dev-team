@@ -456,8 +456,8 @@ HANGUP_NOTE_ON = "ai-dev-team: hang-up mode is still ON; only the user's own /ia
 HANGUP_NOTE_OFF = (
     "ai-dev-team: the user typed /iam-back — hang-up mode is OFF. Follow the `ai-dev-team:iam-back` skill: the "
     "return message in the user's language (board line, decisions taken while away, held items) before anything else. "
-    "Ask only the held items (`held for user:` and `blocked: needs user`); never ask whether to continue or which "
-    "follow-up to do — run it."
+    "Ask only the held items (`held for user:` and `blocked: needs user`); never ask whether to continue: unfinished "
+    "work of the request goes on, and what the report lists as known and not built stays a list until the user asks."
 )
 HANGUP_NOTE_HANDOFF_OPEN = (
     "ai-dev-team: the /hangs-up hand-off is still open — hang-up mode is not on yet. Handle this message, then close "
@@ -1160,9 +1160,9 @@ def plain_words(text):
 
 HANDOFF_REASON = (
     "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~250k, and no agent runs, "
-    "so this is the point for a hand-off before the automatic summary near ~365k drops the rules. Update the board "
-    "and write its `resume:` note (dev-team `references/hand-off.md` §1; built or in-review tasks that need a new "
-    "agent first), then "
+    "so this is the point for a hand-off before the automatic summary near ~365k drops the rules. A fix round still "
+    "open is finished first (SendMessage to the agent it has). Then update the board and write its `resume:` note "
+    "(dev-team `references/hand-off.md` §1; built or in-review tasks that need a new agent first), then "
 )
 HANDOFF_PLAIN = (
     "end the turn telling the user, in their language, to type `/clear` and then `/ai-dev-team:on "

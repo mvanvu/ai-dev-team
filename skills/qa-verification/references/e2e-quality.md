@@ -49,20 +49,12 @@ Accounts (key names from test_logins), seed data, how each case creates and remo
 ## 2. Plan review
 The task's `reviewer` reviews the plan before qc writes a single spec for it, in **Plan review T{id}** mode, against §1 and the spec: every criterion and edge case covered, each expected result observable and decided by the spec, nothing the spec does not ask for, the data each case needs and how it is removed. Verdict `PLAN_PASS T{id}` or `PLAN_FAIL T{id}` with the points to change, in the verdict message; the reviewer writes no file, and qc copies each point into the plan's Review log with its resolution.
 
-The review runs while the developer builds, so it seldom delays the task. **The leader relays every step**:
+**The leader relays every step**:
 - `PLAN_READY T{id}` → spawn the task's reviewer (its Model per role model) in Plan review mode, or `SendMessage` the same reviewer for a later round.
-- `PLAN_FAIL` → the round's qc (the table below) fixes the plan; `PLAN_PASS` → `SendMessage` the qc that holds the plan: "PLAN_PASS T{id}: write the specs"; it writes them as drafts and reports `PREPARED T{id}`.
-- The agents kept are the last ones: the qc of the last plan round is the task's qc from then on ("QC T{id}" goes to it), and the reviewer of the last plan round is resumed for the task's review (dev-team Phase 4 step 2) instead of a fresh one; agents replaced by the ladder are retired.
+- `PLAN_FAIL` → the same qc fixes the plan; `PLAN_PASS` → `SendMessage` the qc that holds the plan: "PLAN_PASS T{id}: write the specs"; it writes them as drafts and reports `PREPARED T{id}`.
+- That qc stays the task's ("QC T{id}"), and the plan reviewer is resumed for the task's review (dev-team Phase 4 step 2).
 - Plan rounds are counted in the plan's Review log only, never in the task's Rounds column, and never mark the task `blocked`.
-- The developer's `DONE` before `PLAN_PASS`: the code review starts once the reviewer has returned its plan verdict, and qc's run waits for `PLAN_PASS` and the drafts; the task never runs qc on an unreviewed plan. **Rounds climb the model ladder until the plan is approved — nothing is left open**:
-
-| Round | qc that writes or fixes the plan | reviewer |
-|---|---|---|
-| 1 | the task's Prepare-mode qc | the task's reviewer |
-| 2 (after one `PLAN_FAIL`) | a fresh qc on `opus`, briefed with the plan and every open point | the same reviewer, on the changed cases only |
-| 3 (after two) | a fresh qc on `fable` when the run's Fable policy allows it (`ai-dev-team:dev-team` → `references/fable.md`), else `opus` | the reviewer on `opus` (a fresh one when the first ran on `sonnet`) |
-
-Still `PLAN_FAIL` after round 3 → **adjudication**: one fresh `reviewer` (on `fable` when the policy allows it, else `opus`) rules on each open point against the spec. A valid point is fixed by the round-3 qc and confirmed by the adjudicator on that point alone; an invalid one is closed in the Review log and in `decisions.md` with the reason; a point that turns on an ambiguous spec is asked to the user while present, and while the user is away takes the Recommended reading, recorded `confirm-on-return` (dev-team `references/hang-up.md` item 5). Every point ends fixed or ruled out; the plan's status becomes `approved`.
+- The developer's `DONE` before `PLAN_PASS`: the code review starts once the reviewer has returned its plan verdict, and qc's run waits for `PLAN_PASS` and the drafts; the task never runs qc on an unreviewed plan. **Two rounds, nothing left open**: round 1 lists every point at once; in round 2 the same reviewer checks only the changed cases. Still `PLAN_FAIL` → **adjudication**: one fresh `reviewer` on `opus` rules on each open point against the spec. A valid point is fixed by that qc and confirmed by the adjudicator on that point alone; an invalid one is closed in the Review log and in `decisions.md` with the reason; a point that turns on an ambiguous spec is asked to the user while present, and while the user is away takes the Recommended reading, recorded `confirm-on-return` (dev-team `references/hang-up.md` item 5). Every point ends fixed or ruled out; the plan's status becomes `approved`.
 
 **Changes after approval**: a selector, wait or helper change needs no review. A change of what a case expects, or a case dropped or weakened, sets the status to `re-review` and goes back to the same reviewer (`SendMessage`) before `QC_PASS` — the test oracle is never loosened by qc alone. **Single-verifier tasks** (Verify mode, no reviewer) skip the review: qc writes the plan, checks it against §1 itself and logs `self-check (single verifier)` in the Review log.
 

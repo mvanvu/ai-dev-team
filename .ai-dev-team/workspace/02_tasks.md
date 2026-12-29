@@ -1,5 +1,7 @@
 # Task board
 
+Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T21, T22, T23, T24, T25, T26, T27, T28
+
 | ID | Task | Owner | Files | Depends | Rules | Status | Rounds | QP |
 |---|---|---|---|---|---|---|---|---|
 | T5 | Entry, bin/run, snippets board, close, review, swap (security) | be | tools/tool.py, bin/run, tools/team_tool/__init__.py, tools/team_tool/snippets/{__init__,board,close,review,swap}.py | - | AC-1..AC-3, SEC-1, SEC-3 | done | 1 | 0 |
@@ -25,6 +27,9 @@
 | T25 | Guard bug: the leader's Read of a project file is denied as if it were an edit | be | tools/team_tool/guard/rules.py, tools/tests/test_guard*.py | T24 (relaxed: no edits to Markdown files or to T24's lines) | the repository CLAUDE.md | done | 0 | 0 |
 | T26 | Guard bug: words in an agent's or another session's message count as the user's prompt (hotfix switched on) | be | tools/team_tool/guard/session.py, tools/team_tool/guard/rules.py, tools/tests/test_guard3_hook.py | - | the repository CLAUDE.md | done | 2 | 0 |
 | T27 | Heavy commands start by live load (under 90 % CPU and RAM) instead of a computed slot count | be | skills/project-profiling/references/run-heavy.sh, tools/tests/test_scripts2_heavy.py, tools/tests/scripts_support.py, tools/check_plugin/shell.py, and the rule text that names the slots | - | the repository CLAUDE.md, D39 | done | 2 | 0 |
+| T28 | Findings stay in their task: one fix round, one capped leftover batch, a guard on rows added after the build started | be | skills/dev-team/SKILL.md, skills/dev-team/references/{resource-budget,gates,plan-phases,hand-off,test-scenarios}.md, skills/technical-design/SKILL.md, tools/team_tool/guard/**, tools/tests/test_guard*.py, .claude/CLAUDE.md, README.md | - | the repository CLAUDE.md, D41 | done | 1 | 0 |
+| T29a | Shorten the reference files T28 does not touch (pwa-headless-ui, ui-ux-design, qa browser testing, audits) | be | skills/pwa-headless-ui/**, skills/ui-ux-design/references/{presets,design-gate,ease-of-use}.md, skills/qa-verification/references/browser-testing.md, skills/technical-design/references/**, skills/security-review-checklist/references/full-audit.md, skills/code-review-checklist/references/** | - | the repository CLAUDE.md, D42 | review | 0 | 0 |
+| T29b | Shorten the core files: dev-team SKILL, rule-packs, resource-budget, gates and the other files of T28; lower the size limits of check_plugin | be | skills/dev-team/**, skills/{project-profiling,technical-design,implementation,qa-verification,hangs-up,pause}/SKILL.md, agents/**, tools/check_plugin/docs.py | T28 | the repository CLAUDE.md, D42 | in progress | 0 | 0 |
 
 ## Notes
 - 22:50 held for user: the credential matter of D12 (D12)
@@ -216,3 +221,22 @@
 - 18:56 T27 round 1 re-check (opus): findings 1 to 7 closed, 1 new major (a small or failed run replaces a measured build_gb), 2 minors; round 2 to the same developer (227k). Suite on round 1 code: guard 103 OK, accounts OK (neither is touched by round 2, still valid); the scripts part was stopped, it runs on the final code beside the re-check.
 - 19:06 T27 round 2 re-check (opus): APPROVED, findings 8 to 10 closed; verdict gate ✓. Final code: guard 103 and accounts 81 OK (run on round 1 code, untouched since), units 25 (1 skipped) and swap 61 OK; the script tests still run.
 - 19:08 T27 done and committed (1244cba); script tests 95 OK, check_plugin ok. Version 1.0.110 is set by the T27 developer, push of master follows (the user's approval of 18:38).
+- 09:32 T28 opened: the user ordered the change and the push (D41). phase0: upstream ✓ (0/0) · plugin ✓ (1.0.110) · tree clean · 16 threads, 24 GB free, disk 154 G: caps 8 developers, 6 verifiers. The shipped tool changes, so the push carries a bump to 1.0.111.
+- 09:32 T28 single-verifier: work on the plugin itself, one opus reviewer as .claude/CLAUDE.md says; no app to walk
+- 09:32 spawn T28: developer, model opus because it changes the guard, effort high, dev 1/8, disk 154 GB; base 35353c3
+- 09:42 T28 ruling: the guard reads a `Planned:` line on the board; a missing line is refused once the build has started.
+- 09:42 REQ-1: 1.1 check the whole plugin for faults of the same kind (rules that multiply rows, agents, rounds or waiting); 1.2 keep quality, security and low token use; 1.3 fast. Findings join T28's round 1, no new row. One opus reviewer audits an export of 35353c3 while T28 is built and then reviews T28's diff, verifiers 1/6, disk 154 GB.
+- 09:45 audit (opus): 9 major, 3 minor, all accepted into T28 (brief-T28-addendum.md); item 10 narrowed by the leader: security, critical, high and blocker findings keep one verifier each. The auditor goes on with the files it had not read.
+- 09:46 audit part 2 (opus): 4 major, 1 minor, accepted into T28 (brief-T28-part2.md).
+- 09:46 spawn T28 part 2: developer, model sonnet because text only, effort medium, dev 2/8, disk 154 GB. parallel: T28 ∥ T28 part 2 — files disjoint (worktrees.md belongs to part 2 from now on). Text points of the addendum that the first developer leaves go to this one.
+- 09:48 T28 HANDOVER (285k): code points of the addendum done (2 guard half, 10 workflow half, 13), text points left. They go to the part 2 developer (same task, small context), after its own five; no new agent.
+- 09:48 spawn T28 review of the code part: fresh reviewer, model opus because the guard changes, effort high, verifiers 1/6 (the auditor stands at 278k); whole suite runs beside it. Only Markdown changes meanwhile. The text part goes to the same reviewer afterwards.
+- 09:49 T29a own row: user. T29b own row: user. Both single-verifier (one opus reviewer, no app to walk). T29b waits for T28 (same files).
+- 09:49 spawn T29a: developer, model sonnet because it is text only, effort medium, dev 2/8, disk 154 GB. parallel: T28 ∥ T29a — files disjoint; T28 is committed by path.
+- 09:50 T28 review of the code (opus): 3 major, 7 minor, verdict gate ✓. Round 1 with all ten: fresh developer, model opus because it is the guard, effort high (the first stands at 289k), dev 3/8, disk 154 GB; brief-T28-round1.md. The suite run is stopped, it runs on the final code.
+- 09:53 T29a DONE: 175 KB to 166 KB (5 %), check_plugin ok. Leader looked at three files: tables, commands and checks, already terse, read only by tasks that need them. Accepted, no second pass; the saving has to come from the core files of T29b, which every session reads. One reviewer for T29a and T29b together; it checks the code examples of architecture.md that became prose.
+- 09:53 T28 text part DONE (check_plugin ok). The same reviewer (104k) reads it now; its findings join round 1. verifiers 1/6, dev 1/8 (round 1).
+- 09:55 T28 review of the text (opus): 4 major, 8 minor, verdict gate ✓; they join round 1, same text developer resumed (~200k, twelve small edits). Ruling: majors found after the batch get grouped rows with the reason leftover, review and qc, and the growth brake never holds back a major the run caused.
+- 10:01 T28 round 1 DONE (code and text). Same reviewer re-checks; whole suite runs beside it on the final code.
+- 10:02 T28 review round 1: APPROVED (22 findings closed), 2 minors listed: a 🏁 line that describes a product's waiting state can be sent back (reword it); `Planned: T1, 3` refuses T3 (the deny text says how to write it). verdict gate ✓. Committed; the push waits for the suite.
+- 10:02 spawn T29b in two parts, files disjoint: b1 dev-team SKILL.md with the leader's small references, b2 rule-packs, resource-budget, gates and the role skills. Two developers, model opus because every rule must keep its meaning, effort medium, dev 2/8, disk 154 GB.

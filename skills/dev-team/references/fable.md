@@ -8,7 +8,7 @@ Fable costs about twice Opus and its turns are slower, so the leader never choos
 3. A task that is high-risk **and** complex: spans several modules, involves concurrency or money, or migrates a lot of data.
 4. A full security audit; a threat model of a spec that handles money, auth across several parties or personal data.
 5. A design the user rejected twice (UI design mode, `ai-dev-team:ui-ux-design` → `references/design-gate.md` §4): the next revision runs on Fable.
-6. A plan review that still fails after two rounds (the round-3 qc and the reviewer adjudicator, `ai-dev-team:qa-verification` → `references/e2e-quality.md` §2).
+6. (merged: the plan-review adjudicator runs on `opus`)
 7. The synthesis agent (opus by default) of a greenfield product's request research (`references/request-research.md`).
 
 ## Setting the policy

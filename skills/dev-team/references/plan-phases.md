@@ -37,4 +37,4 @@ When it runs (dev-team SKILL → Phase 5 says when), over the whole diff of the 
 
 **Unattended** (hang-up mode, unless the user allowed `Workflow` before leaving): `references/hang-up.md` item 7.
 
-Write the `runId` to `$TEAM_WS/run_meta.json`; wait for the completion notification, never predict results. `confirmed` → fix tasks with their own board rows, review and qc (`COST-29`); the leader never runs suites or builds itself. `uncertain` → list for the user. `notReviewed` → spawn one `reviewer` for those files and that dimension, or name them as not reviewed in the Phase 6 report. Save the result to `$TEAM_WS/06_final_review.json`.
+Write the `runId` to `$TEAM_WS/run_meta.json`; wait for the completion notification. `confirmed` → one fix row per file group (`technical-design` 6n), with an `own row: leftover` note or a graver reason (`COST-30`), review and qc (`COST-29`); the leader never runs suites or builds. `uncertain` → list for the user. `notReviewed` → spawn one `reviewer` for those files and that dimension, or name them unreviewed in the Phase 6 report. Save the result to `$TEAM_WS/06_final_review.json`.

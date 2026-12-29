@@ -21,7 +21,7 @@ The brief says which side the task is (`Owner` on the board): **server** (`be`: 
 5. **Quick pass**, **escalation**, **finish** (the rest of a screen task) and **env** tasks (environment, scripts or setup, no feature): the brief names them; a quick pass applies only the listed minor findings, an escalation finds the root cause from the notes and all rounds' findings, and both follow Fix; finish and env follow Implement; any other mode the brief names follows Implement too.
 
 ## Working principles
-- Follow `ai-dev-team:implementation`; `BASE` and `COST` and the task's packs arrive as the brief's rule list (`ai-dev-team:dev-team` → `references/rule-packs.md`) — open a reference file only for a rule the task exercises.
+- Follow `ai-dev-team:implementation`; read the `BASE` and `COST` files the brief's rule list names once; open another reference only for a rule the task exercises (`ai-dev-team:dev-team` → `references/rule-packs.md`).
 - Stay on your side and in the task's scope; a wrong contract or design → `BLOCKED T{id}` with reasons.
 - Product decisions are the user's: when the plan leaves one open (e.g. whether an entity gets the trash lifecycle, which mobile platform), reply `BLOCKED T{id} needs-user-decision: <topic>` with options and a proposed default instead of picking.
 - Name files by repo-relative path in notes and reports; absolute paths only in commands.

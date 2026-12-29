@@ -208,7 +208,8 @@ class FinalReview(unittest.TestCase):
         # the further agent covers one file and leaves one
         got = support.final_review(
             '{"dimensions": ["correctness"], "scope": "git diff a..b"}',
-            "if (label.startsWith('verify')) return { status: 'confirmed', reason: 'r' }; "
+            "if (label.startsWith('verify')) return { verdicts: [{ number: 1, status: 'confirmed', reason: 'r' }, "
+            "{ number: 2, status: 'confirmed', reason: 's' }] }; "
             "return label.endsWith(':rest') ? { findings: [%s], notReviewed: ['c.rs'] } "
             ": { findings: [%s], notReviewed: ['b.rs', 'c.rs'] }" % (finding, finding),
         )
@@ -218,6 +219,31 @@ class FinalReview(unittest.TestCase):
         self.assertIn("c.rs", rest)
         self.assertEqual(len(got["result"]["confirmed"]), 2, "both agents' findings count")
         self.assertEqual(got["result"]["notReviewed"], [{"dimension": "correctness", "files": ["c.rs"]}])
+
+        # majors of one file share a verifier, six at most; a security, critical, high or blocker finding never does
+        found = ", ".join("{ title: 't%d', file: '%s', severity: '%s', scenario: 's', fix: 'f' }" % row for row in (
+            [(n, "a.rs", "major") for n in range(8)] + [(8, "a.rs", "blocker"), (9, "b.rs", "major"), (10, "a.rs", "minor"),
+                                                        (11, "a.rs", "high")]))
+        answer = (
+            "if (!label.startsWith('verify')) return { findings: [%s], notReviewed: [] }; "
+            "if (!prompt.includes('each of these findings')) return { status: 'confirmed', reason: 'alone' }; "
+            "const numbers = prompt.includes('6. {') ? [%%s] : [2, 1]; return { verdicts: numbers.map(number => "
+            "({ number, status: number === 2 ? 'refuted' : 'confirmed', reason: 'r' + number })) }" % found)
+        got = support.final_review('{"dimensions": ["correctness"], "scope": "x"}', answer % "3, 2, 1, 4, 6, 5")
+        self.assertEqual(sorted(labels(got)[1:]), ["verify:a.rs"] * 4 + ["verify:b.rs"])
+        self.assertEqual([f["title"] for f in got["result"]["confirmed"]],
+                         ["t0", "t2", "t3", "t4", "t5", "t6", "t8", "t9", "t11"], "each verdict goes to its number")
+        self.assertEqual(got["result"]["uncertain"], [])
+        self.assertEqual([f["title"] for f in got["result"]["minor"]], ["t10"])
+        for numbers in ("0, 1, 2, 3, 4, 5", "2, 3, 4, 5, 6, 7", "1, 2, 3, 4, 5", "1, 2, 2, 4, 5, 6",
+                        "1, 2, 3, 4, 5, 6, 2", ""):
+            with self.subTest(numbers=numbers):
+                got = support.final_review('{"dimensions": ["correctness"], "scope": "x"}', answer % numbers)
+                self.assertEqual([f["title"] for f in got["result"]["uncertain"]],
+                                 ["t0", "t1", "t2", "t3", "t4", "t5"], "no verdict of a mixed-up share counts")
+                self.assertEqual([f["title"] for f in got["result"]["confirmed"]], ["t6", "t8", "t9", "t11"])
+        got = support.final_review('{"dimensions": ["security"], "scope": "x"}', answer % "1")
+        self.assertEqual(len(labels(got)), 12, "one verifier per security finding")
 
         # groups: each agent gets its own paths, the other groups and the contracts; a failed group is reported
         got = support.final_review(

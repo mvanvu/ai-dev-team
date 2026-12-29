@@ -1,0 +1,11 @@
+# T28 part 2: five text fixes, own files only
+
+Same task T28; design in brief-T28-developer.md and D41. Another developer edits the other skill files, the guard and the tests at the same time: touch ONLY these files.
+1. skills/ui-ux-design/references/authentic-design.md REAL-12: against a prototype or screenshot, a visible difference in shape, proportion or density is major. Against a wireframe only structure, order, missing elements and values the spec states (tokens, sizes) are; small padding, radius or spacing differences are minor. User rules and measured checks stay major. Agree with ui-ux-design/SKILL.md design QA (editable too).
+2. skills/dev-team/references/worktrees.md (one task at a time; item 29): the integration-branch sentence of COST-37 applies to every stack: tasks ready together merge into one integration branch and the merge check runs once there; a task whose tests fail is taken out and goes back to its developer. Every test still runs on the merged code. The file already carries an uncommitted T28 edit: keep it.
+3. skills/security-review-checklist/references/automated-abuse.md §3 (and SKILL.md there if needed): a shared control the project lacks is one planned task, done before sign-off; other tasks cite its ID as n-o. Endpoint checks (authorization, response fields, page size) are never deferred; only the user can accept the risk instead.
+4. skills/project-profiling/SKILL.md: profiling does not run `test (full)` or `test (e2e, all)`: record `not-run: sign-off`, check that the command resolves (its script or target exists), and run `test (smoke)`. A refresh reruns only commands whose definition or toolchain changed.
+5. skills/dev-team/references/device-preview.md: offer the preview once per run, as one plain-text line, no dialog. If skills/dev-team/SKILL.md (Device preview) needs a matching word, write the exact line in your notes instead of editing it.
+Rewrite in place, prefer shortening, one source per rule, English, plain wording, no project names, size budgets of check_plugin. Read .claude/CLAUDE.md first. No tests, commit, push or bump.
+Check at the end: `python3 tools/check_plugin` (a failure in a file you do not own is reported, not fixed).
+Notes: 04_dev_T28-part2.md, short: change per file, check output, `## Rule compliance`, `## Self-review`. End with DONE or BLOCKED and at most 10 lines.

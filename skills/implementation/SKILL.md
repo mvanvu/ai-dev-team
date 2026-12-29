@@ -5,11 +5,11 @@ description: "How the developer implements a task: read plan, UI spec and threat
 
 # Implementation
 
-Your rules arrive as the brief's rule list (`BASE`, `COST`, the task's packs — index in `ai-dev-team:dev-team` → `references/rule-packs.md` §2). This skill is the procedure; the rule IDs below point to the checks you report on.
+Your rules arrive as the brief's rule list (`ai-dev-team:dev-team` → `references/rule-packs.md` §1). This skill is the procedure; the rule IDs below point to the checks you report on.
 
 ## Before coding
 1. Read the task row in `$TEAM_WS/02_tasks.md`, the related plan contract, the UI spec section (tag `ui`) and threat-model requirements (tag `security`).
-2. Read the rule list. Open a pack's reference file only for the section behind a rule this task exercises.
+2. Read the rule list and the `BASE` and `COST` files once; open another pack's reference file only for the section behind a rule this task exercises.
 3. Read the code you will touch and its existing tests **by section**: in a project rule file, a file the brief names, older notes or a long source file, find the heading or symbol with `grep -n` (`grep -n '^#' <file>` lists the headings) and read that section or range; never a rule file or a long source file whole up front. Match local conventions from the project profile. Check data or pages with the lightest tool (`COST-7`).
 4. **Reuse first** (`BASE-16`): `$TEAM_STATE/capabilities.md`, the brief's reuse notes, then a bounded search by name; record what you looked for in the notes' `## Reuse` table and add what you build that others can reuse to `capabilities.md`.
 5. **Notes from the start** (`BASE-19`): create `$TEAM_WS/04_dev_T{id}.md` before the first change and add a progress line after each step (and per case group in a long verification run, `COST-23`). In a worktree, notes and capability-index lines go to the main tree's `$TEAM_WS` / `$TEAM_STATE` by the absolute paths the brief gives, never under the worktree's `.ai-dev-team/` (`ai-dev-team:dev-team` → `references/worktrees.md`, **Team files stay off task branches**); only when that write is denied, follow its notes fallback (notes at the same path in the worktree, `notes: worktree copy <path>` in the hand-off).

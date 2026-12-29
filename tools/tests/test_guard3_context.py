@@ -291,6 +291,13 @@ class QcBesideBuildTest(gs.GuardCase):
         ok("the board names its qc", "- 10:00 T1 dev + qc prepare spawned, model sonnet", [build])
         ok("single verifier", "- 10:00 T1 single-verifier: 2 files, one module", [build])
         ok("no slot", "- 10:00 T1 no qc slot: 4/4 verifiers run", [build])
+        ok("a row of the leftover batch", "- 10:00 T1 own row: leftover — 4 findings in src/api", [build])
+        asked("another late row", "- 10:00 T1 own row: blocker — sign-in fails", [build])
+        asked("a word that only starts like a reason", "- 10:00 T1 own row: leftover-like — x", [build])
+        below = "- 10:00 T1 done\n\n| T8 | list | in progress | 0 |\n"
+        self.assertIn("T8 is being built", asked("a row below a note", below, [(DEV, "Build T8", "x", True)]))
+        polish = BUILT + "| POLISH-ui | x | in progress | 0 |\n"
+        passes("a POLISH row", polish, "", [(DEV, "Implement POLISH-ui", "x", True)], {})
         for note in (
             "T1 PREPARED (8 files, 14 cases)", "T1 qc prepared and waits for DONE",
             "T1 qc PLAN_READY, reviewer reads it", "T1 dev and qc (prepare) spawned at 09:00",

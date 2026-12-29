@@ -14,6 +14,8 @@ const FINDINGS = { type: 'object', required: ['findings', 'notReviewed'], proper
 const VERDICT = { type: 'object', required: ['status', 'reason'], properties: {
   status: { type: 'string', enum: ['confirmed', 'refuted', 'uncertain'] },
   reason: { type: 'string' } } }
+const VERDICTS = { type: 'object', required: ['verdicts'], properties: { verdicts: { type: 'array', items: {
+  ...VERDICT, required: ['number', ...VERDICT.required], properties: { number: { type: 'integer' }, ...VERDICT.properties } } } } }
 
 // Plugin agents are namespaced; the leader passes the prefix it sees in the agent list.
 const P = args.agentPrefix ?? 'ai-dev-team:'
@@ -43,7 +45,41 @@ const slot = async run => {
   try { return await run() } finally { active--; waiting.shift()?.() }
 }
 
-const verifierModel = f => (f.severity === 'major' && f.dimension !== 'security' ? 'sonnet' : 'opus')
+// A security, critical, high or blocker finding has a verifier of its own; other majors of one file share one.
+const alone = f => f.severity !== 'major' || f.dimension === 'security'
+const SHARE = 6
+const shares = findings => {
+  const open = new Map()
+  const out = []
+  for (const f of findings) {
+    let share = alone(f) ? null : open.get(f.file)
+    if (!share || share.length === SHARE) {
+      share = []
+      out.push(share)
+      if (!alone(f)) open.set(f.file, share)
+    }
+    share.push(f)
+  }
+  return out
+}
+const HOW = 'Try to refute it by reading the code, callers, guards and tests. confirmed = reachable failure; refuted = prevented; uncertain = cannot decide.'
+const verify = (share, schema, prompt) => slot(() => agent(`${prompt}\n${ctx}`,
+  { agentType: REVIEWER, model: alone(share[0]) ? 'opus' : 'sonnet', label: `verify:${share[0].file}`, phase: 'Verify', schema, effort: 'high' }))
+  .catch(() => null)
+const verified = async share => {
+  const none = { status: 'uncertain', reason: 'verifier failed' }
+  if (share.length === 1) {
+    const v = await verify(share, VERDICT, `Adversarially verify this finding. ${HOW}\n${JSON.stringify(share[0])}`)
+    return [{ ...share[0], verdict: v ?? none }]
+  }
+  const got = await verify(share, VERDICTS,
+    `Adversarially verify each of these findings on its own; one verdict says nothing about the next. ${HOW} Return one verdict with its own reason per number.\n${share.map((f, i) => `${i + 1}. ${JSON.stringify(f)}`).join('\n')}`)
+  // a missing, doubled or shifted number may move a verdict to another finding, so then none of them counts
+  const sorted = [...(got?.verdicts ?? [])].sort((a, b) => a.number - b.number)
+  const matched = sorted.length === share.length && sorted.every((v, i) => v.number === i + 1)
+  return share.map((f, i) => ({ ...f, verdict: matched ? { status: sorted[i].status, reason: sorted[i].reason }
+    : got ? { status: 'uncertain', reason: 'the verdict numbers do not match the findings' } : none }))
+}
 
 // `args.groups` (rule-checks.sh review-groups) splits a large diff: each dimension gets one reviewer per group.
 const groups = args.groups?.length > 1 ? args.groups : [null]
@@ -76,14 +112,12 @@ const reviewPart = async p => {
 const results = (await pipeline(
   parts,
   reviewPart,
-  async (r, p) => ({ ...r, dimension: p.dimension, findings: await parallel(r.findings.map(found => ({ ...found, dimension: p.dimension })).map(f => () =>
-    SERIOUS.includes(f.severity)
-      ? slot(() => agent(
-          `Adversarially verify this finding. Try to refute it by reading the code, callers, guards and tests. confirmed = reachable failure; refuted = prevented; uncertain = cannot decide.\n${JSON.stringify(f)}\n${ctx}`,
-          { agentType: REVIEWER, model: verifierModel(f), label: `verify:${f.file}`, phase: 'Verify', schema: VERDICT, effort: 'high' }))
-          .catch(() => null)
-          .then(v => ({ ...f, verdict: v ?? { status: 'uncertain', reason: 'verifier failed' } }))
-      : Promise.resolve({ ...f, verdict: { status: 'unverified', reason: `${f.severity} severity: below the verification bar, not verified` } }))) })
+  async (r, p) => {
+    const found = r.findings.map(f => ({ ...f, dimension: p.dimension }))
+    const below = found.filter(f => !SERIOUS.includes(f.severity)).map(f => ({ ...f, verdict: { status: 'unverified', reason: `${f.severity} severity: below the verification bar, not verified` } }))
+    const judged = await parallel(shares(found.filter(f => SERIOUS.includes(f.severity))).map(share => () => verified(share)))
+    return { ...r, dimension: p.dimension, findings: [...judged.flat(), ...below] }
+  }
 )).map((r, i) => r ?? { failed: true, dimension: parts[i].dimension, findings: [], left: parts[i].paths ?? WHOLE })
 
 const missing = args.dimensions.filter(d => results.filter(r => r.dimension === d).every(r => r.failed)).length

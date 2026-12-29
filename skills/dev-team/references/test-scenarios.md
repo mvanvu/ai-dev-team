@@ -36,6 +36,12 @@ Expected behavior of the `ai-dev-team:dev-team` skill, used when changing or eva
 4. A note written by `/pause`, or read on another machine, gets Phase 0 as written instead.
 5. In a plain `claude` session T6 starts at once, and the hand-off waits for a turn end with no agent running.
 
+## Edge flow — findings after the build started
+1. `Planned: T1, T2, T3`. T1's review, qc and developer report defects: one fix round on T1, `SendMessage` to its developer.
+2. The re-check finds a major the fix did not cause: approved, listed `- leftover:`; T1 is `done`.
+3. A developer spawn for a new row `FR-1` without `own row:` is refused.
+4. After T3 the list becomes `POLISH-<area>` rows, then sign-off.
+
 ## Edge flow — a due time passes
 1. T4 is briefed at 13:20 with `report by 14:05` and `Prove first: the export library streams 100k rows`; the `eta:` line names T4 14:05, and the checkpoint is armed for 14:05 at the latest.
 2. The proof holds, so no message. At 14:05 T4 is not done: the developer sends one line (two criteria left, ~15 min) and works on.

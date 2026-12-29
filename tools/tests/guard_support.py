@@ -311,6 +311,7 @@ def sized_run(sid, size):
     tmp = scratch()
     root = os.path.join(tmp, "repo")
     write(os.path.join(root, ".ai-dev-team/workspace/02_tasks.md"),
+          "Planned: T3, T7, POLISH-ui\n\n"
           "| ID | Task | Owner |\n|---|---|---|\n| T3 | Orders list | fe |\n| **T7** | Export | be |\n"
           "| POLISH-ui | x | fe |\n\n## Sides\n| Side | Rows |\n|---|---|\n| server | 1 |\n")
     write(os.path.join(root, ".ai-dev-team/workspace/04_dev_T3.md"), "## Steps\n- built\n")
