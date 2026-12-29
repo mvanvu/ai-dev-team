@@ -112,8 +112,8 @@ Hang-up mode is command-only: `/hangs-up` starts it, only `/iam-back` ends it. I
    - read the `load:` and `memory:` lines of `run-heavy.sh --status` (`COST-36`), its `ALARM` (`COST-34`) and leftover-process reports (`COST-39`); while worktree tasks are open, run `$TEAM_BIN/rule-checks.sh disk <repo> <disk_floor_gb> --fix` (`COST-22`).
 - A prompt that opens with `ai-dev-team watchdog:` comes from the plugin's own watchdog (stalled turns, API errors; in hang-up mode also idle sessions, late checkpoints, unanswered prompts): do what it says and continue the run.
 
-## Device preview (QR to the user's phone)
-When the user asks to see the app on their phone ("open it on my phone", "QR code"), or a mobile UI task has just reached `done` while the user is present, follow `references/device-preview.md`.
+## Device preview (on the user's phone)
+When the user asks to see the app on their phone ("open it on my phone"), or a mobile UI task has just reached `done` while the user is present, follow `references/device-preview.md`.
 
 ## Phase 0 — Context check
 On a board with a `resume:` note, read `references/hand-off.md` §2 first: it says which steps run and what to read. Details of the steps marked ▸ are in `references/phase0-identity.md` → **Step details**: read them when Phase 0 runs as written, else only the named item.

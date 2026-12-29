@@ -102,8 +102,6 @@ claude --plugin-dir . plugin details ai-dev-team
 
 The version is bumped only when a push changes the shipped tool (`bin/run`, `tools/tool.py`, `tools/team_tool/`).
 
-The QR encoder `skills/project-profiling/references/qr.mjs` is adapted from Project Nayuki's QR Code generator (MIT), see `THIRD-PARTY-NOTICES.md`.
-
 ## License
 
 MIT — see [LICENSE](LICENSE).

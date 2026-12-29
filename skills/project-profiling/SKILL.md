@@ -125,7 +125,7 @@ heavy_max_gb: <hard RAM cap of one heavy command; omit for the RAM free at its s
 build_gb: <peak RAM of one build-and-test run, measured or estimated>
 app_url: <the app URL on this machine, e.g. http://localhost:8080>
 tools: <local SDK or tool paths the commands need, e.g. flutter=~/.local/state/ai-dev-team/flutter/bin/flutter; none>
-device_preview: <modes of $TEAM_BIN/device-preview.mjs this machine supports: web, url, apk, android-pair (needs adb); none>
+device_preview: <modes of $TEAM_BIN/device-preview.mjs this machine supports: web, url, apk, android-code (needs adb); none>
 ---
 ```
 
