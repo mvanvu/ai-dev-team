@@ -35,18 +35,14 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 | T31 | Remove THIRD-PARTY-NOTICES.md and the QR feature; the phone preview gives the address only | be | THIRD-PARTY-NOTICES.md, skills/project-profiling/references/**, skills/dev-team/**, README.md, .claude/CLAUDE.md, tools/** where they name QR | - | the repository CLAUDE.md | done | 1 | 0 |
 | T32 | Heavy work waits only on the 90 % gate: no reserved quiet machine, no asking another session to pause; guard check | be | skills/dev-team/SKILL.md, skills/dev-team/references/{leader-budget,resource-budget}.md, tools/team_tool/guard/rules.py, tools/tests/test_guard_team.py, hooks/hooks.json, .claude/CLAUDE.md, README.md | - | COST-36 | done | 2 | 0 |
 | T33 | Close the leftovers of the hold guard | be | tools/team_tool/guard/{holds,rules,__init__}.py, tools/tests/test_guard_holds.py, hooks/hooks.json, .claude/CLAUDE.md | T32 | COST-36 | done | 2 | 1 |
+| T34 | end-clean cleans at once: no wait for heavy commands or recent builds | be | skills/project-profiling/references/rule-checks.sh, skills/dev-team/references/leader-budget.md, tools/tests/test_scripts_clean.py, tools/tests/test_scripts2_heavy.py | - | COST-22 | done | 0 | 0 |
 
 ## Notes
-- log: 205 earlier notes in 02_tasks-log.md (finished work, superseded resume and eta notes; read it only for the ETA basis or a question about past work)
+- log: 210 earlier notes in 02_tasks-log.md (finished work, superseded resume and eta notes; read it only for the ETA basis or a question about past work)
 - 22:50 held for user: the credential matter of D12 (D12)
 - 05:58 phase0: paths ✓ · upstream ✓ (fetched, 3 ahead, not pushed) · plugin ✓ (1.0.106 current) · stack n-a · caps 3 developers, 4 verifiers, 2 slots (8 threads, 11 GB available, 77 GB disk) · no profile (the plugin itself, commands in .claude/CLAUDE.md)
 - 05:58 held for user: the push of 1.0.107 (three local commits); one account needs /login
 - eta: ~09:00 (review of the guard's quick pass and T16 side by side until 08:35, whole suite and last review 08:55)
-- 13:40 T31 opened: the user ordered the file removed and nothing else touched. The MIT text of the QR library has to stay with the code, so it goes beside qr.mjs. route: light tier. No commit or push asked.
-- 13:40 T31 single-verifier: one opus reviewer after DONE, as the repository CLAUDE.md asks; no app to walk.
-- 13:40 spawn T31: developer, model sonnet because it is a small removal, effort low, dev 1/8.
-- 13:43 T31 scope: the user decided to remove everything about QR (13:43); the phone preview stays and gives an address to type. Same developer, same row.
-- 13:45 T31 DONE: DONE gate ok (files in scope, proof runs in the notes).
 - 13:45 spawn T31 review: reviewer, model opus because a script under references/ changes and it serves files on the network, effort high, verifiers 1/6.
 - 13:47 T31 review (opus): CHANGES_REQUESTED, 1 major, 5 minor, verdict gate ok. Round 1 with all six to the same developer (99k).
 - 13:50 T31 round 1 DONE, DONE gate ok; the same reviewer re-checks the new diff.
@@ -90,3 +86,8 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 - 09:44 T33 re-check round 2: APPROVED, 5 minors; verdict gate ok; guard suite 133 OK, run by the leader. Quick pass 1 with the two the reviewer advises and one old gap, same developer (184k). eta: ~10:00
 - 09:52 T33 quick pass DONE: 133 guard tests OK on the final code by its report. The same reviewer checks the diff (204k, a short look).
 - 09:55 T33 quick pass APPROVED, one minor listed in the report (a text that lists what the guard refuses). T33 done; commit and push 1.0.114.
+- 14:12 T34 own row: user
+- 14:12 T34 no qc slot: script change proven by its own tests, one opus reviewer as the repository CLAUDE.md asks
+- 14:12 T34 spawn: developer, model opus because the script deletes files, effort medium, dev 1/8. eta: ~14:30
+- 14:18 T34 DONE: 56 script tests OK by its report. Spawn review: model opus because a script changes, effort medium, verifiers 1/6. Whole suite beside it.
+- 14:26 T34 APPROVED (opus), 3 minors left as they are and listed in the report; whole suite 407 OK (1 skipped), check_plugin ok, validate ok. T34 done, not committed: the user has not asked.

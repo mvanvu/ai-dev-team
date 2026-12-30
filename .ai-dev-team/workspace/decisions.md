@@ -23,3 +23,4 @@
 - D43 (10:43, T30): the user asked why the rest was not done, after the question about the bump: everything left open is done now and pushed as 1.0.112 (the guard changes, so the bump follows the repository's rule). The COST items only the leader follows move to a reference only the leader reads; IDs stay.
 - D44 (17:17, T32): the user confirmed that the 90 % CPU/RAM gate of run-heavy.sh is the only reason to hold heavy work for the machine's sake, measuring included, and ordered the fix. The existing rules are rewritten in place (COST-36, resource-budget section 4), no new ID; the guard refuses briefs and messages that reserve the machine.
 - 18:05 paused by the user
+- D45 (14:12, T34): the user decided that the end-of-run clean-up waits for nothing: when all work is done no build is in use. end-clean loses its heavy-command wait and the 20-minute hold; clean-up during a run (disk --fix) and prune-caches keep theirs.

@@ -1,5 +1,10 @@
 # Finished batches
 
+- 2026-12-30 — The end-of-run clean-up waits for nothing (T34, no version bump; workspace still in place)
+  Decisions in force: D45 end-clean runs every step at once, whatever heavy command runs and however fresh a merged worktree's output is; disk --fix during a run and prune-caches keep their waits.
+  Accepted: another session still building in the same repository loses its build output and builds again.
+  Open for a later update: no test covers the leaked-process step of end-clean while a heavy command runs; a failed delete of a merged worktree's output is printed but not in the exit status.
+  Durations: 14:12 to 14:26, no fix round; the whole suite in a row took 7 minutes of it.
 - 2026-12-30 — The hold guard also judges final reports, its leftovers are closed (T33, version 1.0.114; workspace still in place)
   Decisions in force: COST-36 as in D44. A mention of run-heavy.sh or the queue excuses only a busy machine. An agent's final report (SubagentHandback, else SubagentStop) that tells of held heavy work is refused once per agent, by one mark file per agent; the second always passes. A sentence about what the guard refuses is cut out and the rest is judged.
   Not built: a check for an agent that waits in silence. Of 625 old reports with something not run, 606 had other reasons, and run-heavy.sh --status shows only the present.

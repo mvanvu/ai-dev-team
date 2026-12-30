@@ -243,3 +243,8 @@
   Next: developer (opus, medium) on brief-T33.md; then an opus reviewer beside the suite in four parts through run-heavy.sh (guard, scripts, accounts, rest; about 4 minutes); fixes; version 1.0.114; commit; push to master (the user's order for the resource task covers it); message to the other local sessions; digest (rewrite the T32 entry's Open line); end-clean --fix; report.
   The user wants it fast, small changes in about 5 minutes: hold the round to the five items. The e2e proposal is dropped, do not raise it.
   To the user: Vietnamese, short, plain; say what is still not caught and why.
+- 13:40 T31 opened: the user ordered the file removed and nothing else touched. The MIT text of the QR library has to stay with the code, so it goes beside qr.mjs. route: light tier. No commit or push asked.
+- 13:40 T31 single-verifier: one opus reviewer after DONE, as the repository CLAUDE.md asks; no app to walk.
+- 13:40 spawn T31: developer, model sonnet because it is a small removal, effort low, dev 1/8.
+- 13:43 T31 scope: the user decided to remove everything about QR (13:43); the phone preview stays and gives an address to type. Same developer, same row.
+- 13:45 T31 DONE: DONE gate ok (files in scope, proof runs in the notes).
