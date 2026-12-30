@@ -2702,6 +2702,7 @@ def user_prompt(data, out):
 
 def denial(data):
     """The deny text for a tool call, or None: the rules of every session first, then those of a team session."""
+    from . import leaks
     if data.get("tool_name") == REPORT:
         return report_denial(data, tool_input(data).get("message"))  # any other rule could refuse it for good
     # Hang-up mode: the user opted in with /hangs-up, so it applies to this session whether or not a run is open.
@@ -2715,6 +2716,11 @@ def denial(data):
         misplaced = None  # what this rule cannot read must not end the checks after it
     if misplaced:
         return misplaced
+    # the mask runs in every session, so any of them could write its marker over a real value
+    unmasked = checked(leaks.masked_write_denied, data) if data.get("tool_name") in (
+        "Bash", "NotebookEdit", *EDITS) else None
+    if unmasked:
+        return unmasked
     if team_off_denied(data):
         return TEAM_OFF_REASON if team_switch(data) == "off" else TEAM_DEFAULT_OFF_REASON
     if hangup_state(data) == "active" and data.get("tool_name") in DIALOGS:
@@ -2734,8 +2740,17 @@ def denial(data):
     return common_denial(data, root, False, leads) or (leader_denial(data, root) if leads else None)
 
 
+def checked(check, *args):
+    """The deny text of a check, or None where it cannot read the call: that must not end the checks after it."""
+    try:
+        return check(*args)
+    except Exception:
+        return None
+
+
 def common_denial(data, root, agent, judged):
     """The rules of the leader and its agents; `judged` turns on those about notes and code comments."""
+    from . import leaks
     tool = data.get("tool_name")
     if tool == "Bash":
         shared = shared_tree_match(data, agent)
@@ -2751,6 +2766,9 @@ def common_denial(data, root, agent, judged):
         removed = shell.unguarded_rm(command, 0)
         if removed:
             return RM_REASON.format(target=removed[0], fix=removed[1])
+    leak = checked(leaks.leak_denied, data, team_bin()) if tool in ("Bash", "Read", "Grep") else None
+    if leak:
+        return leak
     if judged and (tool == "Bash" or tool in EDITS):
         found = user_words_lines(data, root)
         if found:

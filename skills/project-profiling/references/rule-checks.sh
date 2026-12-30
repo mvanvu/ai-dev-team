@@ -118,6 +118,9 @@
 #                           BASE-25: the task notes quote every part (split at && || ;) of the profile's guard
 #                           command as written (a Commands row whose first cell starts with "guard", or a "guard:"
 #                           line); a wrapper prefix is fine, a run narrowed to some files or one package is not
+#   mask                    BASE-21   not a check: copies stdin to stdout with every token and secret value it knows
+#                           replaced by `<masked:KIND>`, as the plugin does with tool output; process listings go
+#                           through it: `ps -ef | $TEAM_BIN/rule-checks.sh mask`
 #   disk [repo] [min GB] [--fix]
 #                           COST-22   free space of the repository's filesystem (below <min GB>, default 20: no new
 #                           worktree task), and the git-ignored directories over 100 MB (build output, dependency
@@ -1509,6 +1512,7 @@ case "$check" in
   prune-archives) prune_archives ${@+"$@"} ;;
   worktree-base) worktree_base ${@+"$@"} ;;
   worktree-team-files) worktree_team_files ${@+"$@"} ;;
+  mask) exec "$(dirname "$0")/tool" mask ;;
   all)
     status=0
     check_arch || status=1

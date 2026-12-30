@@ -526,6 +526,19 @@ class RunHeavy(HeavyCase):
             with self.subTest(what):
                 self.assertEqual(re.findall(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", shown), [], repr(shown))
 
+    def test_run_heavy_shows_and_stores_no_token_of_a_command(self):
+        token = "gh" + "p_" + "Ab3x" * 9
+        owner = os.path.join(self.t, "heavy.lock.owner")
+        leaves = "cat \"$1\"; sh -c 'sleep 60; :' x " + token + " >/dev/null 2>&1 & sleep 0.3; cat \"$1\""
+        run = self.heavy(["sh", "-c", leaves, "sh", owner, token], AI_DEV_TEAM_KEEP_CHILDREN="0")
+        self.assertIn("<masked:github>", out_of(run))
+        self.assertIn("left running", err_of(run))
+        self.assertIn("sleep 60; : x <masked:github>", err_of(run))
+        slow = self.heavy(["sh", "-c", "sleep 60", token], AI_DEV_TEAM_TIMEOUT="1")
+        self.assertIn("<masked:github>", err_of(slow))
+        shown = [out_of(run), err_of(run), err_of(slow), read(self.log)]
+        self.assertNotIn(token, "".join(shown))
+
     def test_run_heavy_never_runs_more_than_any_waiting_caller_allows(self):
         self.hold_slot()
         callers = [self.spawn(["true"], AI_DEV_TEAM_AGED="0", AI_DEV_TEAM_LOCK_WAIT="4") for _ in range(2)]

@@ -20,9 +20,10 @@ import os
 import sys
 
 from . import (  # `session` is a function of `sessions`, see below
-    drivers, holds, notes, rt, rules, session as sessions, shell, tabs)
+    drivers, holds, leaks, notes, rt, rules, session as sessions, shell, tabs)
 from .rules import *  # noqa: F401,F403
 from .session import *  # noqa: F401,F403
+from .. import mask
 
 # Claude Code ends the hook after 10 s; past this many seconds the call goes through.
 TIME_LIMIT = 8
@@ -47,11 +48,12 @@ class Out:
                 pass
 
     def block(self, reason):
-        self.emit({"decision": "block", "reason": reason})
+        self.emit({"decision": "block", "reason": mask.text(reason)})
 
     def deny(self, reason):
         self.emit({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}})
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": mask.text(reason)}})
 
     def text(self):
         return "".join(line + "\n" for line in self.lines)
@@ -120,6 +122,6 @@ def patterns():
     """(name, pattern) of every fixed pattern of the guard, for the test that all of them compile."""
     from ..snippets import HISTORY_COMMENT
     found = {"HISTORY_COMMENT": rt.Re(HISTORY_COMMENT)}
-    for module in (rt, shell, sessions, notes, tabs, drivers, holds, rules):
+    for module in (rt, shell, sessions, notes, tabs, drivers, holds, leaks, rules):
         found.update((name, value) for name, value in vars(module).items() if isinstance(value, rt.Re))
     return list(found.items())

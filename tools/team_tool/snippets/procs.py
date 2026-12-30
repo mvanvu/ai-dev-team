@@ -8,6 +8,7 @@ import sys
 import time
 
 from . import arg
+from .. import mask
 from .board import SPACE
 
 USAGE = "end-clean-procs <repo> <fix 0|1> <CLAUDE_PID> <ssh agents 0|1>"
@@ -152,7 +153,7 @@ class Scan:
             return
         values = [lossy(entry).partition("=")[2] for entry in env]
         if any(map(self.in_repo, [folder, command] + values)):
-            self.leaked.append((pid, command[:120] or "?"))
+            self.leaked.append((pid, mask.text(command)[:120] or "?"))
 
     def look_at_ssh_agent(self, pid, session_start):
         """`ssh-agent -s` names its socket after the process that ran it and forks once, so that process is the

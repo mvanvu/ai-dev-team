@@ -269,7 +269,7 @@ class UserChromeTest(gs.GuardCase):
             f"grep -rn '{start}' .",
             "rg playwright-mcp . | grep -e --extension",
             f"echo \"{start}\"",
-            f"pgrep -af '{start}'",
+            f"pgrep -f '{start}'",
             f"ls  # {start}",
             f"cat > .ai-dev-team/workspace/n.md <<'EOF'\n{start}\nEOF",
             "npm ls @playwright/mcp; other --extension",

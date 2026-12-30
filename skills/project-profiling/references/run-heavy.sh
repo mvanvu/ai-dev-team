@@ -372,6 +372,8 @@ if [ "$#" -eq 0 ]; then
 fi
 
 cmdline="$*"
+# Reads stdin; without the tool nothing of it is shown.
+masked() { "$(dirname "$0")/tool" mask 2>/dev/null || echo "(command not shown: the mask of secrets did not run)"; }
 queue="$lock.queue"
 wait_log="$lock.log"
 fast_dir="$lock.fast"
@@ -507,7 +509,7 @@ short() {
 self_line() { printf '%s  [%s, since %s, needs %s MB]\n' "$1" "$(flat "$PWD")" "$(date +%H:%M:%S)" "$need_mb"; }
 # Line 1: command, directory, start time, RAM need; line 2: the wrapper's pid. The command stays whole: rule-checks.sh disk
 # keeps the build output of a worktree whose path it finds there.
-write_owner() { ( umask 077; rm -f "$1"; { self_line "$(flat "$cmdline")"; echo $$; } > "$1" ) 2>/dev/null; }
+write_owner() { ( umask 077; rm -f "$1"; { self_line "$(flat "$shown")"; echo $$; } > "$1" ) 2>/dev/null; }
 # What holds slot $1; `unknown` when its owner file was left by a process that is gone.
 owner_line() {
   local f p
@@ -571,7 +573,7 @@ log_run() {
   [ -n "$start" ] || return 0
   now=$(date +%s)
   line=$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$now" $(( ${got_at:-$now} - start )) $(( now - ${got_at:-$now} )) \
-    "$1" "$lane" "$(flat "$PWD")" "$(short "$cmdline")" "${peak_mb:--}" "$(run_key)")
+    "$1" "$lane" "$(flat "$PWD")" "$(short "$shown")" "${peak_mb:--}" "$(run_key)")
   (
     umask 077
     if command -v flock >/dev/null 2>&1; then exec 8>>"$wait_log.lock" && flock -w 5 8; fi
@@ -643,7 +645,7 @@ join_queue() {
   # Arrival, pid, ceiling (0: none; the third field must stay a number, older versions read it as a slot count); the
   # start of this attempt; the command with its RAM need.
   ( umask 077; rm -f "$ticket"
-    { echo "$arrived $$ ${slots:-0}"; echo "$start"; self_line "$(short "$cmdline")"; } > "$ticket" ) 2>/dev/null \
+    { echo "$arrived $$ ${slots:-0}"; echo "$start"; self_line "$(short "$shown")"; } > "$ticket" ) 2>/dev/null \
     || ticket=""
   trap on_exit EXIT
 }
@@ -780,6 +782,7 @@ if [ "$1" = "--status" ]; then
   status
   exit 0
 fi
+shown=$(printf '%s' "$cmdline" | masked)
 
 # Called from inside a command that already holds a slot: a second slot would starve others (or, with one slot,
 # wait on itself), so the command runs inline under the outer call's slot and limits.
@@ -819,7 +822,7 @@ if disk_low; then
   disk_start=$(date +%s)
   while disk_low; do
     if [ $(( $(date +%s) - disk_start )) -ge "$disk_wait_s" ]; then
-      echo "run-heavy: disk still under ${disk_min} GB free, not started: $*" >&2
+      echo "run-heavy: disk still under ${disk_min} GB free, not started: $shown" >&2
       echo "run-heavy: report BLOCKED (qc: QC_BLOCKED) with reason \`disk\` and delete nothing yourself (COST-22)" >&2
       exit 76
     fi
@@ -874,7 +877,7 @@ stop_leftovers() {
   local pids="" p name names=""
   for p in $(leftover_pids); do
     [ "$p" = "$$" ] && continue
-    name=$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | cut -c1-120)
+    name=$(tr '\0\n' '  ' < "/proc/$p/cmdline" 2>/dev/null)
     [ -z "$name" ] && name=$(ps -o comm= -p "$p" 2>/dev/null)
     [ -z "$name" ] && continue
     if printf '%s' "$name" | grep -Eq "$keep"; then continue; fi
@@ -889,7 +892,7 @@ stop_leftovers() {
   # shellcheck disable=SC2086
   kill -KILL $pids 2>/dev/null
   echo "run-heavy: stopped $(echo $pids | wc -w) process(es) the command left running (a leak to report, COST-39):" >&2
-  printf '%s\n' "$names" | sed '/^$/d' | sort | uniq -c | sort -rn | head -n 10 >&2
+  printf '%s\n' "$names" | sed '/^$/d' | masked | cut -c1-120 | sort | uniq -c | sort -rn | head -n 10 >&2
 }
 peak_mb=""
 nap=""
@@ -944,13 +947,13 @@ on_signal() {
 }
 
 timed_out() {
-  echo "run-heavy: timed out after ${run_s}s and was stopped: $*" >&2
+  echo "run-heavy: timed out after ${run_s}s and was stopped: $shown" >&2
   echo "run-heavy: report it as hung (which test or step was running), do not rerun it unchanged" >&2
 }
 
 conclude() {
   if [ "$oom" -eq 1 ]; then
-    echo "run-heavy: killed at the ${max_gb} GB memory cap (heavy_max_gb), exit 137: $*" >&2
+    echo "run-heavy: killed at the ${max_gb} GB memory cap (heavy_max_gb), exit 137: $shown" >&2
     echo "run-heavy: report it; lower the command's workers, or the user sets heavy_max_gb in local.md (else the cap is the RAM free at the start)" >&2
     exit 137
   fi

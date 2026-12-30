@@ -73,7 +73,7 @@ ai-dev-team update              # update the plugin and this launcher
 - `.ai-dev-team/` in your repo: profile, spec, plan, task board, notes and QC reports. Commit it with the work.
 - `.ai-dev-team/memory/` in your repo: what sessions remember. In every session, plain `claude` ones included, the guard keeps memory there, never outside the project or in `.claude/memory/`. Commit it with the work and import it in the project's `CLAUDE.md` (`@.ai-dev-team/memory/MEMORY.md`), so another machine carries on from a clone.
 - `.ai-dev-team/local.md`: per-machine settings, such as how many agents may run at once. `leader_guard: off` there turns the guard off.
-- The plugin's one hook, the leader guard (`tools/team_tool/guard/`, run as `bin/run guard`), keeps a run safe: the leader does not edit code itself, a task's checks are prepared while it is built, findings are fixed in their own task, agents do not discard each other's work or leave tabs open in the team's browser, checks in your own Chrome share one tab per task, heavy runs do not start side by side outside the shared queue and are not held for a quiet machine or another session's measuring, and no tool call touches your account logins.
+- The leader guard (`tools/team_tool/guard/`, run as `bin/run guard`) keeps a run safe: the leader does not edit code itself, a task's checks are prepared while it is built, findings are fixed in their own task, agents do not discard each other's work or leave tabs open in the team's browser, checks in your own Chrome share one tab per task, no command prints secrets, environments or process arguments, heavy runs do not start side by side outside the shared queue and are not held for a quiet machine or another session's measuring, and no tool call touches your account logins. In every session, plain `claude` ones included, a second hook (`bin/run guard mask`) replaces tokens in tool output by `<masked:KIND>` before Claude sees them, and an edit or shell write that would put such a marker into a file that is no Markdown is refused, as the real value would be lost. Both stay on with `leader_guard: off`. Claude Code does not let the hook change the output of a failed command.
 
 ## Optional companions
 
@@ -85,7 +85,7 @@ The plugin installs no other plugin. When [superpowers](https://github.com/obra/
 agents/                  developer, reviewer, qc
 skills/dev-team/         the leader (orchestrator) and its references
 skills/<skill>/          role procedures and scripts
-hooks/                   leader guard and the hooks module
+hooks/                   leader guard, output mask and the hooks module
 scripts/                 ai-dev-team launchers
 tools/                   the plugin's tool (Python, run through bin/run), the check_plugin checker and the tests
 install.sh, install.ps1  installers
