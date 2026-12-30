@@ -1,8 +1,14 @@
 # Finished batches
 
+- 2026-12-30 — The hold guard also judges final reports, its leftovers are closed (T33, version 1.0.114; workspace still in place)
+  Decisions in force: COST-36 as in D44. A mention of run-heavy.sh or the queue excuses only a busy machine. An agent's final report (SubagentHandback, else SubagentStop) that tells of held heavy work is refused once per agent, by one mark file per agent; the second always passes. A sentence about what the guard refuses is cut out and the rest is judged.
+  Not built: a check for an agent that waits in silence. Of 625 old reports with something not run, 606 had other reasons, and run-heavy.sh --status shows only the present.
+  Still not seen: silent waiting, reports of Workflow agents, a second report, wordings no pattern knows. Still refused although ordinary: a few sentences beside one about measuring, and some about the guard itself; one rewording or resend solves it.
+  Trap: every widened excuse opened a hole; each fix is tried with new sentences in both directions, and by a reviewer who did not write it. The installed guard refuses briefs that spell the examples out: name them by file and line.
+  Durations: 09:06 to about 10:00, two fix rounds and a quick pass; first ETA 09:40.
 - 2026-12-29 — Heavy work waits only on the 90 % gate (T32, version 1.0.113; workspace still in place)
   Decisions in force: D44 the gate of run-heavy.sh is the only reason to hold heavy work for the machine's sake, measuring included; speed is measured by alternating the old and the new version under the same load. The guard (COST-36, tools/team_tool/guard/holds.py) refuses such holds in briefs, messages, wake-ups, Workflow scripts, workspace and scratchpad notes and the leader's turn end, in English and Vietnamese. The user dropped a proposal on e2e runs per build, a kept build and .env.test (proposal-e2e.md).
-  Open for a later update: an agent that waits in silence, an agent's final report and rare wordings are not seen; "Give the measurement the whole machine" passes; "The benchmark is running; stop the build containers when it ends" is refused; a mention of run-heavy.sh or the queue lifts a hold for somebody's measuring too ("hold all tests until it is done, then use run-heavy.sh"); "the agent is measuring contrast, run no tests" is refused. verdict-gate qc looks for `## Rule check` while the qc template writes `###`, and does not know SIGNOFF_PASS.
+  Open for a later update: the leftovers of the hold guard were closed by T33. verdict-gate qc looks for `## Rule check` while the qc template writes `###`, and does not know SIGNOFF_PASS.
   Trap: before saying that no rule covers something, read the rule files of that subject; a keyword search missed the 90 % rule here. A text guard is tested against real transcripts: the first version missed 18 of 41 real holds.
   Durations: 17:17 to about 18:02, two fix rounds.
 - 2026-12-29 — No QR feature and no third-party notices (T31, no version bump; workspace still in place)

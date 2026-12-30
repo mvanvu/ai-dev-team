@@ -34,7 +34,7 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 | T30b | Leader-only COST items in a file of their own; shorten the five files left; fixes of the audit of the UI and PWA references | be | skills/**, agents/**, tools/check_plugin/**, README.md, .claude/CLAUDE.md | T29 | the repository CLAUDE.md, D42, D43 | done | 1 | 0 |
 | T31 | Remove THIRD-PARTY-NOTICES.md and the QR feature; the phone preview gives the address only | be | THIRD-PARTY-NOTICES.md, skills/project-profiling/references/**, skills/dev-team/**, README.md, .claude/CLAUDE.md, tools/** where they name QR | - | the repository CLAUDE.md | done | 1 | 0 |
 | T32 | Heavy work waits only on the 90 % gate: no reserved quiet machine, no asking another session to pause; guard check | be | skills/dev-team/SKILL.md, skills/dev-team/references/{leader-budget,resource-budget}.md, tools/team_tool/guard/rules.py, tools/tests/test_guard_team.py, hooks/hooks.json, .claude/CLAUDE.md, README.md | - | COST-36 | done | 2 | 0 |
-| T33 | Close the leftovers of the hold guard | be | tools/team_tool/guard/{holds,rules,__init__}.py, tools/tests/test_guard_holds.py, hooks/hooks.json, .claude/CLAUDE.md | T32 | COST-36 | todo | 0 | 0 |
+| T33 | Close the leftovers of the hold guard | be | tools/team_tool/guard/{holds,rules,__init__}.py, tools/tests/test_guard_holds.py, hooks/hooks.json, .claude/CLAUDE.md | T32 | COST-36 | done | 2 | 1 |
 
 ## Notes
 - log: 190 earlier notes in 02_tasks-log.md (finished work, superseded resume and eta notes; read it only for the ETA basis or a question about past work)
@@ -98,3 +98,21 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
   Next: developer (opus, medium) on brief-T33.md; then an opus reviewer beside the suite in four parts through run-heavy.sh (guard, scripts, accounts, rest; about 4 minutes); fixes; version 1.0.114; commit; push to master (the user's order for the resource task covers it); message to the other local sessions; digest (rewrite the T32 entry's Open line); end-clean --fix; report.
   The user wants it fast, small changes in about 5 minutes: hold the round to the five items. The e2e proposal is dropped, do not raise it.
   To the user: Vietnamese, short, plain; say what is still not caught and why.
+- 18:01 phase0: light start · paths ✓ · upstream ✓ (1 ahead: the board commit, not behind) · plugin ✓ (1.0.113 downloaded, session runs 1.0.112 until a reload) · stack n-a · caps 8 developers, 6 verifiers (16 threads, 20 GB available, 147 GB disk)
+- 18:01 T33 spawn: developer, model opus because the guard changes, effort medium; brief-T33.md. eta: ~18:35
+- 18:05 resume: pause on vu-dev-MS-7D90
+  Run: paused by the user while T33 was starting. 1.0.113 (T32) is pushed; master is 1 commit ahead (the board commit "Open T33"). Uncommitted: only team files (board, decisions.md, 04_dev_T33.md). No code changed, no agent runs, no stack, no worktree. The user is annoyed that 1.0.113 went out with leftovers and wants all five items done fast.
+  T33: in progress, round 0, no code yet. Next: a fresh developer (opus, medium) on brief-T33.md, told to read 04_dev_T33.md first; rules BASE, COST, COST-36, the repository CLAUDE.md, D44, D37; task base 8ff6a5a79a9a2be41949d43680e7d49af17cd66a. It reports as soon as it is done and runs the guard tests, check_plugin and plugin validate.
+  Beside it the leader runs the tests outside the guard: python3 -m unittest discover -s tools/tests -p 'test_[!g]*.py' through run-heavy.sh (stopped at the pause, no result). At DONE one opus reviewer, fixes, then version 1.0.114 only when all five items are closed, commit, push to master (the user's order for the resource task covers it), message to the other local sessions, digest (rewrite the T32 entry's Open line), end-clean --fix, report.
+  Plugin: 1.0.113 is downloaded on this machine, the paused session ran 1.0.112. The e2e proposal is dropped, do not raise it.
+  To the user: Vietnamese, short, plain; say what is still not caught and why.
+- 09:06 phase0: resumed after the pause · TEAM_BIN /home/vu-dev/.claude/plugins/cache/mvanvu/ai-dev-team/1.0.113/skills/project-profiling/references · upstream ✓ (not behind) · plugin ✓ (1.0.113, up to date) · stack n-a · caps 8 developers, 6 verifiers (16 threads, 25 GB available, 146 GB disk)
+- 09:06 T33 spawn: a fresh developer goes on from the Paused step of 04_dev_T33.md, model opus because the guard changes, effort medium; the tests outside the guard run beside it. eta: ~09:40
+- 09:16 T33 DONE: 130 guard tests OK by its report; the other files 273 OK (1 skipped), run by the leader. Spawn T33 review: reviewer, model opus because hooks/ and the guard change, effort high, verifiers 1/6. eta: ~09:40
+- 09:19 T33 review (opus): CHANGES_REQUESTED, 1 major (new pattern refuses ordinary text), 5 minor; verdict gate ok. Round 1/3 with all of them and one wrong refusal the leader met, same developer (183k), its seven points went by message (the guard refused the brief file for its example sentences). eta: ~09:45
+- 09:26 T33 round 1 DONE: 133 guard tests OK by its report. The same reviewer re-checks.
+- 09:27 T33 re-check: CHANGES_REQUESTED, the six findings closed, 2 new majors (the own-reason excuse too wide in reports; active refusal wording refused), minors; verdict gate ok. T33 round 2/3 with every plausible wording left: a fresh developer, model opus because the guard changes, effort high (the first one is at 239k). eta: ~09:55
+- 09:40 T33 round 2 DONE: 133 guard tests OK by its report. The same reviewer re-checks, the leader runs the guard suite beside it.
+- 09:44 T33 re-check round 2: APPROVED, 5 minors; verdict gate ok; guard suite 133 OK, run by the leader. Quick pass 1 with the two the reviewer advises and one old gap, same developer (184k). eta: ~10:00
+- 09:52 T33 quick pass DONE: 133 guard tests OK on the final code by its report. The same reviewer checks the diff (204k, a short look).
+- 09:55 T33 quick pass APPROVED, one minor listed in the report (a text that lists what the guard refuses). T33 done; commit and push 1.0.114.
