@@ -1,5 +1,9 @@
 # Finished batches
 
+- 2026-12-30 — The user's own Chrome: one driver process and one tab per task (T35, version 1.0.115; workspace still in place)
+  Decisions in force: BASE-29 and browser-testing.md engine U; the guard refuses a script or inline code that starts `playwright-mcp --extension` itself; the server is started once with `--port` and `--shared-browser-context`, scripts connect to it. No helper script is shipped. Unsure cases pass the guard and are left to `rule-checks.sh raw-tabs`.
+  Open for a later update: `raw-tabs` does not list a settings object with a quoted `mcpServers` key; `npx <program> -c '<server command>'` is refused although -c belongs to the program.
+  Durations: 15:47 to 16:40, first ETA 16:30; two fix rounds on the reader of scripts. The whole suite takes about 4 minutes in parts side by side.
 - 2026-12-30 — The end-of-run clean-up waits for nothing (T34, no version bump; workspace still in place)
   Decisions in force: D45 end-clean runs every step at once, whatever heavy command runs and however fresh a merged worktree's output is; disk --fix during a run and prune-caches keep their waits.
   Accepted: another session still building in the same repository loses its build output and builds again.
