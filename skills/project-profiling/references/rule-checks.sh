@@ -30,6 +30,8 @@
 #                           see (a context from a function, a loop, a property or page.context(), Python), in the
 #                           scripts under $TEAM_WS/qa-artifacts (or the folders given) that connect over CDP or,
 #                           beside one, import a module of the run: candidates, confirm each
+#                           BASE-29: those that start playwright-mcp with --extension (the user's own Chrome),
+#                           shell scripts included
 #   proof-hash <file...>    COST-23   not a check: one short hash over the names, as given, and contents of the files,
 #                           the same in any order, for the Hash cell of a `## Proof results` row; a missing file or a
 #                           folder exits 64 and is named
@@ -433,11 +435,11 @@ team_chrome() {
 }
 
 raw_tabs() {
-  local dirs=() d hits files
+  local dirs=() d hits files status=0
   local near="(from|import|import *\\(|require *\\() *['\"]\\.\\.?/"
   [ $# -gt 0 ] || set -- "${TEAM_WS:-.ai-dev-team/workspace}/qa-artifacts"
   for d in "$@"; do [ ! -d "$d" ] || dirs+=("$d"); done
-  if [ "${#dirs[@]}" -eq 0 ]; then echo "COST-5 raw-tabs n-a: no $*"; return 0; fi
+  if [ "${#dirs[@]}" -eq 0 ]; then echo "COST-5 raw-tabs n-a: no $*"; echo "BASE-29 raw-tabs n-a: no $*"; return 0; fi
   files=$(find "${dirs[@]}" -name node_modules -prune -o -type f \
     \( -name '*.mjs' -o -name '*.cjs' -o -name '*.js' -o -name '*.ts' -o -name '*.py' \) -print | sort)
   # no script connects, so none can get the context from a module either
@@ -485,7 +487,9 @@ raw_tabs() {
           if (hit) { text = raw[n]; sub(/^[ \t]+/, "", text); print FILENAME ":" n ": " substr(text, 1, 160) } } }
     ' "$file"
   done)
-  report COST-5 "$hits"
+  report COST-5 "$hits" || status=1
+  "$(dirname "$0")/tool" snippet user-chrome "${dirs[@]}" || { d=$?; [ "$status" = 1 ] || status=$d; }
+  return "$status"
 }
 
 proof_hash() {

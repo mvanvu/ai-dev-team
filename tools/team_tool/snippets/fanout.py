@@ -1,5 +1,6 @@
 """COST-23 (`fan-out`): shell scripts that start jobs side by side, read the way the guard's BASE-14 check reads a
-command, but with every program after `xargs -P` / `parallel` counted, not scripts alone.
+command, but with every program after `xargs -P` / `parallel` counted, not scripts alone. BASE-29 (`user-chrome`):
+scripts that start a server on the user's own Chrome.
 """
 import os
 import re
@@ -64,3 +65,29 @@ def fan_out(args):
     if found or unread:
         raise Exit(1 if found else 64)
     say("COST-23 ok")
+
+
+def user_chrome(folders):
+    """Prints `BASE-29 <file>: <start>` per script in the folders that starts, or may start, such a server."""
+    from ..guard import drivers
+    found = unread = False
+    for folder in folders:
+        for at, inner, names in os.walk(folder):
+            inner[:] = sorted(name for name in inner if not SKIPPED.fullmatch(name))
+            for name in sorted(names):
+                path = os.path.join(at, name)
+                if not name.endswith((".mjs", ".cjs", ".js", ".ts", ".py", ".sh", ".bash")) or not os.path.isfile(path):
+                    continue
+                try:
+                    with open(path, encoding="utf-8", errors="surrogateescape") as f:
+                        starts = drivers.starts_in(name, f.read(drivers.MAX_READ), loose=True)
+                except (OSError, Fail):
+                    print("raw-tabs: cannot read %s; read it by eye" % path, file=sys.stderr)
+                    unread = True
+                    continue
+                for start in starts:
+                    found = True
+                    say("BASE-29 %s: %s" % (path, " ".join(start.split())[:160]))
+    if found or unread:
+        raise Exit(1 if found else 64)
+    say("BASE-29 ok")

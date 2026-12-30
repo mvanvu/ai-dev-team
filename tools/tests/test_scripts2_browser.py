@@ -348,13 +348,14 @@ class TeamBrowser(BrowserCase):
                 put(path, body)
                 got = check()
                 self.assertEqual(got.returncode, 1)
-                self.assertEqual(len(out_of(got).splitlines()), 1, out_of(got))
-                self.assertTrue(out_of(got).startswith("COST-5 %s:%d: " % (path, line)), out_of(got))
+                self.assertEqual(out_of(got).splitlines()[1:], ["BASE-29 ok"])
+                self.assertTrue(out_of(got).startswith("COST-5 %s:%d:" % (path, line)), out_of(got))
                 self.assertEqual(out_of(check(folder)), out_of(got), "a folder given")
                 # a folder that is gone hides nothing of the one beside it
                 self.assertEqual(out_of(check("gone", folder)), out_of(got), "a missing folder given too")
                 os.remove(path)
-        self.assertIn("n-a", out_of(check("gone", "gone too")))
+        self.assertEqual([line.split(":")[0] for line in out_of(check("gone", "gone too")).splitlines()],
+                         ["COST-5 raw-tabs n-a", "BASE-29 raw-tabs n-a"])
         # the context comes from a module beside the script, which connects
         put(
             os.path.join(folder, "lib.mjs"),
@@ -381,9 +382,41 @@ class TeamBrowser(BrowserCase):
                 put(path, body)
                 got = check()
                 self.assertEqual(got.returncode, 1, out_of(got))
-                self.assertEqual(len(out_of(got).splitlines()), 1, out_of(got))
-                self.assertTrue(out_of(got).startswith("COST-5 %s:3: " % path), out_of(got))
+                self.assertEqual(out_of(got).splitlines()[1:], ["BASE-29 ok"])
+                self.assertTrue(out_of(got).startswith("COST-5 %s:3:" % path), out_of(got))
                 os.remove(path)
+
+    def test_raw_tabs_lists_the_scripts_that_start_a_server_on_the_users_chrome(self):
+        folder = os.path.join(self.t, "work space/qa-artifacts/T1")
+
+        def check():
+            return self.script("rule-checks.sh", ["raw-tabs", folder], cwd=self.t)
+
+        put(os.path.join(folder, "client.mjs"), "// playwright-mcp --extension\nawait fetch('http://localhost:1/mcp')\n")
+        put(os.path.join(folder, "notes.md"), "playwright-mcp --extension\n")
+        put(os.path.join(folder, "node_modules/x.sh"), "playwright-mcp --extension\n")
+        clean = check()
+        self.assertEqual((clean.returncode, out_of(clean).strip()), (0, "COST-5 ok\nBASE-29 ok"), err_of(clean))
+        if os.name == "posix" and os.getuid():
+            locked = os.path.join(folder, "locked.sh")
+            put(locked, "true\n")
+            os.chmod(locked, 0)
+            unread = check()
+            os.remove(locked)
+            self.assertEqual((unread.returncode, out_of(unread).strip()), (64, "COST-5 ok"))
+            self.assertIn("locked.sh", err_of(unread))
+        put(os.path.join(folder, "help.mjs"), "say(`playwright-mcp --extension`)\nspawn('ls')\n")
+        self.assertIn("help.mjs", out_of(check()), "a string the guard lets pass is a candidate")
+        os.remove(os.path.join(folder, "help.mjs"))
+        put(os.path.join(folder, "step.mjs"), "spawn('playwright-mcp', ['--extension'])\n")
+        put(os.path.join(folder, "run.sh"), "npx @playwright/mcp --extension\n")
+        got = check()
+        self.assertEqual(got.returncode, 1)
+        self.assertEqual(out_of(got).splitlines(), [
+            "COST-5 ok",
+            "BASE-29 %s/run.sh: npx @playwright/mcp --extension" % folder,
+            "BASE-29 %s/step.mjs: playwright-mcp" % folder,
+        ])
 
     def test_overflow_check_over_cdp_keeps_a_rotating_sign_in_and_leaves_no_test_data(self):
         """Sweeps of an app that replaces its cookie and its stored token on each load and ends the session when an old

@@ -794,15 +794,27 @@ RAW_TAB_REASON = (
 CD_INTO = Re(r'''(?:^|[;&|(\n])[^\S\n]*cd\s+("[^"]*"|'[^']*'|[^\s;&|)]+)''')
 TEAM_VAR = Re(r"\$\{?TEAM_(WS|STATE)\b[^}/]*\}?")
 
-NODE_WORD = Re(r"(?<![\w./-])node(?![\w./-])")
-NODE_TEXT = Re(r'''(?<![\w./-])node\s[^\n;&|]{0,300}?-(?:e|p|pe|-eval|-print)[\s=]+('[^']*'|"(?:\\.|[^"\\])*")''')
+USER_CHROME_REASON = (
+    "ai-dev-team guard (BASE-29, qa-verification browser-testing §1 U): `{start}` {why}, so the user's own Chrome "
+    "gets a new tab, and they lose the focus, on every run. Start one server for the whole task, directly as your "
+    "background task (run_in_background): `playwright-mcp --extension --browser extension://chrome/Default "
+    "--session-name \"<task>\" --port <free port> --shared-browser-context`. Each script is then only a client of "
+    "http://localhost:<port>/mcp and goes on in the same tab; at the end close that tab and stop the server with "
+    "TaskStop.")
+WRITTEN_SCRIPT = Re(r"(?:>\s*|\btee\s+(?:-a\s+)?)([^\s;&|<>]+\.(?:mjs|cjs|js|ts|py|sh|bash))\b")
+
+INLINE_JS, INLINE_PY = "-.js", "-.py"
+JS_WORD = Re(r"(?<![\w.-])(?:node|bun|deno|tsx|ts-node)(?![\w./-])")
+PY_WORD = Re(r"(?<![\w.-])python[\d.]*(?![\w./-])")
+JS_CODE = Re(
+    r'''(?<![\w.-])(?:(?:node|bun|tsx|ts-node)\s[^\n;&|]{0,300}?-(?:e|p|pe|-eval|-print)[\s=]+|deno\s+eval\s+)'''
+    r'''('[^']*'|"(?:\\.|[^"\\])*")''')
+PY_CODE = Re(r'''(?<![\w.-])python[\d.]*\s[^\n;&|]{0,300}?-[A-Za-z]*c\s*('[^']*'|"(?:\\.|[^"\\])*")''')
 
 
 def heredoc_scripts(data, root, command):
-    """(file, text now, text after the call) of each script a heredoc of the command writes or feeds to node.
-
-    The file is None for code node gets inline.
-    """
+    """(file, text now, text after the call) of each script a heredoc of the command writes or feeds to an
+    interpreter; the file is INLINE_JS or INLINE_PY for one it feeds."""
     assigned = assignments(shell.code_heredocs(command))
 
     def path(raw, base):
@@ -816,10 +828,12 @@ def heredoc_scripts(data, root, command):
         before = command[:m.start()]
         head = before.rpartition("\n")[2] + " " + (m[4] or "")
         body = m[5] or ""
-        script = SCRIPT_TARGET.search(head)
+        script = WRITTEN_SCRIPT.search(head)
         if not script:
-            if NODE_WORD.search(head):
-                yield None, "", body
+            if JS_WORD.search(head):
+                yield INLINE_JS, "", body
+            elif PY_WORD.search(head):
+                yield INLINE_PY, "", body
             continue
         base = cwd_or(data, root)
         folders = CD_INTO.findall(shell.code_heredocs(before))
@@ -831,21 +845,17 @@ def heredoc_scripts(data, root, command):
         yield target, current, current + "\n" + body if adds else body
 
 
-def raw_tab(data, root):
-    """The first tab a script would newly open in the team Chrome's profile without openTab, else None.
-
-    The script is a file outside the project's own files, or code node gets inline.
-    """
-    from . import tabs
+def new_scripts(data, root, exts):
+    """(file, text now, text after the call) of each script the call writes outside the project's own files or hands
+    an interpreter inline (INLINE_JS, INLINE_PY)."""
     written = []
     if data.get("tool_name") == "Bash":
         command = command_of(data)
-        if "newPage" not in command:
-            return None
-        for text in NODE_TEXT.findall(command):
-            if text.startswith('"'):
-                text = text.replace('\\"', '"')
-            written.append((None, "", text[1:-1]))
+        for name, codes in ((INLINE_JS, JS_CODE), (INLINE_PY, PY_CODE)):
+            for text in codes.findall(command):
+                if text.startswith('"'):
+                    text = text.replace('\\"', '"')
+                written.append((name, "", text[1:-1]))
         written += heredoc_scripts(data, root, command)
     else:
         target = tool_target(data)
@@ -853,15 +863,45 @@ def raw_tab(data, root):
             current = current_text(target)
             written.append((target, current, edited_text(data, current)))
     for target, current, text in written:
-        if target is not None and (
-                not target.endswith(SCRIPT_EXTS) or (not target.startswith("$") and project_file(target, root))):
-            continue
-        new = tabs.raw_tabs(text)
-        if not new:
-            continue
-        old = tabs.raw_tabs(current)
-        if len(new) > len(old):
-            return next((call for call in new if call not in old), new[-1])
+        if target in (INLINE_JS, INLINE_PY) or (
+                target.endswith(exts) and (target.startswith("$") or not project_file(target, root))):
+            yield target, current, text
+
+
+def newly_found(read, current, text):
+    """What `read` finds in `text` beyond the number it finds in `current`: one that is new, or None."""
+    new = read(text)
+    old = read(current) if new else []
+    return next((found for found in new if found not in old), new[-1]) if len(new) > len(old) else None
+
+
+def raw_tab(data, root):
+    """The first tab a script would newly open in the team Chrome's profile without openTab, else None."""
+    from . import tabs
+    if data.get("tool_name") == "Bash" and "newPage" not in command_of(data):
+        return None
+    for target, current, text in new_scripts(data, root, SCRIPT_EXTS):
+        found = newly_found(tabs.raw_tabs, current, text) if target != INLINE_PY else None
+        if found:
+            return found
+    return None
+
+
+def user_chrome_start(data, root):
+    """(start, what is wrong with it) of a server on the user's own Chrome that a script or call would have for
+    itself, else None."""
+    from . import drivers
+    if data.get("tool_name") == "Bash":
+        command = command_of(data)
+        if not drivers.SERVER_NAME.search(command):
+            return None
+        for start, shared in drivers.shell_starts(command):
+            if not shared:
+                return start, "runs without `--port` and `--shared-browser-context`"
+    for target, current, text in new_scripts(data, root, SCRIPT_EXTS + (".sh", ".bash")):
+        found = newly_found(lambda code: drivers.starts_in(target, code), current, text)
+        if found:
+            return found, "is started by a script"
     return None
 
 
@@ -2733,6 +2773,13 @@ def common_denial(data, root, agent, judged):
         others = qc_write_denied(data, root) if tool in EDITS + ("NotebookEdit",) else None
         if others:
             return QC_WRITE_REASON.format(others=others)
+    if judged and (tool == "Bash" or tool in EDITS):
+        try:
+            started = user_chrome_start(data, root)
+        except Exception:
+            started = None  # a script it cannot read must not end the checks after this one
+        if started:
+            return USER_CHROME_REASON.format(start=started[0].replace("`", "'")[:120], why=started[1])
     if judged and tool in EDITS:
         line = history_comment(data, root)
         if line is not None:

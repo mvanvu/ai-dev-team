@@ -205,7 +205,219 @@ class TeamChromeScriptTest(gs.GuardCase):
                 gs.expect_hook(event, denied, label)
 
 
+class UserChromeTest(gs.GuardCase):
+    START = "playwright-mcp --extension"
+    SHARED = " --port 8931 --shared-browser-context"
+
+    def setUp(self):
+        super().setUp()
+        tmp = gs.scratch()
+        self.root = os.path.join(tmp, "repo")
+        self.ws = f"{self.root}/.ai-dev-team/workspace/qa-artifacts/T1"
+        gs.write(f"{self.root}/.ai-dev-team/workspace/02_tasks.md", "# board\n")
+        os.makedirs(f"{self.root}/.git", exist_ok=True)
+        os.makedirs(self.ws, exist_ok=True)
+        lead_tx, plain_tx = os.path.join(tmp, "lead.jsonl"), os.path.join(tmp, "plain.jsonl")
+        gs.write(lead_tx, gs.skill_load())
+        gs.write(plain_tx, "{}\n")
+        gs.team_on("lead")
+        self.lead = {"session_id": "lead", "cwd": self.root, "transcript_path": lead_tx,
+                     "hook_event_name": "PreToolUse"}
+        self.qc = {**self.lead, "agent_id": "a1", "agent_type": "ai-dev-team:qc"}
+        self.plain = {**self.lead, "session_id": "plain", "transcript_path": plain_tx}
+
+    def wr(self, name, text, by=None):
+        path = name if name.startswith("/") else f"{self.ws}/{name}"
+        return gs.with_(by or self.qc, {"tool_name": "Write", "tool_input": {"file_path": path, "content": text}})
+
+    def test_a_command_starts_the_users_chrome_only_as_one_shared_server(self):
+        start, shared = self.START, self.SHARED
+        for command in (
+            start,
+            f"{start} --port 8931",
+            f"{start} --shared-browser-context",
+            "npx -y @playwright/mcp@latest --extension",
+            "A=1 timeout 60 node /x/node_modules/@playwright/mcp/cli.js --extension > /tmp/a.log 2>&1",
+            "/x/.bin/playwright-mcp 2>&1 --extension | tee /tmp/a.log",
+            "cat /tmp/a.json | playwright-mcp \\\n  --extension",
+            f"bash -c '{start}'",
+            f"bash <<'EOF'\n{start}\nEOF",
+            f"mkdir -p x && (cd x; {start})",
+            f"out=$({start})",
+            "MCP=/x/playwright-mcp; \"$MCP\" --extension",
+            "MCP=$(command -v playwright-mcp)\n$MCP --extension",
+            "npx --registry http://r -p @playwright/mcp playwright-mcp --extension",
+            "npm --prefix /x exec -- @playwright/mcp --extension",
+            "pnpm --filter web dlx @playwright/mcp --extension",
+            "yarn playwright-mcp --extension",
+            "node --import tsx node_modules/@playwright/mcp/cli.js --extension",
+            f"npx -c '{start}'",
+            f"npx -y -p @playwright/mcp --call='{start}'",
+            f"npm exec -c '{start}'",
+        ):
+            for by in (self.qc, self.lead):
+                with self.subTest(command, agent="agent_id" in by):
+                    reason = gs.hook_reason(gs.bash(by, command))
+                    for part in ("BASE-29", "--extension", "--shared-browser-context", "run_in_background", "TaskStop"):
+                        self.assertIn(part, reason)
+        for command in (
+            f"{start} --browser extension://chrome/Default --session-name \"T1\"{shared}",
+            f"npx @playwright/mcp --shared-browser-context --port=8931 --extension > {self.ws}/mcp.log 2>&1",
+            f"{start} --help",
+            "playwright-mcp --help | grep -A2 -e --extension",
+            "playwright-mcp --headless --port 8931",
+            f"grep -rn '{start}' .",
+            "rg playwright-mcp . | grep -e --extension",
+            f"echo \"{start}\"",
+            f"pgrep -af '{start}'",
+            f"ls  # {start}",
+            f"cat > .ai-dev-team/workspace/n.md <<'EOF'\n{start}\nEOF",
+            "npm ls @playwright/mcp; other --extension",
+            "npm ls playwright-mcp --extension",
+            "npm view @playwright/mcp --extension",
+            f"npx -c 'echo {start}'",
+            "node client.mjs --server playwright-mcp --extension",
+            "node .ai-dev-team/workspace/qa-artifacts/T1/client.mjs http://localhost:8931/mcp",
+        ):
+            with self.subTest(command):
+                gs.expect_hook(gs.bash(self.qc, command), False, command)
+        gs.expect_hook(gs.bash(self.plain, start), False, "not a team session")
+
+    def test_no_script_starts_a_server_of_its_own(self):
+        start, shared = self.START, self.SHARED
+        bad = f"import {{ spawn }} from 'node:child_process'\nspawn('playwright-mcp', ['--extension'])\n"
+        block = "    cmd = ['playwright-mcp', '--extension']\n    subprocess.run(cmd)\n"
+        for name, text in (
+            ("a.mjs", bad),
+            ("a.mjs", bad.replace("'--extension'", "'--extension', '--port', p, '--shared-browser-context'")),
+            ("a.mjs", "const t = new StdioClientTransport({ command: 'npx',\n"
+                      "  args: ['-y', '@playwright/mcp@latest', '--extension'] })"),
+            ("a.mjs", "const MCP = `${home}/.bin/playwright-mcp`\nexecSync(`${MCP} --extension`)"),
+            ("a.ts", "spawn(process.execPath, [require.resolve('@playwright/mcp/cli.js'), '--extension'])"),
+            ("a.cjs", f"exec(`{start}{shared}`)"),
+            ("a.py", "subprocess.Popen(['playwright-mcp', '--extension'])"),
+            ("a.py", "os.system('npx @playwright/mcp --extension')"),
+            ("a.py", f"CMD = (\n    '{start} '\n    '--port 1')\nsubprocess.run(\n    shlex.split(CMD))"),
+            ("a.py", "MCP = 'playwright-mcp'\ncmd = [MCP]\ncmd.append('--extension')\nsubprocess.run(cmd)"),
+            ("a.py", "MCP = 'playwright-mcp'\nos.system(f'{MCP} --extension')"),
+            ("a.py", f"from subprocess import run\nrun('{start}', shell=True)"),
+            ("a.mjs", f"const run = promisify(exec)\nawait run('{start}')"),
+            ("a.mjs", f"function start(cmd) {{\n  return spawn('sh', ['-c', cmd])\n}}\nstart('{start}')"),
+            ("a.mjs", "const cfg = {\n  command: 'npx',\n  args: ['@playwright/mcp', '--extension'],\n}\n"
+                      "const t = new StdioClientTransport(cfg)"),
+            ("a.mjs", f"await $`{start}`"),
+            ("a.mjs", "const bin = path.join(home, 'node_modules/.bin/playwright-mcp')\nconst args =\n"
+                      "  ['--extension']\nspawn(bin, args)"),
+            ("a.mjs", f"const cmd = up ? 'ls' :\n  '{start}'\nexecSync(cmd)"),
+            ("a.py", f"import subprocess\ntry:\n{block}except OSError:\n    pass\n"),
+            ("a.py", f"import subprocess\nif not up:  # down\n{block}"),
+            ("a.py", f"import subprocess\ndef main() -> None:\n{block}main()\n"),
+            ("a.py", f"await asyncio.create_subprocess_shell('{start}')"),
+            ("a.py", "await asyncio.create_subprocess_exec('playwright-mcp', '--extension')"),
+            ("a.py", "cfg = {'command': 'playwright-mcp', 'args': ['--extension']}\n"
+                     "async with stdio_client(StdioServerParameters(**cfg)) as io:\n    pass"),
+            ("a.mjs", "const open = (c) => new StdioClientTransport(c)\n"
+                      "open({ command: 'playwright-mcp', args: ['--extension'] })"),
+            ("a.mjs", "new MultiServerMCPClient({ mcpServers: { pw: { command: 'playwright-mcp',\n"
+                      "  args: ['--extension'] } } })"),
+            ("a.cjs", "const {spawn: run} = require('child_process'); run('playwright-mcp', ['--extension'])"),
+            ("a.mjs", f"execSync(\"npx -c '{start}'\")"),
+            ("a.py", f"os.system(\"\"\"npx -c '{start}'\"\"\")"),
+            ("a.sh", f"#!/bin/sh\n{start} &\nnode step.mjs\n"),
+            ("a.sh", f"{start}{shared}\n"),
+            ("/tmp/elsewhere/a.mjs", bad),
+        ):
+            with self.subTest(name, text=text):
+                self.assertIn("BASE-29", gs.hook_reason(self.wr(name, text)))
+                self.assertTrue(guard.drivers.starts_in(name, text, loose=True), "raw-tabs")
+                gs.expect_hook(gs.bash(self.qc, f"cat > {self.ws}/x{name[-4:]} <<'EOF'\n{text}\nEOF"), True, "heredoc")
+        gs.expect_hook(self.wr("a.mjs", bad, self.lead), True, "the leader")
+        gs.expect_hook(gs.bash(self.qc, f"node --input-type=module - <<'EOF'\n{bad}EOF"), True, "heredoc into node")
+        gs.expect_hook(gs.bash(self.qc, "node -e 'spawn(\"playwright-mcp\", [\"--extension\"])'"), True, "node -e")
+        popen = "import subprocess\nsubprocess.Popen(['playwright-mcp', '--extension'])\n"
+        for command in (
+            f"python3 - <<'EOF'\n{popen}EOF",
+            f"python3 - <<'EOF'\nimport subprocess\ntry:\n{block}except OSError:\n    pass\nEOF",
+            f".venv/bin/python <<EOF\n{popen}EOF",
+            f"cat <<'EOF' | python3\n{popen}EOF",
+            "python3 -c \"import subprocess; subprocess.run(['playwright-mcp', '--extension'])\"",
+            f"npx tsx - <<'EOF'\n{bad}EOF",
+            "bun -e 'Bun.spawn([\"playwright-mcp\", \"--extension\"])'",
+            "deno eval 'new Deno.Command(\"playwright-mcp\", { args: [\"--extension\"] }).spawn()'",
+        ):
+            with self.subTest(command):
+                self.assertIn("BASE-29", gs.hook_reason(gs.bash(self.qc, command)))
+        gs.expect_hook(gs.bash(self.qc, f"python3 - <<'EOF'\nimport subprocess\nprint('{start}')\nEOF"), False, "print")
+        for name, text in (
+            ("client.py", f"\"\"\"Client.\n\nStart it first:\n    {start}{shared}\n\"\"\"\nimport subprocess\n"
+                          "subprocess.run(['ls'])\n"),
+            ("client.py", f"\"\"\"Executes steps.\n\n    {start}{shared}\n\"\"\"\n"),
+            ("client.mjs", f"const USAGE = `Start it first:\n  {start}{shared}\n`\nconst m = /a/.exec(b)\n"
+                           "if (!m) console.log(USAGE)\n"),
+            ("client.mjs", f"console.error('server is down, start:', '{start}{shared}'); execSync('ls')"),
+            ("client.py", f"import subprocess\nraise SystemExit('server down:\\n' '{start}{shared}')"),
+            ("client.mjs", f"exec('ls', (e) => {{\n  if (e) throw new Error('down: ' +\n    '{start}')\n}})"),
+            ("client.mjs", f"exec('ls', () => {{\n  help = '{start}'\n}})\n"),
+            ("client.mjs", f"function die(m) {{\n  console.error(m)\n  process.exit(1)\n}}\ndie('{start}')\nspawn('ls')"),
+            ("a.md", f"{start}\n"),
+            ("client.mjs", f"// server: {start}{shared}\nawait fetch('http://localhost:8931/mcp')\n"),
+            ("client.mjs", f"if (!up) throw new Error('{start} is not running'); const m = /x/.exec(y)"),
+            ("client.mjs", f"const HELP = 'first start {start}'; execSync('ls')"),
+            ("client.mjs", f"execFileSync('pgrep', ['-f', '{start}'])"),
+            ("client.mjs", f"execSync(\"grep -rn '{start}' .\")"),
+            ("client.mjs", "execSync('ps ax').includes('playwright-mcp') && line.includes('--extension')"),
+            ("client.mjs", "spawn('playwright-mcp', ['--headless'])  // not --extension"),
+            ("client.py", f"\"\"\"Client of {start}\"\"\"\nimport subprocess  # {start}\n"),
+            ("a.sh", f"# {start}\necho '{start}'\nnode client.mjs\n"),
+            (f"{self.root}/e2e/server.mjs", bad),
+            ("client.mjs", "console.log({ command: 'npx', args: ['@playwright/mcp', '--extension'] })\nspawn('ls')"),
+            ("client.py", "import json, subprocess\ncfg = {'mcpServers': {'pw': {'command': 'playwright-mcp',\n"
+                          "    'args': ['--extension']}}}\nprint(json.dumps(cfg))\nsubprocess.run(['ls'])\n"),
+            ("client.mjs", f"results.push({{ step: 'server', command: '{start}{shared}', pass: true }})\n"
+                           "writeFileSync(f, JSON.stringify(results)); execSync('ls')"),
+        ):
+            with self.subTest(name, text=text):
+                gs.expect_hook(self.wr(name, text), False, name)
+        gs.expect_hook(self.wr("a.mjs", bad, self.plain), False, "not a team session")
+        settings = "query({ options: { mcpServers: { pw: { command: 'playwright-mcp', args: ['--extension'] } } } })"
+        self.assertTrue(guard.drivers.starts_in("a.mjs", settings, loose=True), "raw-tabs lists what is not sure")
+
+        gs.write(f"{self.ws}/old.mjs", bad)
+
+        def edit(old, new):
+            return gs.with_(self.qc, {"tool_name": "Edit", "tool_input": {
+                "file_path": f"{self.ws}/old.mjs", "old_string": old, "new_string": new}})
+
+        gs.expect_hook(edit("import {", "import { exec,"), False, "an edit beside the start that stands")
+        gs.expect_hook(edit(bad, "await fetch(url)\n"), False, "an edit that removes it")
+        gs.expect_hook(edit("])\n", f"])\nexec('{start}')\n"), True, "an edit that adds a second one")
+
+    def test_a_failing_reader_leaves_the_other_checks(self):
+        def fail(*_):
+            raise ValueError
+
+        for name in ("shell_starts", "starts_in"):
+            real = getattr(guard.drivers, name)
+            self.addCleanup(setattr, guard.drivers, name, real)
+            setattr(guard.drivers, name, fail)
+        gs.expect_hook(gs.bash(self.qc, self.START), False, "unread")
+        raw = ("const browser = await chromium.connectOverCDP(e)\nawait browser.contexts()[0].newPage()\n"
+               "spawn('playwright-mcp', ['--extension'])")
+        self.assertIn("COST-5", gs.hook_reason(self.wr("a.mjs", raw)))
+
+
 class InputAndPathTest(gs.GuardCase):
+    def test_a_server_start_among_odd_text_is_read_fast(self):
+        for odd in ("'a", "`${", "/* ", "\\'", "\\`", "\"", "$(", "a=$b ", "#", "'''", "\n", "<", "(", "x=y;", " >a",
+                    "playwright-mcp ", "'playwright-mcp' ", "a='playwright-mcp';", "f('playwright-mcp',", "[", "{",
+                    "a='--extension'+", "a(a='playwright-mcp');"):
+            text = odd * (45_000 // len(odd)) + "\nspawn('playwright-mcp', ['--extension'])"
+            for name in ("a.sh", "a.mjs", "a.py"):
+                with self.subTest(odd=odd, name=name):
+                    start = time.monotonic()
+                    guard.drivers.starts_in(name, text)
+                    self.assertLess(time.monotonic() - start, 2)
+
     def test_a_script_with_odd_text_is_read_fast(self):
         tail = "\nconst b = await connectOverCDP(e); b.contexts()[0].newPage()"
         for odd in ("[a ", "a.", "/* ", "'a", "`${", "(", "a = ", "a: b ", "\\", "\n", "x=y,", "contexts()",
