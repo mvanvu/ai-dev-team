@@ -37,6 +37,7 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 | T33 | Close the leftovers of the hold guard | be | tools/team_tool/guard/{holds,rules,__init__}.py, tools/tests/test_guard_holds.py, hooks/hooks.json, .claude/CLAUDE.md | T32 | COST-36 | done | 2 | 1 |
 | T34 | end-clean cleans at once: no wait for heavy commands or recent builds | be | skills/project-profiling/references/rule-checks.sh, skills/dev-team/references/leader-budget.md, tools/tests/test_scripts_clean.py, tools/tests/test_scripts2_heavy.py | - | COST-22 | done | 0 | 0 |
 | T35 | The user's own Chrome: one driver process and one tab per task; guard and check for a script that starts its own extension driver | be | skills/dev-team/references/rule-packs.md, skills/qa-verification/references/browser-testing.md, tools/team_tool/guard/**, skills/project-profiling/references/rule-checks.sh, tools/tests/**, hooks/hooks.json, .claude/CLAUDE.md, README.md | - | BASE-29, COST-5 | done | 2 | 0 |
+| T36 | Tokens never reach a tool output: the guard masks or refuses what would print them (security) | be | hooks/hooks.json, tools/team_tool/guard/**, tools/tests/**, skills/dev-team/references/rule-packs.md, .claude/CLAUDE.md, README.md | - | BASE, SEC | done | 1 | 1 |
 
 ## Notes
 - log: 210 earlier notes in 02_tasks-log.md (finished work, superseded resume and eta notes; read it only for the ETA basis or a question about past work)
@@ -103,3 +104,14 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 - 16:31 T35 round 2 DONE by its report (guard scripts 9 OK, browser scripts 8 OK), DONE gate ok. The same reviewer re-checks, the leader runs the whole suite in parts beside it. eta: ~16:45
 - 16:39 T35 re-check round 2: APPROVED (opus), 2 minors left and listed in the digest; verdict gate ok. Whole suite in four parts: 412 run, OK, 1 skipped; check_plugin, validate and plugin details ok. T35 done, not committed: the user has not asked.
 - 16:41 T35 commit and push to master with version 1.0.115 approved by the user (16:41)
+- 16:42 T36 own row: user
+- 16:42 T36 cause: a project's SessionStart hook writes the token's value into CLAUDE_ENV_FILE, so every Bash call of that session carries it in its process arguments and any `ps` of any session prints it. Design waits for the hook documentation (can a hook replace a tool's output?).
+- 16:44 T36 measured by the leader on Claude Code 2.1.358 with fake tokens: a PostToolUse hook's updatedToolOutput replaces what the model sees for Bash (exit 0) and Read; for a Bash call with another exit code PostToolUseFailure runs, but its updatedToolOutput is ignored. The transcript file held the original in at least one place. So: masking plus refusals before the call.
+- 16:44 T36 no qc slot: proven by its own tests and a replay in a throwaway session, one opus reviewer as the repository CLAUDE.md asks
+- 16:44 T36 spawn: developer, model opus because the guard changes, effort high (security), dev 1/8. eta: ~17:35
+- 17:03 T36 DONE by its report, DONE gate ok (three live sessions with fake tokens masked). Spawn review: model opus because hooks/ and the guard change, effort high; the leader runs the whole suite in parts beside it. eta: ~17:35
+- 17:09 T36 review (opus): CHANGES_REQUESTED, 5 major, 6 minor; verdict gate ok. Guard suite: 2 failures of 137 (test_guard3_final, rm path cases that start with env). Round 1/3 with all of it: a fresh developer, model opus because the guard changes, effort high (the first one is at 246k). eta: ~17:55
+- 17:09 T36 ruling by the leader: the refusal to write a masked marker back runs wherever the masking runs, also outside team sessions, or the masking itself could overwrite a real token; named to the user before the push.
+- 17:26 T36 round 1 DONE by its report, DONE gate ok. The same reviewer re-checks, the leader runs the whole suite in parts beside it. eta: ~17:45
+- 17:31 T36 re-check: APPROVED (opus), 7 minors; verdict gate ok. Suites so far: units and mask 60, swap 61, guard 137, accounts 81, scripts 39 + 24 OK; heavy still running. Quick pass 1 with the four wrong refusals, same developer. Commit and push approved by the user (17:31). eta: ~17:50
+- 17:40 T36 quick pass APPROVED (opus); whole suite again on the final code: 402 OK (1 skipped) without the heavy file, that one still running. T36 done; commit and push 1.0.116 after it.

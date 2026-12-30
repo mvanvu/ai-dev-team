@@ -1,5 +1,10 @@
 # Finished batches
 
+- 2026-12-30 — Tokens never reach a tool output (T36, version 1.0.116; workspace still in place)
+  Decisions in force: a PostToolUse hook masks tokens in tool output in every session (`tools/team_tool/mask.py`, one source for the hook, `rule-checks.sh mask` and the deny texts); team sessions refuse commands that print process arguments, environments or tokens, because a hook cannot change the output of a failed command; writing a `<masked:…>` marker back into a file is refused in every session. A token goes into a session's environment file as the command that fetches it, never as its value (BASE-21).
+  Open for a later update: a failed command nobody refused shows its raw output; `curl -u`, `X-Api-Key` and PowerShell commands; output too large for the reply is saved raw in the session's tool-results folder; a session-env path reached with `..`, or after a `cd` in a bracketed subshell; the marker as a mere search pattern is refused.
+  Durations: 16:42 to 17:45, first ETA 17:35; one fix round, one quick pass.
+  Trap: a mask over base64 fields breaks images; skip encoded payloads.
 - 2026-12-30 — The user's own Chrome: one driver process and one tab per task (T35, version 1.0.115; workspace still in place)
   Decisions in force: BASE-29 and browser-testing.md engine U; the guard refuses a script or inline code that starts `playwright-mcp --extension` itself; the server is started once with `--port` and `--shared-browser-context`, scripts connect to it. No helper script is shipped. Unsure cases pass the guard and are left to `rule-checks.sh raw-tabs`.
   Open for a later update: `raw-tabs` does not list a settings object with a quoted `mcpServers` key; `npx <program> -c '<server command>'` is refused although -c belongs to the program.
