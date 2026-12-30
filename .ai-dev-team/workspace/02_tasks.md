@@ -37,32 +37,11 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 | T33 | Close the leftovers of the hold guard | be | tools/team_tool/guard/{holds,rules,__init__}.py, tools/tests/test_guard_holds.py, hooks/hooks.json, .claude/CLAUDE.md | T32 | COST-36 | done | 2 | 1 |
 
 ## Notes
-- log: 190 earlier notes in 02_tasks-log.md (finished work, superseded resume and eta notes; read it only for the ETA basis or a question about past work)
+- log: 205 earlier notes in 02_tasks-log.md (finished work, superseded resume and eta notes; read it only for the ETA basis or a question about past work)
 - 22:50 held for user: the credential matter of D12 (D12)
 - 05:58 phase0: paths ✓ · upstream ✓ (fetched, 3 ahead, not pushed) · plugin ✓ (1.0.106 current) · stack n-a · caps 3 developers, 4 verifiers, 2 slots (8 threads, 11 GB available, 77 GB disk) · no profile (the plugin itself, commands in .claude/CLAUDE.md)
 - 05:58 held for user: the push of 1.0.107 (three local commits); one account needs /login
 - eta: ~09:00 (review of the guard's quick pass and T16 side by side until 08:35, whole suite and last review 08:55)
-- 10:43 correction: only T30a runs. The guard refused the T30b developer and the auditor (leader at 324k, past ~320k), so T30b is todo and goes to the next session with brief-T30b.md and brief-T30b-audit.md.
-- 10:50 T30a DONE: guard modules 110 OK, check_plugin ok, version 1.0.112 set, uncommitted. Review by the T28 code reviewer (212k, small diff), verifiers 1/6.
-- 10:51 T30a review (opus): APPROVED, 2 minors in `offers_work`; the cheap one (RUN_WORD) joins T30b, the other clears by rewording. Committed locally.
-- 10:51 resume: hand-off on vu-dev-MS-7D90
-  Run: the user wants everything left done now and pushed as 1.0.112, no further question (10:42, D43; the push of the shortened files was approved at 10:14). Version 1.0.112 is already set and committed. Local commits are allowed; master is ahead of origin by the digest and T30a. No worktree, no running agent, no app stack. Tell the user in Vietnamese, short.
-  T30b, todo, only task left. Next step, in one message: a developer (opus, medium) on brief-T30b.md, and the audit by a reviewer (sonnet, medium) on brief-T30b-audit.md; both briefs are in this folder. The audit's findings go to the T30b developer by SendMessage and join the same build, no new row.
-  Two additions to brief-T30b.md: (1) the developer may also edit tools/team_tool/guard/rules.py and tools/tests/test_guard_hangup.py now, T30a is finished: add migration, delete/deleting and commit to RUN_WORD, so that "The migration is waiting for the user's approval" and "Deleting the old rows: you have to confirm" are sent back in a 🏁 report, test first; also any guard text that names a moved COST item. (2) offers that are product text ("The export format is up to you") stay as they are.
-  After its DONE: one fresh opus reviewer on the diff (rule lost or weakened, pointers, who reads leader-budget.md and when, registry and check_plugin counts, the guard change), beside the whole suite in parts, each its own background call through run-heavy.sh: test_guard*.py, test_scripts*.py, test_accounts*.py, test_[su][wn]*.py (372 tests or more in all, about 4 minutes). One fix round with everything, same developer.
-  Then: commit, check_plugin and claude plugin validate on a clean clone, push master, ListAgents and a message to each other local session (1.0.112: shorter rules, /ai-dev-team:update, then /reload-plugins, then /ai-dev-team:on continue; a board under way needs its Planned: line), digest entry in memory/history.md with the Edit tool (update the 2026-12-29 entry: 1.0.112, drop "Waiting on the user"), end-clean --fix, 🏁 report with sizes before and after, also what a developer reads.
-  Only in this context: the target of 35 to 45 % was set by the leader and is not reachable without dropping rules; do not chase it. The project the user complained about has been closed since 24 December; its steps to go on were given to the user in the message about the 1.0.111 push and only need the version number changed.
-  Where to look: D41 to D43 in decisions.md; 04_dev_T28*.md, 04_dev_T29*.md, 04_dev_T30a.md.
-- 10:51 phase0 (light, after the hand-off): paths ✓ · upstream ✓ (ahead 3, behind 0) · plugin 1.0.110 loaded, 1.0.111 available (updated after the push of 1.0.112) · stack n-a · caps 8 developers, 6 verifiers (16 threads, 21 GB free, disk 153 GB).
-- 10:51 spawn T30b: developer, model opus because rules move between files, effort medium, dev 1/8, disk 153 GB. T30b single-verifier: one opus reviewer after DONE, no app to walk. Audit of the UI and PWA references: reviewer, model sonnet because it is a bounded read, effort medium, verifiers 1/6; its findings join T30b.
-- 10:53 audit of the UI and PWA references: 2 major, 1 minor, sent to the T30b developer. Changed by the leader: accessibility failures stay blocker; wasted space stays major (the checklist text the auditor cited does not exist).
-- 11:01 T30b DONE (202k at the end): resource-budget 33.6 to 26.4 KB, leader-budget.md 7.8 KB; DONE gate ✓. Correction: the checklist text on wasted space does exist (code-review-checklist line 15), so the leader's rejection was wrong; REAL-12 now says wasted space alone is minor (one-line fix by the leader), a user rule stays major.
-- 11:01 spawn T30b review: reviewer, model opus because rules moved and the guard changes, effort high, verifiers 1/6, disk 153 GB; the whole suite runs beside it in four parts.
-- 11:04 T30b review (opus): 1 major, 6 minor, verdict gate ✓; the major is in the leader's own one-line fix. Round 1 with all seven to the same developer (202k, small edits). Suite before the round: 7 of 8 parts OK, test_scripts2 still runs.
-- 11:08 T30b round 1 DONE (223k). Same reviewer re-checks; whole suite runs again on the final code. The user: updating the plugin is very slow, and a few small changes should take no more than 5 minutes.
-- 11:08 T30b re-check: APPROVED, seven findings closed, one leftover minor listed. verdict gate ✓. Committed; the push waits for the suite.
-- 11:18 whole suite on the final code, six parts at once: 374 tests, OK (1 skipped), 2 min 57 s for the longest part. check_plugin and claude plugin validate pass on a clean clone. end-clean ok. Pushed to master as 1.0.112; no other local session to tell.
-- 13:40 T31 own row: user
 - 13:40 T31 opened: the user ordered the file removed and nothing else touched. The MIT text of the QR library has to stay with the code, so it goes beside qr.mjs. route: light tier. No commit or push asked.
 - 13:40 T31 single-verifier: one opus reviewer after DONE, as the repository CLAUDE.md asks; no app to walk.
 - 13:40 spawn T31: developer, model sonnet because it is a small removal, effort low, dev 1/8.
@@ -93,11 +72,6 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 - 18:00 T33 own row: user
 - 18:00 route: light tier
 - 18:00 T33 single-verifier: one opus reviewer after DONE, as the repository CLAUDE.md asks; no app to walk.
-- 18:00 resume: hand-off on vu-dev-MS-7D90
-  Run: 1.0.113 (T32) is pushed, master = origin. The user asked why the guard's leftovers were not fixed; they had ordered the guard strict and the task finished, then committed and pushed. T33 closes them. No agent runs, no stack.
-  Next: developer (opus, medium) on brief-T33.md; then an opus reviewer beside the suite in four parts through run-heavy.sh (guard, scripts, accounts, rest; about 4 minutes); fixes; version 1.0.114; commit; push to master (the user's order for the resource task covers it); message to the other local sessions; digest (rewrite the T32 entry's Open line); end-clean --fix; report.
-  The user wants it fast, small changes in about 5 minutes: hold the round to the five items. The e2e proposal is dropped, do not raise it.
-  To the user: Vietnamese, short, plain; say what is still not caught and why.
 - 18:01 phase0: light start · paths ✓ · upstream ✓ (1 ahead: the board commit, not behind) · plugin ✓ (1.0.113 downloaded, session runs 1.0.112 until a reload) · stack n-a · caps 8 developers, 6 verifiers (16 threads, 20 GB available, 147 GB disk)
 - 18:01 T33 spawn: developer, model opus because the guard changes, effort medium; brief-T33.md. eta: ~18:35
 - 18:05 resume: pause on vu-dev-MS-7D90
