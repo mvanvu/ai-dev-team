@@ -1,4 +1,4 @@
-"""Leader guard: the plugin's hook on PreToolUse, PermissionRequest, UserPromptSubmit and Stop.
+"""Leader guard: the plugin's hook on PreToolUse, PermissionRequest, UserPromptSubmit, Stop and SubagentStop.
 
 During a dev-team run the main session is the leader: it plans and briefs while agents change the project's files.
 The hook reads one event from stdin and prints at most one decision; `rules.handle` holds the flow per event.

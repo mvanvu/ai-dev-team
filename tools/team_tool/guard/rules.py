@@ -5,6 +5,7 @@ Paths are in the `/` form on every system.
 """
 import os
 import re
+import shutil
 from posixpath import basename, dirname
 
 from . import rt, shell
@@ -1218,6 +1219,8 @@ def e2e_lint_line(data, root):
 # COST-36: heavy work held for a quiet machine
 
 MESSAGES = ("SendMessage", "ScheduleWakeup", "CronCreate")
+REPORT = "SubagentHandback"
+REPORT_MARKS = "-reports"
 PROSE_NOTE = (".md", ".txt")
 # Claude Code's folder for a session's temporary files: briefs and notes are written there too
 SCRATCHPAD = Re(r"(?:^|/)claude-[^/]+/(?:[^/]+/)+scratchpad/")
@@ -1241,6 +1244,11 @@ HOLD_STOP_REASON = (
     "another session's measuring: {words}. " + HOLD_FIX + " Queue the held work through run-heavy.sh now, tell the "
     "agents or the session you asked to wait to go on, then end the turn. If the message only tells of the past or "
     "nothing is held, end the turn again: the same words are sent back once.")
+HOLD_REPORT_REASON = (
+    "ai-dev-team guard (COST-36): your report says heavy work was held for a quiet or free machine or for another "
+    "session's measuring: {words}. " + HOLD_FIX + " Run the held work that way now, then send the whole report again "
+    "with its results. When nothing was held, or you cannot run it any more, send the same whole report again: it is "
+    "refused once.")
 HOLD_AGAIN = 3  # send-backs on stops the hook already sent back, until a 🏁 report goes out
 
 
@@ -1357,6 +1365,43 @@ def hold_sent_back(data, transcript):
     if not all([may_block(data, mark, 1) for mark in new]):
         return None
     return HOLD_STOP_REASON.format(words="; ".join(shown_line(marks[mark][:120]) for mark in new[:3]))
+
+
+def first_refusal(data):
+    """Whether this agent's report was not refused before. Agents end at the same moment, so each has a mark of its own
+    that only one call can make; without a mark the report goes out."""
+    folder = blocks_file(data) + REPORT_MARKS
+    try:
+        rt.makedirs(folder)
+        os.close(os.open(rt.join(folder, basename(data["agent_id"])), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except (Fail, OSError, ValueError):
+        return False
+    return True
+
+
+def report_denial(data, text):
+    """COST-36: the reason to refuse the final report of a team agent, once per agent, so that no report is lost."""
+    from .holds import holds
+    try:
+        root = find_run_root(data)
+        if not data.get("agent_id") or not root or guard_off(root) or not team_session(data):
+            return None
+        found = holds(str_or(text, ""), report=True)
+        if not found or not first_refusal(data):
+            return None
+    except Exception:
+        return None
+    return HOLD_REPORT_REASON.format(words="; ".join(shown_line(hit[:120]) for hit in found[:3]))
+
+
+def subagent_stop(data, out):
+    """The end of an agent without the hand-back tool: its last message is the report. What a Workflow run does with
+    an agent sent back is not known, so its agents are left alone."""
+    if data.get("stop_hook_active") or agent_context(data)[1]:
+        return
+    held = report_denial(data, data.get("last_assistant_message"))
+    if held:
+        out.block(held)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -2617,6 +2662,8 @@ def user_prompt(data, out):
 
 def denial(data):
     """The deny text for a tool call, or None: the rules of every session first, then those of a team session."""
+    if data.get("tool_name") == REPORT:
+        return report_denial(data, tool_input(data).get("message"))  # any other rule could refuse it for good
     # Hang-up mode: the user opted in with /hangs-up, so it applies to this session whether or not a run is open.
     if hangup_marker_touched(data):
         return STATE_REASON
@@ -2779,9 +2826,14 @@ def handle(data, out):
         if launcher_handoff(data, out) or hangup_stop(data, out):
             return
         stop_check(data, out)
-        if not out.lines and os.path.exists(blocks_file(data)):
+        marks = blocks_file(data) + REPORT_MARKS
+        if not out.lines and (os.path.exists(blocks_file(data)) or os.path.exists(marks)):
             if final_text(data, str_or(data.get("transcript_path"), "")).lstrip().startswith("🏁"):
-                rt.remove(blocks_file(data))
+                shutil.rmtree(marks, ignore_errors=True)
+                if os.path.exists(blocks_file(data)):
+                    rt.remove(blocks_file(data))
+    elif event == "SubagentStop":
+        subagent_stop(data, out)
     elif event == "UserPromptSubmit":
         user_prompt(data, out)
     else:
