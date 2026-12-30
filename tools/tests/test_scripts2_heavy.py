@@ -1139,13 +1139,12 @@ class RunHeavyLoad(HeavyCase):
             fcntl.flock(holder, fcntl.LOCK_EX)
             put(os.path.join(self.t, "heavy.lock.5.owner"), "make  [/p, since 01:00:00, needs 1 MB]\n%d\n" % os.getpid())
             self.assertIn("slot 5/6: make  [/p, since 01:00:00, needs 1 MB]\nslot 6/6: free\n", self.status())
-            self.assertIn("a heavy command is running", clean("end-clean", repo, "--fix"))
             disk = clean("disk", repo, "999999", "--fix")
             self.assertIn("kept the build output of done tasks: a heavy command is running", disk)
             self.assertTrue(os.path.exists(kept), disk)
+            ended = clean("end-clean", repo, "--fix")
+            self.assertFalse(os.path.exists(kept), "the end of a run waits for nothing: " + ended)
         self.assertIn("slot 1/1: free\n", self.status())
-        clean("end-clean", repo, "--fix")
-        self.assertFalse(os.path.exists(kept), "nothing runs any more")
 
 
 if __name__ == "__main__":

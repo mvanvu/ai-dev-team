@@ -163,7 +163,7 @@ class EndCleanTests(unittest.TestCase):
             with self.subTest(kept=kept):
                 self.assertTrue((repo / kept).exists())
 
-    def test_end_clean_prunes_archives_while_a_heavy_command_runs(self):
+    def test_end_clean_does_every_step_while_a_heavy_command_runs(self):
         t = Tmp()
         repo, state = archive_repo(t)
         archive = state / "workspace_20261101-1000"
@@ -179,9 +179,14 @@ class EndCleanTests(unittest.TestCase):
         live = state / "workspace/qa-artifacts/T9"
         put(live / "home/.claude.json", "{}")
         put(live / "old/b.bin", "x")
+        put(repo / ".gitignore", "target/\n")
+        put(repo / "target/debug/x", "x")
 
         def end_clean(fix):
-            return prune(t, ["end-clean", repo] + (["--fix"] if fix else []))
+            return (script("rule-checks.sh").arg("end-clean").arg(repo).args(["--fix"] if fix else [])
+                    .env("AI_DEV_TEAM_LOCK", t.path() / "heavy.lock").env("AI_DEV_TEAM_SLOTS", "1")
+                    .env("AI_DEV_TEAM_ARCHIVE_SETTLE_MIN", "0").env("AI_DEV_TEAM_DISK_MIN_MB", "0")
+                    .env("AI_DEV_TEAM_PROC_SCAN", "0").output())
 
         dry = end_clean(False)
         self.assertEqual(dry.returncode, 1, text(dry))
@@ -194,18 +199,53 @@ class EndCleanTests(unittest.TestCase):
         finally:
             slot.close()
         out = text(busy)
-        self.assertIn("a heavy command is running", out)
+        self.assertNotIn("a heavy command is running", out)
         proof = "COST-22 end-clean --fix ran for %s" % repo.resolve()
         self.assertEqual(out.splitlines()[-1], proof, "the line the guard reads: " + out)
         self.assertTrue(not archive.exists() and not linked.exists(), out)
         self.assertTrue((outside / "f").exists(), out)
+        self.assertTrue((live / "home/.claude.json").exists(), out)
+        self.assertFalse((live / "old").exists() or (repo / "target").exists(), out)
 
-        done = (script("rule-checks.sh").arg("end-clean").arg(repo).arg("--fix")
-                .env("AI_DEV_TEAM_LOCK", t.path() / "heavy.lock").env("AI_DEV_TEAM_DISK_MIN_MB", "0")
-                .env("AI_DEV_TEAM_PROC_SCAN", "0").output())
-        self.assertTrue((live / "home/.claude.json").exists(), text(done))
-        self.assertFalse((live / "old").exists(), text(done))
-        self.assertTrue((outside / "f").exists(), text(done))
+    def test_end_clean_removes_fresh_output_of_a_merged_worktree_that_disk_keeps(self):
+        t = Tmp()
+        repo, _ = archive_repo(t)
+        put(repo / ".gitignore", "target/\n")
+        git(repo, ["add", "."])
+        git(repo, ["commit", "-qm", "ignore"])
+        merged, dirty, unmerged = [t.path() / name for name in ("wt merged", "wt dirty", "wt unmerged")]
+        for n, tree in enumerate([merged, dirty, unmerged]):
+            git(repo, ["worktree", "add", "-q", "-b", "b%d" % n, tree])
+            put(tree / ("f%d" % n), "x")
+            git(tree, ["add", "."])
+            git(tree, ["commit", "-qm", "work"])
+            put(tree / "target/debug/x", "x")
+            if tree != unmerged:
+                git(repo, ["merge", "-q", "--no-ff", "-m", "merge", "b%d" % n])
+        put(dirty / "f1", "changed")
+
+        def run(*args):
+            return text(script("rule-checks.sh").args(list(args)).env("AI_DEV_TEAM_LOCK", t.path() / "heavy.lock")
+                        .env("AI_DEV_TEAM_SLOTS", "1").env("AI_DEV_TEAM_DISK_MIN_MB", "0")
+                        .env("DISK_AT_ONCE", "1").env("AI_DEV_TEAM_PROC_SCAN", "0").output())
+
+        out = run("disk", repo, "0", "--fix")
+        self.assertTrue((merged / "target").exists(), "touched a moment ago: " + out)
+        old = time.time() - 3600
+        for path in [merged / "target/debug/x", merged / "target/debug", merged / "target"]:
+            os.utime(str(path), (old, old))
+        slot = hold_slot(t.path())
+        try:
+            put(t.path() / "heavy.lock.owner", "make [%s, since 01:00:00]\n%d\n" % (merged, os.getpid()))
+            out = run("disk", repo, "0", "--fix")
+            self.assertTrue((merged / "target").exists(), "a heavy command names it: " + out)
+            put(merged / "target/debug/x", "y")
+            out = run("end-clean", repo, "--fix")
+        finally:
+            slot.close()
+        self.assertFalse((merged / "target").exists(), out)
+        self.assertTrue((dirty / "target").exists() and (unmerged / "target").exists(), out)
+        self.assertEqual(out.splitlines()[-1], "COST-22 end-clean --fix ran for %s" % repo.resolve(), out)
 
     def test_end_clean_and_disk_leave_what_prune_archives_kept(self):
         t = Tmp()

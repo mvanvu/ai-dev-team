@@ -126,10 +126,10 @@
 #                           while no heavy command runs, the build output of tasks whose row on 02_tasks.md is done
 #                           and the main tree's compiler incremental caches
 #   end-clean <repo> [--fix]
-#                           COST-22 / COST-39   end of a run, whatever the free space: prune-archives, also while a heavy
-#                           command runs; then, with no agent and no heavy command running, the main tree's git-ignored
-#                           build output (target, build, dist, out, .next, .nuxt, .svelte-kit, .turbo, coverage), every
-#                           entry over 100 MB under the team's qa-artifacts, the ignored output of merged worktrees, and
+#                           COST-22 / COST-39   end of a run, once no agent runs, whatever the free space: at once,
+#                           waiting for no heavy command, prune-archives, then the main tree's git-ignored build output
+#                           (target, build, dist, out, .next, .nuxt, .svelte-kit, .turbo, coverage), every entry over
+#                           100 MB under the team's qa-artifacts, the ignored output of merged worktrees, fresh or not, and
 #                           the run's leaked processes (Linux: no terminal, orphaned, started from this Claude Code
 #                           session or an ended one, never another live one, and whose folder, command or environment
 #                           names the repository, never one started with AI_DEV_TEAM_KEEP_CHILDREN=1; plus an orphaned
@@ -783,6 +783,9 @@ EOF_G
   return 1
 }
 
+# 1: the output of a merged worktree goes even when it is fresh or a heavy command names it (end-clean).
+DISK_AT_ONCE=0
+
 disk_check() {
   local fix=0 a
   local -a args=()
@@ -918,11 +921,6 @@ end_clean() {
     else prune_archives "$repo/.ai-dev-team" --dry-run || status=1; fi
     break
   done
-  if "$(dirname "$0")/run-heavy.sh" --status 2>/dev/null | grep -E '^slot [0-9]+/[0-9]+: ' | grep -Evq ': free$'; then
-    echo "COST-22 end-clean: a heavy command is running; run it again once run-heavy.sh --status shows every slot free"
-    [ "$fix" -eq 0 ] || echo "COST-22 end-clean --fix ran for $repo"
-    return 1
-  fi
   while IFS= read -r d; do
     d="${d%/}"
     case "$d" in target|build|dist|out|.next|.nuxt|.svelte-kit|.turbo|coverage) out="$repo/$d" ;; *) continue ;; esac
@@ -937,7 +935,7 @@ EOF_M
     [ -n "$kb" ] && [ "$kb" -ge "$min_kb" ] && { end_clean_rm "$fix" "$out" "$kb" || status=1; }
   done
   if [ "$tree" -eq 0 ]; then :
-  elif [ "$fix" -eq 1 ]; then disk_check "$repo" 0 --fix | grep -v ' free' || true
+  elif [ "$fix" -eq 1 ]; then DISK_AT_ONCE=1; disk_check "$repo" 0 --fix | grep -v ' free' || true
   else disk_check "$repo" 0 | grep -v ' free' && status=1; fi
   end_clean_procs "$repo" "$fix" || status=1
   [ "$status" -eq 0 ] && echo "COST-22 end-clean: ok"
@@ -1256,8 +1254,8 @@ disk_worktree() {
     [ -n "$kb" ] && [ "$kb" -ge "$DISK_MIN_KB" ] || continue
     if [ "${DISK_FIX:-0}" -eq 1 ]; then
       # A failing `find` must keep the folder, so its exit status is tested, not only its output.
-      if printf '%s\n' "${DISK_HEAVY:-}" | grep -qF "$wt" \
-        || ! recent=$(find "$wt/$d" -maxdepth 3 -mmin -20 -print -quit 2>/dev/null) || [ -n "$recent" ]; then
+      if [ "$DISK_AT_ONCE" -eq 0 ] && { printf '%s\n' "${DISK_HEAVY:-}" | grep -qF "$wt" \
+        || ! recent=$(find "$wt/$d" -maxdepth 3 -mmin -20 -print -quit 2>/dev/null) || [ -n "$recent" ]; }; then
         echo "COST-22 kept $wt/$d $((kb / 1024)) MB: a build used it in the last 20 minutes — run disk --fix again later"
         shown=1; continue
       fi
