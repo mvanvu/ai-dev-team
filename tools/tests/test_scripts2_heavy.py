@@ -942,7 +942,7 @@ class RunHeavyLoad(HeavyCase):
     def test_run_heavy_holds_back_a_command_that_used_much_before(self):
         self.two_running(4096)
         self.run_as("three")
-        self.assertRegex(self.waits("RAM would"), r"RAM would reach 12\d% with the 4915 MB it needs")
+        self.assertRegex(self.waits("with the 4915 MB it needs"), r"RAM would reach 12\d% with the 4915 MB it needs")
         self.assertEqual(self.order(), ["one", "two"])
 
     def test_run_heavy_takes_the_need_from_the_log(self):

@@ -29,6 +29,10 @@ Expected behavior of the `ai-dev-team:dev-team` skill, used when changing or eva
 2. `correctness` and `security` run as 6 reviewers, `max_verifiers` at a time. One passes ~250k tokens: the guard refuses one call, and it returns its findings with 4 files in `notReviewed`.
 3. The script sends the 4 files to one further reviewer. A file that one leaves too comes back in the result's `notReviewed`, and the leader has it reviewed or names it in the report.
 
+## Edge flow — developer past ~150k tokens
+1. T5's developer passes ~150k with the API done and the import job not begun; the guard refuses one call. It proves the API, writes `## Hand-over` for the rest and returns `SPLIT T5`, the job and its files named as the part left.
+2. The API goes to review as T5. The leader adds `T5b` with `own row: split`, moves the job's criteria and files to it, and briefs it with the next step, files with line ranges and the note headings to read.
+
 ## Edge flow — leader past ~250k tokens
 1. Under the launcher, with T4 in review and T5 in a fix round, the context passes 250k; T6 is ready.
 2. The guard refuses the T6 developer and any new `Workflow` run; T4's qc and T5's fix round still start.

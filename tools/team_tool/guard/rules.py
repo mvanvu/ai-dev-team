@@ -12,8 +12,8 @@ from . import rt, shell
 from ..programs import program
 from .rt import Fail, Re, str_or
 from .session import (
-    ARCHIVE_STAMP, CONTEXT_LIMIT, CONTEXT_PREFIX, DEVELOPER, DEVELOPER_LAST_CALL, DEVELOPER_LIMIT, DRAIN_REASON,
-    HANGUP_PREFIX, HOTFIX_PREFIX, RECENT, RESUME_AGENTS, TEAM_NOTE_OFF, TEAM_PREFIX,
+    ARCHIVE_STAMP, CONTEXT_LIMIT, CONTEXT_PREFIX, DEVELOPER, DEVELOPER_CHECK, DEVELOPER_LAST_CALL, DEVELOPER_LIMIT,
+    DRAIN_REASON, HANGUP_PREFIX, HOTFIX_PREFIX, RECENT, RESUME_AGENTS, TEAM_NOTE_OFF, TEAM_PREFIX,
     agent_brief, agent_context, archive_settle, checkpoint_armed, dev_team_prompt,
     drain_denied, end_clean_ran, final_text, handoff_nudge, handoff_reminded, hangup_carry, hangup_prompt, hangup_state,
     hotfix_active, join_names, launcher_handoff, launcher_prompt, launcher_switch, leader_transcript, leading_run,
@@ -503,11 +503,18 @@ CONTEXT_WORKFLOW_REASON = (
     "answer's text when it has none; a verdict you could not reach is `uncertain`. Another agent takes the rest from "
     "that answer, so write no notes file and no hand-over message. Only this call was refused; the next ones go "
     "through.")
+CONTEXT_CHECK_REASON = (
+    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~{limit}k. If you have not started editing, stop "
+    "reading around and start now. In a fix round, finish the round. Otherwise judge whether the task reaches `DONE` by "
+    "~240k. If it does, go on. If not, pick the part that leaves the tree green, finish and prove it, write the "
+    "`## Hand-over` section of your notes for the one or two parts left (steps with file:line, decisions, causes ruled "
+    "out), and return `SPLIT T<id>` naming each part left and its files. Only this call was refused; the next ones go "
+    "through.")
 
 
 def context_nudge(data):
     """COST-16: the first call of a team agent past its limit is refused once, so it writes its notes and hands
-    over; a developer is refused once more past DEVELOPER_LAST_CALL.
+    over; a developer also once past DEVELOPER_CHECK, to split early, and once past DEVELOPER_LAST_CALL.
 
     An agent of a Workflow run returns what it has. A write into the team files (the notes themselves) passes.
     Returns the deny text, or None.
@@ -523,6 +530,8 @@ def context_nudge(data):
         limit = DEVELOPER_LIMIT
         if size >= DEVELOPER_LAST_CALL:
             limit, marker = DEVELOPER_LAST_CALL, marker + "-last"
+        elif size < DEVELOPER_LIMIT:
+            limit, marker = DEVELOPER_CHECK, marker + "-check"
     if size < limit or os.path.exists(marker):
         return None
     try:
@@ -530,6 +539,8 @@ def context_nudge(data):
     except Fail:
         return None
     reason = CONTEXT_WORKFLOW_REASON if in_workflow else CONTEXT_REASON
+    if limit == DEVELOPER_CHECK:
+        reason = CONTEXT_CHECK_REASON
     return reason.format(k=size // 1000, limit=limit // 1000)
 
 

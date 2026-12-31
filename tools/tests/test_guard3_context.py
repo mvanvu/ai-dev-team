@@ -62,15 +62,38 @@ class ContextLimitTest(gs.GuardCase):
         gs.expect_hook(agent("unknown"), False, "an agent without a transcript")
         self.assertIn("HANDOVER T", gs.hook_reason(agent("plain")))
 
-    def test_a_developer_has_a_higher_limit_and_a_second_refusal(self):
-        tmp, lead = gs.sized_run("test-limit", 40)
+    def sized_refusal(self, sid):
+        tmp, lead = gs.sized_run(sid, 40)
 
         def refused(name, kind, size, folder="subagents"):
             gs.write(os.path.join(tmp, "lead", folder, f"agent-{name}.jsonl"), gs.usage(40) + gs.usage(size))
             who = gs.with_(lead, {"agent_id": name, **({"agent_type": kind} if kind else {})})
             return gs.hook_reason(gs.bash(who, "git diff main"))
 
-        self.assertEqual(refused("d1", DEV, 260), "", "a developer may work past ~250k")
+        return tmp, lead, refused
+
+    def test_a_developer_is_asked_once_early_to_go_on_or_split(self):
+        tmp, lead, refused = self.sized_refusal("test-early")
+        self.assertEqual(refused("d1", DEV, 140), "", "a developer under ~150k")
+        gs.write(os.path.join(tmp, "lead/subagents/agent-d1.jsonl"), gs.usage(155))
+        notes = gs.with_(lead, {"agent_id": "d1", "agent_type": DEV})
+        gs.expect_hook(gs.with_(notes, gs.write_call(f"{tmp}/.ai-dev-team/workspace/04_dev_T1.md")), False,
+                       "the notes write passes and uses up no refusal")
+        early = refused("d1", DEV, 155)
+        for part in ("COST-16", "155k", "past ~150k", "~240k", "SPLIT T<id>", "`## Hand-over`", "parts left",
+                     "fix round", "Only this call was refused"):
+            self.assertIn(part, early)
+        self.assertNotIn("HANDOVER T", early)
+        self.assertEqual(refused("d1", DEV, 260), "", "refused once, also when resumed later")
+        self.assertIn("past ~290k", refused("d1", DEV, 295), "the early refusal does not use up the next one")
+        self.assertIn("past ~290k", refused("d3", DEV, 295))
+        self.assertEqual(refused("d3", DEV, 296), "", "one jump past two limits is one refusal")
+        self.assertEqual(refused("w0", DEV, 155, "subagents/workflows/wf_1"), "", "no early check in a Workflow run")
+        for name, kind in (("r1", "ai-dev-team:reviewer"), ("q1", QC), ("p1", "web-developer")):
+            self.assertEqual(refused(name, kind, 155), "", f"no early check for {kind}")
+
+    def test_a_developer_has_a_higher_limit_and_a_second_refusal(self):
+        _, _, refused = self.sized_refusal("test-limit")
         first = refused("d1", DEV, 295)
         for part in ("COST-16", "295k", "past ~290k", "next step first", "`## Hand-over`", "HANDOVER T"):
             self.assertIn(part, first)

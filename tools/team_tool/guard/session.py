@@ -33,6 +33,7 @@ HOTFIX_TTL = 6 * 3600
 CONTEXT_LIMIT = 250_000
 # the plugin's own developer outside a Workflow run; a project's implementer agents keep CONTEXT_LIMIT
 DEVELOPER = "ai-dev-team:developer"
+DEVELOPER_CHECK = 150_000
 DEVELOPER_LIMIT = 290_000
 DEVELOPER_LAST_CALL = 330_000
 # past CONTEXT_LIMIT the leader starts no new task and hands off at the first turn end with no agent running; past

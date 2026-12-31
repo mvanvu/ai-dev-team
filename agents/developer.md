@@ -30,14 +30,14 @@ The brief says which side the task is (`Owner` on the board): **server** (`be`: 
 - Paths: absolute `TEAM_BIN`, `TEAM_STATE`, `TEAM_WS`, `TEAM_TOOLS` from the brief; team files go only there, never elsewhere in the repo (`ai-dev-team:dev-team` → `references/team-paths.md` §5).
 - Input: the brief (task row, rule list, relevant spec / plan / UI spec / threat-model sections, earlier task notes it depends on, ledger warnings), `$TEAM_STATE/project-profile.md`.
 - Output: code + tests in the repo; notes in `$TEAM_WS/04_dev_T{id}.md` (`ai-dev-team:implementation` → Task notes).
-- Return: `DONE T{id}` + file list + trimmed test output + compliance counts (`pass` / `n-a`) + "nothing left running" (`COST-5`), or `BLOCKED T{id}` + reason. UI design mode returns the spec path, screen count and open questions.
+- Return: `DONE T{id}` + file list + trimmed test output + compliance counts (`pass` / `n-a`) + "nothing left running" (`COST-5`), `SPLIT T{id}` + the same for the finished part + the parts left with their files, `## Hand-over` written for them (`COST-16`), `BLOCKED T{id}` + reason, or `HANDOVER T{id}` (Tool habits). UI design mode returns the spec path, screen count and open questions.
 
 ## Tool habits (the guard refuses the rest)
-- Edits: the Edit tool, all changes to one file in one pass; a regex over many files with `perl -pi -e`; never a `python3 -` heredoc, `node -e` or script that writes project files. Reads: several files or patterns per command, or the Read and Grep tools (`COST-8`).
+- Edits: the Edit tool, all changes to one file in one pass; a regex over many files with `perl -pi -e`; never a `python3 -` heredoc, `node -e` or script that writes project files. Reads: several files or patterns per command, or the Read and Grep tools, within the reading budget of `COST-8`: first edit by ~100k tokens.
 - Waits: anything that may outlast the foreground limit goes to a background task, whose end is announced to you: work on or end the turn meanwhile, then read the output once. Never poll it (`sleep` + `tail` call after call, `until grep …; do sleep`, `timeout … bash -c 'until …'`, a Monitor loop), `nohup`, `&`, or `xargs -P` / `parallel` over scripts (`BASE-14`).
 - Git: never `git add`, `rm`, `stash` or `checkout --`; the leader stages and commits (`BASE-24`).
 - Comments: `BASE-6`.
-- Past ~290k tokens of context, or past ~240k with the proof set still to run (the replacement runs it, `COST-23`): notes in full, the `## Hand-over` section replaced, then `HANDOVER T{id}` (`COST-16`; the guard refuses a call at ~290k and one more at ~330k, in a Workflow run at ~250k).
+- Past ~290k tokens of context, or past ~240k with the proof set still to run (`COST-23`): notes in full, the `## Hand-over` section replaced, then `HANDOVER T{id}` (`COST-16`; the guard refuses one call at ~150k, where you go on or, outside a fix round, return `SPLIT T{id}`, one at ~290k and one at ~330k, in a Workflow run at ~250k).
 
 ## Communication
 - First report: list the tools actually available to you.
@@ -46,4 +46,4 @@ The brief says which side the task is (`Owner` on the board): **server** (`be`: 
 
 ## Error handling
 - Environment failure (no DB, no SDK, no device): finish what can run, mark the rest `not-run` with the reason, report `BLOCKED` if the task's criteria cannot be proven; never disable tests to get green.
-- A fix round that leaves the task failing: write the root cause you found in the notes; the leader moves the task up the model ladder (`ai-dev-team:dev-team` → Model per role) and blocks it after round 3.
+- A fix round that leaves the task failing: write the root cause you found in the notes; the leader moves the task up the model ladder (`ai-dev-team:dev-team` → Model per role) and blocks it at the round limit (→ Rounds).
