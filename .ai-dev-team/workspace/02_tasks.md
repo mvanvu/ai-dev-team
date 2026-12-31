@@ -38,6 +38,8 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 | T34 | end-clean cleans at once: no wait for heavy commands or recent builds | be | skills/project-profiling/references/rule-checks.sh, skills/dev-team/references/leader-budget.md, tools/tests/test_scripts_clean.py, tools/tests/test_scripts2_heavy.py | - | COST-22 | done | 0 | 0 |
 | T35 | The user's own Chrome: one driver process and one tab per task; guard and check for a script that starts its own extension driver | be | skills/dev-team/references/rule-packs.md, skills/qa-verification/references/browser-testing.md, tools/team_tool/guard/**, skills/project-profiling/references/rule-checks.sh, tools/tests/**, hooks/hooks.json, .claude/CLAUDE.md, README.md | - | BASE-29, COST-5 | done | 2 | 0 |
 | T36 | Tokens never reach a tool output: the guard masks or refuses what would print them (security) | be | hooks/hooks.json, tools/team_tool/guard/**, tools/tests/**, skills/dev-team/references/rule-packs.md, .claude/CLAUDE.md, README.md | - | BASE, SEC | done | 1 | 1 |
+| T37 | Fewer developer hand-overs: read less before the first edit, split early, lean replacements | be | tools/team_tool/guard/**, tools/tests/test_guard3_context.py, skills/dev-team/SKILL.md, skills/dev-team/references/resource-budget.md, skills/implementation/SKILL.md, skills/technical-design/SKILL.md, agents/developer.md, .claude/CLAUDE.md | - | COST-8, COST-16, COST-23 | done | 1 | 1 |
+| T38 | A cap on red-proof mutations in every stack; a new defect after round 3 counts as a round | be | skills/dev-team/SKILL.md, skills/dev-team/references/{resource-budget,gates,rule-packs}.md, skills/implementation/SKILL.md, agents/** | T37 (relaxed: T37 is final and approved) | COST-23, BASE-51 | done | 1 | 1 |
 
 ## Notes
 - log: 210 earlier notes in 02_tasks-log.md (finished work, superseded resume and eta notes; read it only for the ETA basis or a question about past work)
@@ -115,3 +117,22 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 - 17:26 T36 round 1 DONE by its report, DONE gate ok. The same reviewer re-checks, the leader runs the whole suite in parts beside it. eta: ~17:45
 - 17:31 T36 re-check: APPROVED (opus), 7 minors; verdict gate ok. Suites so far: units and mask 60, swap 61, guard 137, accounts 81, scripts 39 + 24 OK; heavy still running. Quick pass 1 with the four wrong refusals, same developer. Commit and push approved by the user (17:31). eta: ~17:50
 - 17:40 T36 quick pass APPROVED (opus); whole suite again on the final code: 402 OK (1 skipped) without the heavy file, that one still running. T36 done; commit and push 1.0.116 after it.
+- 15:56 T37 own row: user — stop the constant context hand-overs, quickly
+- 15:56 T37 no qc slot: proven by its own tests, one opus reviewer as the repository CLAUDE.md asks
+- 15:56 T37 spawn: developer, model opus because the guard changes, effort medium, dev 1/8
+- 15:59 T37 DONE by its report, DONE gate ok. Spawn review: model opus because the guard changes, effort high; the leader runs the whole suite beside it
+- 16:01 T37 review (opus): CHANGES_REQUESTED, 4 major, 8 minor, all in the rule text around SPLIT; verdict gate ok. Round 1/3 with all of it, same developer (~105k); suite stopped, reruns on the final code
+- 16:03 T37 round 1 DONE by its report, 12 of 12 fixed, DONE gate ok. The same reviewer re-checks, the leader runs the whole suite beside it
+- 16:04 T37 re-check: APPROVED (opus), 2 new minors; verdict gate ok. Quick pass 1 with both, rule text only, same developer
+- 16:05 T37 quick pass 1 DONE; two sentences as the reviewer proposed, checked by the leader on the diff. Whole suite still running
+- 16:11 T37 done: whole suite 438 OK (1 skipped), check_plugin and plugin validate ok. Uncommitted; commit, 1.0.117 and push wait on the user
+- 16:58 user: do both proposals now, then commit and push once with T37 (1.0.117 approved)
+- 16:58 T38 own row: user — mutation cap and round limit
+- 16:58 T38 no qc slot: rule text only, one reviewer as the repository CLAUDE.md asks
+- 16:58 T38 spawn: developer, model sonnet because it is a small rule-text change, effort medium, dev 1/8
+- 17:07 T38 DONE by its report, DONE gate ok. Spawn review: model sonnet because rule text only, effort medium; the leader runs the whole suite in four parts beside it
+- 17:09 T38 review (sonnet): CHANGES_REQUESTED, 4 major, 5 minor; verdict gate ok. Round 1/3 with all of it and the leader's rulings on the end states, same developer (~89k)
+- 17:10 suite in four parts: guard 138, accounts and units 141 (1 skipped), scripts 39 + 24 OK; heavy 34 of 35, one flaky test that reads a waiter before its need is recorded, not touched by T37 or T38; its fix joins T38 round 1
+- 17:12 T38 round 1 DONE by its report, 9 of 9 fixed and the flaky test (20 of 20), DONE gate ok; one sentence on mutations in fix rounds set by the leader. The same reviewer re-checks, the heavy test file reruns beside it
+- 17:15 T38 re-check: APPROVED (sonnet), 3 minors; verdict gate ok. Two fixed by the leader as one-line text; quick pass 1 for the third and the version bump, same developer
+- 17:16 T38 done: every part of the suite OK on the final code; commit and push 1.0.117 with T37
