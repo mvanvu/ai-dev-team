@@ -5,12 +5,13 @@ import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts_support import Tmp, cmd, git, put, read, refs, text
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from team_tool import dart_inputs  # noqa: E402
+from team_tool import dart_inputs, test_store  # noqa: E402
 
 # Passes every file but those that hold FAIL; RETRY fails once first. STOP_AFTER ends the run after so many files,
 # 60 s apart, with no end event; EDIT names a file it appends a line to while it runs.
@@ -50,6 +51,8 @@ if stop < 0:
 sys.exit(1 if red else 0)
 ''' % sys.executable
 
+PUBSPEC = "name: app\ndependencies:\n  core:\n    path: ../core\nflutter:%s\n"
+
 
 class World:
     """A repository of two packages, an SDK and a cache, in one temporary folder."""
@@ -64,7 +67,7 @@ class World:
         put(self.top / "sdk/bin/cache/flutter.version.json", '{"frameworkVersion": "1"}')
         put(self.top / "sdk/bin/flutter", FLUTTER)
         (self.top / "sdk/bin/flutter").chmod(0o755)
-        put(self.app / "pubspec.yaml", "name: app\nflutter:\n  assets:\n    - assets/words.json\n")
+        put(self.app / "pubspec.yaml", PUBSPEC % "\n  assets:\n    - assets/words.json")
         put(self.repo / "pubspec.lock", "one\n")
         put(self.app / "assets/words.json", "{}")
         put(self.app / "lib/a.dart", "import 'package:core/core.dart';\n")
@@ -72,15 +75,16 @@ class World:
         put(self.repo / "core/lib/src/deep.dart", "const deep = 1;\n")
         put(self.repo / "core/pubspec.yaml", "name: core\n")
         put(self.app / "test/a_test.dart", "import 'package:app/a.dart';\nvoid main() {}\n")
-        put(self.app / "test/b_test.dart", "import 'package:hosted/hosted.dart';\nvoid main() {}\n")
+        put(self.app / "test/b_test.dart", "import 'package:collection/collection.dart';\nvoid main() {}\n")
         self.resolve(self.repo)
 
     def resolve(self, repo):
         packages = [
             {"name": "app", "rootUri": "../app", "packageUri": "lib/"},
             {"name": "core", "rootUri": "../core", "packageUri": "lib/"},
-            {"name": "hosted", "rootUri": "file://%s/pub/hosted/hosted-1.0.0" % self.top, "packageUri": "lib/"},
         ]
+        for name in ("collection", "postgres", "golden_pack", "flutter_test", "http", "path"):
+            packages.append({"name": name, "rootUri": "file://%s/pub/hosted/%s-1.0.0" % (self.top, name)})
         config = {"configVersion": 2, "packages": packages, "pubCache": "file://%s/pub" % self.top}
         put(repo / ".dart_tool/package_config.json", json.dumps(config))
 
@@ -104,6 +108,8 @@ class World:
 
 
 A, B = "test/a_test.dart", "test/b_test.dart"
+C = "test/c_test.dart"
+IO = "import 'dart:io';\n"
 
 
 class TestOnce(unittest.TestCase):
@@ -117,6 +123,21 @@ class TestOnce(unittest.TestCase):
         files, code, out = self.w.test(*args, **env)
         self.assertEqual(files, sorted(expected), out)
         return code, out
+
+    def key(self, test=C, **env):
+        """(the content key of a test, None when it always runs; why)."""
+        with patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.w.top / "cache"), **env}):
+            keys = test_store.Keys(str(self.w.app), [], test_store.Store())
+            found = keys.of([test]).get(test)
+        return found and found[0], keys.why.get(test, "")
+
+    def changes(self, change, body="2"):
+        """A test that is skipped while nothing changes, and runs again after the change."""
+        before, why = self.key()
+        self.assertTrue(before, why)
+        self.assertEqual(self.key()[0], before)
+        self.put(change, body)
+        self.assertNotEqual(self.key()[0], before)
 
     def test_unchanged_files_are_skipped_and_the_output_says_from_which_run(self):
         code, out = self.runs([A, B])
@@ -143,7 +164,7 @@ class TestOnce(unittest.TestCase):
         self.put("test/g_test.dart", "golden() => '${Directory.current.path}/test/goldens/${name}.png';\n")
         self.put("test/goldens/one.png", "1")
         self.put("test/e_test.dart", "final home = Platform.environment['ONLY_HERE'];\n")
-        C, D, E, G = "test/c_test.dart", "test/d_test.dart", "test/e_test.dart", "test/g_test.dart"
+        D, E, G = "test/d_test.dart", "test/e_test.dart", "test/g_test.dart"
         self.runs([A, B, C, D, E, G])
         self.runs([])
         for name, body, again in [
@@ -163,6 +184,99 @@ class TestOnce(unittest.TestCase):
                 self.runs(again)
                 self.runs([])
         self.runs([E], ONLY_HERE="1")
+
+    def follows(self, files, change, body="2"):
+        """`changes` in a new repository with these files."""
+        self.w = World()
+        git(self.w.top, ["init", "-q", "repo"])
+        put(self.w.repo / ".gitignore", "secret.json\n")
+        for name, text_ in files.items():
+            self.put(name, text_)
+        self.changes(change, body)
+
+    def test_inputs_reached_by_a_computed_name(self):
+        helper = "import 'package:core/helper.dart';\nvoid main() { use('login'); }\n"
+        golden = "import 'package:flutter_test/flutter_test.dart';\nuse(n) => matchesGoldenFile(%s);\n"
+        for why, files, change in [
+            ("a folder kept in a constant", {C: IO + "const root = '../';\nfinal x = File('$root/contracts/$n');"}, "../contracts/a.json"),
+            ("a file git ignores", {C: IO + "const root = '../';\nfinal x = File('$root/contracts/secret.json');"}, "../contracts/secret.json"),
+            ("a climb in a list", {C: IO + "final x = File(joinAll(['..', 'contracts', n]));"}, "../contracts/a.json"),
+            ("strings side by side", {C: IO + "const root = '..' '/';\nfinal x = File('${root}contracts/a.json');"}, "../contracts/a.json"),
+            ("a climb before a name", {C: IO + "final x = File('..$path');"}, "../contracts/a.json"),
+            ("the package folder", {C: IO + "final x = Directory('.').listSync();"}, "deep/er/a.json"),
+            ("the package folder in a constant", {C: IO + "const at = '.';\nfinal x = Directory(at);"}, "deep/er/a.json"),
+            ("a pattern from the package folder", {C: IO + "final x = Glob('**/*.sql');"}, "db/a.sql"),
+            ("a pattern", {C: IO + "final x = Glob('lib/**/*_page.dart');"}, "lib/ui/home_page.dart"),
+            ("its own folder", {C: IO + "final x = Directory('test').listSync();"}, "test/sets/a.json"),
+            ("a separator of the system", {C: IO + "final x = File('test${Platform.pathSeparator}sets$n');"}, "test/sets/a.json"),
+            ("a start with a folder of the same name", {C: IO + "final x = File('test/sets/a' + end);", "test/sets/a/b": "1"}, "test/sets/a.json"),
+            ("a file another change adds", {C: IO + "final x = File('conf/gone/a.json').existsSync();"}, "conf/gone/a.json"),
+            ("golden helper, folder fixed", {C: helper, "../core/lib/helper.dart": golden % "'goldens/$n.png'"}, "test/goldens/login.png"),
+            ("golden helper, name only", {C: helper, "../core/lib/helper.dart": golden % "'$n.png'"}, "test/login.png"),
+            ("golden helper without the package", {C: helper, "../core/lib/helper.dart": "use(n) => matchesGoldenFile('$n.png');"}, "test/login.png"),
+            ("golden helper behind another file", {
+                C: helper, "../core/lib/helper.dart": "import 'kit.dart';\nuse(n) => look('images/$n.png');",
+                "../core/lib/kit.dart": "export 'package:flutter_test/flutter_test.dart';\nlook(n) => matchesGoldenFile(n);",
+            }, "test/images/login.png"),
+            ("fixture helper", {C: helper, "../core/lib/helper.dart": IO + "use(n) => File(join('test', 'sets', n));"}, "test/sets/a.json"),
+        ]:
+            with self.subTest(why):
+                files = {change: "1", **files} if "adds" not in why else files
+                self.follows(files, change)
+
+    def test_a_folder_is_read_whole(self):
+        reads = {C: IO + "final x = File('test/sets/$n/x.json');", "test/sets/a/x.json": "1"}
+        for name in ("failures", "build", "__pycache__"):
+            with self.subTest(name):
+                self.follows({**reads, "test/sets/%s/x.json" % name: "1"}, "test/sets/%s/x.json" % name)
+        self.follows(reads, "test/sets/a/x.json")
+        keys = {self.key()[0]}
+        (self.w.app / "test/sets/empty").mkdir()
+        keys.add(self.key()[0])
+        (self.w.app / "test/sets/a/x.json").chmod(0o755)
+        keys.add(self.key()[0])
+        self.assertEqual(len(keys), 3)
+        (self.w.app / "test/sets/linked").symlink_to(self.w.repo / "core")
+        self.assertIn("holds a link to a folder", self.key()[1])
+
+    def test_a_package_without_a_workspace_reaches_its_repository(self):
+        self.put(C, IO + "final x = File('../contracts/api.json');")
+        self.put("../contracts/api.json", "1")
+        config = json.loads(read(self.w.repo / ".dart_tool/package_config.json"))
+        config["packages"][0]["rootUri"], config["packages"][1]["rootUri"] = "../", "../../core"
+        put(self.w.app / ".dart_tool/package_config.json", json.dumps(config))
+        (self.w.repo / "pubspec.lock").rename(self.w.app / "pubspec.lock")
+        self.changes("../contracts/api.json")
+
+    def test_declared_assets_and_settings_are_inputs(self):
+        main = {C: "void main() {}"}
+        block = "\n  assets:\n    - %s"
+        for why, files, change in [
+            ("at the root", {"pubspec.yaml": PUBSPEC % block % ".env"}, ".env"),
+            ("one line", {"pubspec.yaml": PUBSPEC % "\n  assets: [assets/words.json]"}, "assets/words.json"),
+            ("a comment", {"pubspec.yaml": PUBSPEC % (" # ui" + block % "assets/words.json # x")}, "assets/words.json"),
+            ("a space in the name", {"pubspec.yaml": PUBSPEC % block % '"assets/two words.json"'}, "assets/two words.json"),
+            ("another density", {"pubspec.yaml": PUBSPEC % block % "assets/a.png", "assets/a.png": ""}, "assets/2.0x/a.png"),
+            ("the texts it generates", {"pubspec.yaml": PUBSPEC % "\n  generate: true"}, "lib/l10n/app_en.arb"),
+            ("included settings", {"dart_test.yaml": "include: conf/base.yaml\n"}, "conf/base.yaml"),
+        ]:
+            with self.subTest(why):
+                self.follows({**main, **files, change: "timeout: 30s"}, change, "timeout: 1s")
+        for section in ("\n  assets: *shared", block % "assets/gone.json"):
+            self.put("pubspec.yaml", PUBSPEC % section)
+            self.assertIn("package app", self.key()[1])
+
+    def test_the_language_the_time_zone_and_the_day_are_inputs(self):
+        self.runs([A, B])
+        self.runs([A, B], LC_MESSAGES="vi_VN.UTF-8")
+        self.runs([A, B], TZ="Asia/Tokyo")
+        self.put("lib/a.dart", "now() => DateTime.now();\n")
+        keys = []
+        for day in ("2026-12-31", "2027-01-01"):
+            with patch.object(test_store.time, "strftime", return_value=day):
+                keys.append((self.key(A)[0], self.key(B)[0]))
+        self.assertNotEqual(keys[0][0], keys[1][0])
+        self.assertEqual(keys[0][1], keys[1][1])
 
     def test_a_failed_file_is_not_recorded_and_others_of_the_run_are(self):
         self.put("test/b_test.dart", "// FAIL\n")
@@ -194,8 +308,6 @@ class TestOnce(unittest.TestCase):
             ("final x = Platform.environment;", "reads the environment"),
             ("final x = Platform.environment[name];", "reads the environment"),
             ("final x = Directory.current;", "reads Directory.current"),
-            ("final x = join('..', 'docs');", "names a folder by"),
-            ("final x = 'http://localhost:8080/api';", "names a server on a fixed port"),
             ("final x = 'never closed;", "cannot be read as Dart"),
         ]:
             with self.subTest(body):
@@ -207,6 +319,50 @@ class TestOnce(unittest.TestCase):
         self.put("../core/hook/build.dart", "")
         for _ in range(2):
             self.assertIn("builds code with a hook", self.runs([A], A)[1])
+
+    def test_servers_and_places_outside_its_sources_run_every_time(self):
+        for body, why in [
+            ("final x = 'http://localhost:8080/api';", "a server that no source starts"),
+            (IO + "final x = HttpServer.bind('127.0.0.1', 0), y = Endpoint(host: 'localhost', port: 5432);", "on a fixed port"),
+            (IO + "final x = HttpServer.bind('127.0.0.1', 0), y = {'host': 'localhost', 'port': 5432};", "on a fixed port"),
+            (IO + "final x = Socket.connect('localhost', port());", "a server that no source starts"),
+            (IO + "final x = HttpServer.bind('127.0.0.1', 0), y = 'http://localhost:3000';", "on a fixed port"),
+            ("import 'package:http/http.dart' as http;\nfinal x = http.get(url);", "a server that no source starts"),
+            ("final x = 'https://staging.example.com/health';", "names a server"),
+            ("final x = 'https://$shop.vn/api';", "names a server"),
+            ("final x = Uri.https('api.shop.vn', '/x');", "names a server"),
+            ("final x = '192.168.1.20';", "names a server"),
+            ("final x = Endpoint(host: 'db');", "names a server"),
+            ("import 'package:postgres/postgres.dart';", "uses the database client postgres"),
+            ("import 'package:golden_pack/golden_pack.dart';", "uses package:golden_pack"),
+            ("import 'package:path/path.dart' as p;\nfinal x = p.dirname(p.current);", "reads the current folder"),
+            ("import 'package:path/path.dart';\nfinal x = join(current, 'x');", "reads the current folder"),
+            (IO + "final x = File('pubspec.yaml').absolute.parent.parent;", "walks up from a file or folder"),
+            ("final x = 'test/$kind/../../../contracts/x.json';", "walks up from a folder it does not name"),
+            (IO + "final x = File('../gone/x.json');", "names ../gone/x.json, which does not exist"),
+            (IO + "final x = Directory('/etc/ssl');", "a folder of the machine"),
+            (IO + "final x = Directory('../.dart_tool');", "which runs change"),
+            (IO + "const up = '../../';", "a folder outside the repository"),
+        ]:
+            with self.subTest(body):
+                self.put(C, body)
+                key, found = self.key()
+                self.assertIsNone(key)
+                self.assertIn(why, found)
+        self.put(C, "import 'package:app/a.dart';")
+        for port, runs in (("port", False), ("8080", True)):
+            self.put("lib/a.dart", IO + "up() => HttpClient().get('localhost', %s, '/');" % port)
+            self.assertEqual(self.key()[0] is None, runs, self.key()[1])
+        self.put(C, "final x = Platform.environment['ONLY_HERE'];")
+        self.assertTrue(self.key(ONLY_HERE="1")[0])
+        for value in ("/srv/x", "db.internal:5432"):
+            self.assertIn("names a path or a server", self.key(ONLY_HERE=value)[1])
+
+    def test_a_test_with_a_server_of_its_own_is_skipped(self):
+        serves = IO + "final s = HttpServer.bind('127.0.0.1', 0), u = 'http://127.0.0.1:${s.port}/a', shop = 'https://shop.test';"
+        self.put("build/out", "")
+        self.put(C, serves + "\nfinal body = {'build': 7};")
+        self.assertTrue(self.key()[0], self.key()[1])
 
     def test_worktrees_share_their_results(self):
         put(self.w.repo / ".gitignore", ".dart_tool/\n")
@@ -266,11 +422,43 @@ class TestOnce(unittest.TestCase):
 
     def test_what_it_does_not_know_passes_through_unchanged(self):
         self.runs([A], A)
-        for args in (["--coverage", A], ["--update-goldens", A], ["--dart-define=URL=http://x", A], ["-d", "linux", A]):
+        self.put("integration_test/app_test.dart", "")
+        for args in (
+            ["--coverage", A], ["--update-goldens", A], ["--dart-define=URL=http://x", A], ["-d", "linux", A],
+            ["--dart-define=HOST=10.0.2.2:8080", A], ["--dart-define=DATA=../data", A],
+            ["--test-randomize-ordering-seed=random", A], ["integration_test/app_test.dart"],
+        ):
             with self.subTest(args):
-                _, out = self.runs([A], *args)
+                _, out = self.runs(args[-1:], *args)
                 self.assertIn("runs as given, nothing skipped or recorded", out)
                 self.assertEqual(read(self.w.ran), "test %s\n" % " ".join(args))
+
+    def test_files_the_configuration_chooses_are_left_to_the_runner(self):
+        (self.w.app / "test/more").symlink_to(self.w.repo / "core")
+        self.assertIn("runs as given", self.runs([], "test")[1])
+        (self.w.app / "test/more").unlink()
+        for body in ("filename: '*_spec.dart'", "{paths: [spec]}", "platforms: [chrome]", "include: gone.yaml"):
+            with self.subTest(body):
+                self.put("dart_test.yaml", body)
+                _, out = self.runs([], "test")
+                self.assertIn("runs as given", out)
+                self.assertEqual(read(self.w.ran), "test test\n")
+        self.put("dart_test.yaml", "filename: '*_spec.dart'")
+        self.runs([A], A)
+        self.runs([], A)
+
+    def test_a_filter_that_matches_nothing_is_no_pass_of_its_own(self):
+        self.put(A, "// WANTED\n")
+        runner = FLUTTER.replace('"testCount": 1}', '"testCount": int("WANTED" in body)}')
+        runner = runner.replace('    event("testStart", test={"id": number * 9 + 1', '''    if "WANTED" not in body:
+        number += 1
+        continue
+    event("testStart", test={"id": number * 9 + 1''').replace("red else 0)", "red else 0 if clock else 79)")
+        put(self.w.top / "sdk/bin/flutter", runner)
+        self.assertEqual(self.runs([A, B], "--name", "x", A, B)[0], 0)
+        self.assertEqual(self.runs([], "--name", "x", A, B)[0], 0)
+        for _ in range(2):
+            self.assertEqual(self.runs([B], "--name", "x", B)[0], 79)
 
     def test_a_script_goes_through_the_skip(self):
         script = self.w.repo / "ci.sh"
@@ -303,7 +491,7 @@ class TestDartSource(unittest.TestCase):
             "final a = 'x/y/$n.json'; final b = '${m['k/l']}/tail/z'; final c = r'raw/$n';\n"
             "final d = {'build': 1, 'q': c ? 'lib' : 'bin'}; final e = '${f(() { return \"in/ner\"; })}';\n"
         )
-        self.assertEqual(source.texts, ["bin", "in/ner", "k/l", "lib", "raw/$n", "x/y/"])
+        self.assertEqual(source.texts, ["bin", "in/ner", "k/l", "lib", "q", "raw/$n", "x/y", "x/y/"])
 
     def test_a_late_or_broken_source_has_no_answer(self):
         for text_ in ("void f() {}\nimport 'a.dart';\n", "final a = '", "/* open", "import '$x.dart';"):
