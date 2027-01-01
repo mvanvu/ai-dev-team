@@ -1452,24 +1452,42 @@ verdict_gate() {
     function bad(rule, msg) { print rule " verdict-gate " file ": " msg; status = 1 }
     # 2 for a line (in lower case) that opens with a severity of blocker to high, 1 for one marked fixed, else 0; a
     # plain word counts only as a label: "high contrast passes" and "### Major findings" name no finding
-    function finding(line,   marks, label) {
+    function finding(line,   label, lead) {
+      ownline = 0
       gsub(/—|–/, "-", line)
       if (line ~ /\|[[:space:]*`[]*(blocker|major|critical|high)[]*`[:space:]]*\|/) {
         gsub(/[*`]/, "", line)
-        if (line ~ /^[[:space:]]*\|[^|]*\|[[:space:]]*(0|none|-)[[:space:]]*\|?[[:space:]]*$/) return 0
+        # a row of counts, or one that a sentence quotes
+        if (line ~ /^[[:space:]]*\|[^|]*(\|[[:space:]]*(0|none|-)[[:space:]]*)+\|?[[:space:]]*$/) return 0
+        if (line !~ /^[[:space:]]*\|/) {
+          gsub(/\|[[:space:]]*(blocker|major|critical|high)[[:space:]]*(\|[[:space:]]*(0|none|-)[[:space:]]*)+\|/, "", line)
+          if (line !~ /\|[[:space:]]*\[?(blocker|major|critical|high)\]?[[:space:]]*\|/) return 0
+        }
         return line ~ /^[[:space:]]*\|(.*\|)?[[:space:]]*(\[?(blocker|major|critical|high)\]?[[:space:]]*\|[[:space:]]*\[fixed\]|(fixed|\[fixed\])[[:space:]]*(\||$))/ ? 1 : 2
       }
       match(line, /^[]#>*_0-9.)+[:space:]-]*/)
-      marks = substr(line, 1, RLENGTH)
       line = substr(line, RLENGTH + 1)
-      if (match(line, /^\[(blocker|major|critical|high)([^]a-z0-9][^]]*)?\]/)) label = 1
-      else if (!match(line, /^(blocker|major|critical|high)/) || substr(line, RLENGTH + 1, 1) ~ /[a-z0-9]/) return 0
-      line = substr(line, RLENGTH + 1)
-      if (!label) label = line ~ /^[*_`]*([[:space:]]*:|[[:space:]]+-[[:space:]]|[[:space:]]*\[fixed\])/ ||
-        line ~ /[a-z0-9_]\.[a-z0-9]+:[0-9]/ || (marks ~ /\*\*|__/ && line ~ /^(\*\*|__)[[:space:]]*[^[:space:]]/) ||
-        $0 ~ /^[[:space:]]*[-*0-9.]+[[:space:]]*\**(blocker|major|critical|high)/
-      if (!label) return 0
+      sub(/^\[[x ]\][*_[:space:]]+/, "", line)
+      # an id such as F1 before the tag
+      if (match(line, /^[a-z]?[a-z]?-?[0-9]+[]*_.:)[:space:]-]+[[(]/)) {
+        lead = substr(line, RLENGTH)
+        if (lead ~ /^(\[|\((blocker|major|critical|high)\))/) line = lead
+      }
+      if (match(line, /^severity[*_`]*[[:space:]]*:[*_`[:space:]]*[[(]?(blocker|major|critical|high)[])*_`]*([[:space:]]*$|[[:space:]]+[[(-]|[.;,])/)) {
+        ownline = 1
+        sub(/^severity[*_`]*[[:space:]]*:[*_`[:space:]]*[[(]?[a-z]+[])*_`]*/, "", line)
+      } else if (match(line, /^(\[(blocker|major|critical|high)([^]a-z0-9][^]]*)?\]|\((blocker|major|critical|high)\))/)) {
+        line = substr(line, RLENGTH + 1)
+      } else {
+        if (!match(line, /^(blocker|major|critical|high)/) || substr(line, RLENGTH + 1, 1) ~ /[a-z0-9]/) return 0
+        line = substr(line, RLENGTH + 1)
+        label = line ~ /^[*_`]*([[:space:]]*:|[[:space:]]+-[[:space:]]|[[:space:]]*\[fixed\])/ ||
+          line ~ /^[*_`]*[[:space:]]+[`(]?((in|at)[[:space:]]+`?)?[^[:space:]]*[a-z0-9_]\.[a-z0-9]+:[0-9]/ ||
+          $0 ~ /^[[:space:]]*[-*0-9.]+[[:space:]]*\**(blocker|major|critical|high)/
+        if (!label || line ~ /^[*_`]*[[:space:]]*:[*_`[:space:]]*(-|no[.]?)?[[:space:]]*$/) return 0
+      }
       sub(/^[*_`:[:space:]-]+/, "", line)
+      if (match(line, /^(none|nothing|no|0|n-?a|-)?[*_`[:space:]]*\|/)) return finding(substr(line, RLENGTH + 1))
       if (line ~ /^(none|nothing|0|n-?a|no findings?)([[:space:]]+(left|open|found))?[*_`[:space:]]*([.;,(]|$)/) return 0
       return line ~ /^\[fixed\]/ ? 1 : 2
     }
@@ -1506,7 +1524,13 @@ verdict_gate() {
     /QC_(PASS|FAIL|BLOCKED)/ { qcv = 1; if ($0 ~ /QC_PASS/) qcpass = 1 }
     # the row above a |---| separator is a header, its severities are column names
     header == NR - 1 && /^[[:space:]]*\|[-:|[:space:]]+$/ { serious--; open -= headeropen }
-    { found = finding(low); if (found) { serious++; if (found == 2) open++ } }
+    /^#/ { tagged = 0 }
+    {
+      found = finding(low)
+      # the severity line of a finding whose own line has the tag and its state
+      if (found && ownline && tagged) found = 0
+      if (found) { tagged = 1; serious++; if (found == 2) open++ }
+    }
     found && /^[[:space:]]*\|/ { header = NR; headeropen = found == 2 }
     low ~ /(^|[^a-z])(not run|not driven|unverified)([^a-z]|$)/ { notrun++ }
     role == "developer" && /^[[:space:]]*(\$ |`|- `|[[:space:]]*(run|ran|cmd|command):)/ {

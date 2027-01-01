@@ -247,13 +247,18 @@ class VerdictGate(Case):
         for found in ("### [major]" + at, "[Major]" + at, "## [BLOCKER]" + at, "- [Critical]" + at, "1. **[High]**" + at,
                       "**Major**" + at, "### Major:" + at, "- Major" + at, "#### blocker \u2014 the list is lost",
                       "**High:** none of the keys is hidden", "| Major |" + at + " | open |", "| **major** |" + at + " |",
-                      "| [Critical] |" + at + " |", "> [major]" + at, "- [Major, D79]" + at, "| F1 | Blocker | x |"):
+                      "| [Critical] |" + at + " |", "> [major]" + at, "- [Major, D79]" + at, "| F1 | Blocker | x |",
+                      "### F1 [major]" + at, "- **F1** [Blocker]" + at, "F-2: **[High]**" + at, "- [x] [major]" + at,
+                      "(major)" + at, "### F1 (Major)" + at, "Severity: major", "- **Severity:** High",
+                      "Blocker: 0 | Major: 2", "| T1 | major | - |", "### F1 [fixed] x\n\nSeverity: [major]"):
             with self.subTest(found):
                 code, out = self.gate(self.verdict("passed", tail=found + "\n"))
                 self.assertEqual(code, 1, out)
                 self.assertIn("1 blocker/major/critical/high", out)
         for found in ("### [major] [fixed]" + at, "### [Major] [FIXED]" + at, "**Major** [fixed]" + at,
-                      "### Major: [fixed]" + at, "| Major |" + at + " | Fixed |", "| **major** | [fixed]" + at + " |"):
+                      "### Major: [fixed]" + at, "| Major |" + at + " | Fixed |", "| **major** | [fixed]" + at + " |",
+                      "### F1 [major] [fixed]" + at, "Severity: major [fixed]",
+                      "### [major] [fixed]" + at + "\n\nSeverity: major"):
             with self.subTest(found):
                 code, out = self.gate(self.verdict("passed", tail=found + "\n"))
                 self.assertEqual(code, 0, out)
@@ -264,6 +269,12 @@ class VerdictGate(Case):
                      "High contrast passes.", "- High contrast passes", "- Higher widths pass", "No [major] is open.",
                      "| Blocker | Major | Minor |\n|---|---|---|\n| 0 | 0 | 2 |", "| Major | 0 |", "### [minor] x",
                      "Major parts were read: src/a.ts",
+                     "Blocker: 0 | Major: 0", "**Blocker**: 0 | **Major**: none",
+                     "| Critical | 0 | - |", "| **Major** | 0 | 0 | none |",
+                     "The row `| Major | 0 | 0 |` counts nothing", "Major: -", "Major: no", "### Major:",
+                     "- **High** priority criteria all pass", "**High-risk path** src/a.ts:3 read",
+                     "- Critical path src/a.ts:3 was driven", "### F1 [minor] x", "T1 (high contrast) passes",
+                     "Severity: minor", "Severity: high contrast is no criterion",
                      "`[major] src/a.ts:3 - x` is how a finding is written"):
             with self.subTest(line):
                 code, out = self.gate(self.verdict("passed", tail=line + "\n"))

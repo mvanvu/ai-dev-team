@@ -84,9 +84,15 @@ class StartNudgeTests(gs.GuardCase):
                 "awk '{ printf \"%s\", $1 >> \"f\" }' a.md", "awk '{print | \"sh\"}' a.md",
                 "awk '{ \"date\" | getline d; print d }' a.md", "sed -n 'w f' a.md", "sed -n -e '/x/w f' a.md",
                 "sed 's/a/b/gw f' a.md", "sort -o f f; cat f", "cat a.md; sort -uof f", "cat a.md; sort --output=f f",
-                "git diff --output=f", "git log -p --output f"):
+                "git diff --output=f", "git log -p --output f", "awk '{print \"a > f}' a.md"):
             with self.subTest(command):
                 self.passes(shell(command))
+
+    def test_a_long_awk_text_with_unclosed_quotes_is_read_fast(self):
+        for odd in ('\\"', '"\\"', '\\', '"'):
+            began = time.process_time()
+            guard.shell.reads_only("awk '" + odd * (30_000 // len(odd)) + "' a.md")
+            self.assertLess(time.process_time() - began, 1, odd)
 
     def test_a_call_that_only_reads_is_reading_in_any_dress(self):
         for command in (

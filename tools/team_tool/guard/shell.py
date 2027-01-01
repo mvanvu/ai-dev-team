@@ -715,7 +715,8 @@ GIT_LISTS = (["worktree", "list"], ["branch", "--show-current"], ["branch", "--l
 GIT_VALUES = ("-C", "-c", "--git-dir", "--work-tree")
 XARGS_VALUES = ("-n", "-I", "-P", "-L", "-d")
 FIND_ACTS = frozenset(("-delete", "-fprint", "-fprint0", "-fprintf", "-fls"))
-AWK_TEXT = Re(r'"[^"\\]*(?:\\.[^"\\]*)*"', "S")
+# one that never closes is matched to the end, and kept: a search that fails there is tried again at each quote
+AWK_TEXT = Re(r'"[^"\\]*(?:\\.[^"\\]*)*("|\\?\Z)', "S")
 AWK_ACTS = Re(r"system\(|\bprintf?\b[^;}\n]{0,400}?(?:>|(?<!\|)\|(?!\|))|\|\s*getline")
 SED_ACTS = Re(r"(?:^|[;{}\n\d$/,!|#])[ \t]*[gpiIemM\d]{0,8}[wW][ \t]+\S")
 SORT_ACTS = Re(r"^(?:-[bcCdfghimMnRrsuVz]*o|--output(?:=|\Z))")
@@ -734,7 +735,11 @@ def _after_options(args, with_value):
 
 def _acts(name, args):
     acts = ACTS.get(name)
-    return bool(acts) and any(acts.search(AWK_TEXT.sub('""', arg) if name == "awk" else arg) for arg in args)
+    if not acts:
+        return False
+    if name == "awk":
+        args = [AWK_TEXT.sub(lambda m: '""' if m[1] == '"' else m[0], arg) for arg in args]
+    return any(acts.search(arg) for arg in args)
 
 
 def _reads(words):
