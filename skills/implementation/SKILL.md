@@ -44,7 +44,7 @@ Where a test is impractical (pure styling, config), state why in the notes and v
 
 ## Running commands
 - Heavy commands run through the profile's wrapped commands (`$TEAM_BIN/run-heavy.sh <cmd>`); a single test file and small related runs directly (`COST-1`, `ai-dev-team:dev-team` → `references/resource-budget.md` §2). Related runs name test files, never whole test directories.
-- Paste the trimmed output of the final test/lint/build runs into the notes; reviewers rely on it (`COST-16`).
+- Paste the trimmed output of the final test/lint/build runs into the notes; the verifier relies on it (`COST-16`).
 
 ## While coding
 - A wrong contract → `BLOCKED` with the reason (`BASE-2`). Security defaults (`BASE-9`) include output encoding.

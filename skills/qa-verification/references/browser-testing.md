@@ -13,7 +13,7 @@ Use for any acceptance criterion observable only in a browser: UI flows, screen 
 
 ## 1. Engine selection & connection
 
-Classify each browser criterion, then pick the engine; record the engine used per criterion in the QC report.
+Classify each browser criterion, then pick the engine; record the engine used per criterion in the verdict file.
 
 | Criterion type | Examples | Engine order |
 |---|---|---|
@@ -70,7 +70,7 @@ Every tab that opens or comes to the front takes the user's focus, so one tab se
 1. Runner, in this order:
    - The project's Playwright e2e setup (project profile): add or run specs there; a project with screens and no suite gets one first (dev-team `BASE-55`).
    - Use `PLAYWRIGHT_DIR` from the brief (the profile's `playwright_dir`); never search the file system for a Playwright install. Reach states through the profile's `ui_flows` scripts. One task's checks run from one script that takes a list of flows (helpers in one `lib.mjs`, one browser launch, one result line per flow), extended for the next check, never a new script and launch per check; wait with Playwright's own waits, never `until pgrep … sleep` (`COST-3`).
-   - Otherwise a QC script outside the project manifest, in `$TEAM_WS/qa-artifacts/`, run with Playwright from `PLAYWRIGHT_DIR`. No `PLAYWRIGHT_DIR` or no Playwright there → report `QC_BLOCKED` to the leader, who installs it (`BASE-17`); never install it or add project dependencies for QA scripts.
+   - Otherwise a script outside the project manifest, in `$TEAM_WS/qa-artifacts/`, run with Playwright from `PLAYWRIGHT_DIR`. No `PLAYWRIGHT_DIR` or no Playwright there → report `BLOCKED T{id}` to the leader, who installs it (`BASE-17`); never install it or add project dependencies for QA scripts.
 2. Launch `chromium.launch({ headless: true })` with no `channel` (that switches to full Chrome). One `browser.newContext()` per scenario, with the device descriptor (`devices['Pixel 7']`, `devices['iPhone 15']`) for mobile runs.
    Full Chrome in new headless mode (`channel: 'chromium'` or `--headless=new`) only when a criterion needs what the shell lacks (built-in PDF viewer, an omitted feature) or the shell's result differs from the user's Chrome; say why in the report.
 3. **WebKit** for criteria that depend on iOS Safari / WKWebView (PWA on iOS, Capacitor iOS, safe areas, iOS-only CSS), from the same `PLAYWRIGHT_DIR`; WebKit missing there goes to the leader (`BASE-17`). Missing WebKit system libraries (install needs root, `--with-deps`) → report those criteria `not-run` with the command the user must run; no `sudo`.
@@ -112,7 +112,7 @@ At each size check the correct shell (bottom nav vs sidebar) and the UI-spec sta
 - Installability: on A via Chrome's install UI, which needs the window (`team-browser.sh open <app url>`, by the leader as in §1 A item 2), or recorded as `manual` if not automatable.
 
 ## 6. Evidence & reporting
-QC report, per criterion: engine used (L/A/P-chromium/P-webkit/M, plus the confirming engine for a re-run L failure), viewport/device, steps, observed result, artifact path, console/network findings. Browser defects use the standard defect format with the artifact as evidence.
+Verdict file, per criterion: engine used (L/A/P-chromium/P-webkit/M, plus the confirming engine for a re-run L failure), viewport/device, steps, observed result, artifact path, console/network findings. Browser defects use the standard defect format with the artifact as evidence.
 
 ## 7. Failure handling
 | Situation | Action |
@@ -120,5 +120,5 @@ QC report, per criterion: engine used (L/A/P-chromium/P-webkit/M, plus the confi
 | Lightpanda or Playwright unusable | Next engine in the order (§1); note it |
 | Team Chrome cannot start (exit 2: no Chrome / Chromium; exit 3: no answer, log in `$TEAM_TOOLS/chrome-profiles/<key>.log`; exit 75: another agent's start of it did not finish, run `status` once) | P, or `not-tested` with the reason for interactive-only criteria |
 | Team Chrome crashed or stopped answering mid-task | `team-browser.sh status`; not running → `start` once and rerun only the failed flow; fails again → P for the rest of the task |
-| Page doesn't load / dev server fails | Capture the server log, report `QC_BLOCKED` |
+| Page doesn't load / dev server fails | Capture the server log, report `BLOCKED T{id}` |
 | Flaky step (timing) | Wait for a concrete condition (text/element), rerun once; then classify (`COST-21`) and quarantine a flake (`COST-28`) |
