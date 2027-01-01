@@ -43,7 +43,7 @@ When the product under test hosts this run's own session (the editor, terminal o
    - Verifiers test in a separate profile, data directory or instance, never in the installed copy that hosts the session.
    - Installing, replacing or stopping the installed copy names the build by commit and waits for the user's yes; a standing approval of automatic installs (a listed decision) covers an approved commit.
    - The board notes keep one line `installed build <commit> · tested build <commit>`, updated at each install.
-   - A fix to session-hosting behaviour (a usage limit, an account or session switch, a resume) is verified with a real session in the separate instance, or the QA report and the message to the user say `not verified live`.
+   - A fix to session-hosting behaviour (a usage limit, an account or session switch, a resume) is verified with a real session in the separate instance, or the verdict file and the message to the user say `not verified live`.
    - The user reports the same bug a second time → collect the live evidence first, the state and log files the installed copy wrote for that session, before the next developer brief.
 
 ## 9. Full removal

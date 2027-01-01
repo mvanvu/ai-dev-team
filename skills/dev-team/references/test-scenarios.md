@@ -42,7 +42,7 @@ Expected behavior of the `ai-dev-team:dev-team` skill, used when changing or eva
 
 ## Edge flow — findings after the build started
 1. `Planned: T1, T2, T3`. T1's verifier and developer report defects: one fix round on T1, `SendMessage` to its developer.
-2. The re-check finds a major the fix did not cause: approved, listed `- leftover:`; T1 is `done`.
+2. The re-check finds a major the fix did not cause, in a part tested before: approved, listed `- leftover:`; T1 is `done`.
 3. A developer spawn for a new row `FR-1` without `own row:` is refused.
 4. After T3 the list becomes `POLISH-<area>` rows, then sign-off.
 

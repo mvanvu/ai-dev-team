@@ -14,7 +14,7 @@ The leader prepares it before its agent starts: created from the main branch's c
 
 ## 3. Notes and team files
 **Team files stay off task branches** (item 28): a worktree agent writes its notes, verdict files and capability-index lines only in the main tree's `$TEAM_WS` / `$TEAM_STATE`, by the absolute paths of its brief.
-**Worktrees fallback**: when that write is denied (isolation or the permission system), it writes its task notes at the same relative path inside its worktree (`<worktree>/.ai-dev-team/workspace/04_dev_T{id}.md`), does not retry or work around the denial, and names the path in its hand-off as `notes: worktree copy <path>`. The leader moves them (never copies) into `$TEAM_WS` before the verifier's brief, which always name the `$TEAM_WS` path.
+**Worktrees fallback**: when that write is denied (isolation or the permission system), it writes its task notes at the same relative path inside its worktree (`<worktree>/.ai-dev-team/workspace/04_dev_T{id}.md`), does not retry or work around the denial, and names the path in its hand-off as `notes: worktree copy <path>`. The leader moves them (never copies) into `$TEAM_WS` before the verifier's brief, which always names the `$TEAM_WS` path.
 
 ## 4. Merge route for shared files
 Before two worktree tasks of one app start, the board notes name the route for every file all of them would add to (language and string files, generated key files, a contract snapshot, a module-registration file whose lines the setup task did not add): `merge route: strings → each task writes its keys to <its own fragment or list>; <task or the leader> merges them into the shared files at each merge` (dev-team Phase 3 step 3). Without a route they do not start together.

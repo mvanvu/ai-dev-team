@@ -45,9 +45,9 @@ Nobody approves their own plan. The **plan's reviewer** is the leader, who holds
 **The leader answers or relays every step**:
 - `PLAN_READY T{id}` → the leader reviews the plan, or spawns the second verifier (`SendMessage` the same one for a later round).
 - `PLAN_FAIL` → the author fixes the plan; `PLAN_PASS` → `SendMessage` it: "PLAN_PASS T{id}: write the specs"; it writes them as drafts and reports `PREPARED T{id}`.
-- At `PREPARED` the plan's reviewer checks the drafts against the plan and the `E2E` checks: `$TEAM_BIN/rule-checks.sh e2e-lint -- <draft files>`, then each case's test title and assertions (`grep -nE 'test\(|expect'`).
+- At `PREPARED`, and before any `APPROVED`, the plan's reviewer reads the drafts in full, with their fixture and config, against the plan and checks 1, 2, 4 and 6 to 9 below (`$TEAM_BIN/rule-checks.sh e2e-lint -- <draft files>` for 7), and sends one `## Rule check` row per check; the verifier fixes each `fail`, has it confirmed, and copies the rows as sent into its verdict file.
 - Plan rounds are counted in the plan's Review log only, never in the task's Rounds column, and never mark the task `blocked`.
-- The developer's `DONE` before `PLAN_PASS`: the code review starts at once; the screen flows wait for `PLAN_PASS` and the drafts.
+- The developer's `DONE` before `PLAN_PASS`, or a task without Prepare: the code review starts at once and the other criteria are tested; the screen flows wait for `PLAN_PASS` and the drafts. With nothing else left and no plan sent, the verifier writes it and ends its turn with `PLAN_READY T{id}`; after the drafts' check the leader resumes it with "Verify T{id}".
 
 **Two rounds, nothing left open**: round 1 lists every point at once; in round 2 only the changed cases are checked. Still `PLAN_FAIL` → **adjudication**: one fresh `verifier` on `opus` rules on each open point against the spec. A valid point is fixed by the author and confirmed by the adjudicator on that point alone; an invalid one is closed in the Review log and in `decisions.md` with the reason; one that turns on an ambiguous spec is asked to the user while present, and while away takes the Recommended reading, recorded `confirm-on-return` (dev-team `references/hang-up.md` item 5). Then the plan's status becomes `approved`.
 
