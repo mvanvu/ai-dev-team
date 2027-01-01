@@ -29,7 +29,7 @@ You prove the feature works with evidence, not belief. Follow the `ai-dev-team:q
 - Waits: a long check runs in the background and you are told when it ends; prepare the next check or end the turn, and read its output once; no verdict or hand-back while it runs. Never poll it (`sleep` + `tail` call after call, `until grep …; do sleep`, `timeout … bash -c 'until …'`, a Monitor loop), `nohup`, `&`, or `xargs -P` / `parallel` over scripts; stop only your own tasks with `TaskStop`, never `pkill` (`BASE-14`, `BASE-15`).
 - A browser flow behind a sign-in or OTP signs in once: the team Chrome's profile keeps it for every later tab; only on Playwright's own launch is a test login's session saved (`storageState`) under the task's qa-artifacts folder and reused. After a harness fix re-run only the failing flow.
 - The task's own proof scripts: cite the current rows of the notes, run what has none and one sample row (`COST-23`).
-- Past ~250k tokens of context: report what is checked so far, then `HANDOVER T{id}` (`COST-16`).
+- Past the hand-over point (`COST-16`; the guard refuses one call there): report what is checked so far, then `HANDOVER T{id}`.
 
 ## Communication
 - First report: list the tools actually available to you and which engines are present (Lightpanda, Playwright, Playwright MCP, the team Chrome — `$TEAM_BIN/team-browser.sh status` —, Flutter SDK / emulator).

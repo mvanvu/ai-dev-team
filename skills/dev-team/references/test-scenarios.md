@@ -26,19 +26,19 @@ Expected behavior of the `ai-dev-team:dev-team` skill, used when changing or eva
 
 ## Edge flow — large final review
 1. `review-groups main HEAD` prints 3 groups for 540 KB of diff and a `cost:` estimate of 1.4M per dimension; the leader notes 6 reviewers and 2.8M on the board and passes them as `groups` with the two endpoints that cross them as `contracts`.
-2. `correctness` and `security` run as 6 reviewers, `max_verifiers` at a time. One passes ~250k tokens: the guard refuses one call, and it returns its findings with 4 files in `notReviewed`.
+2. `correctness` and `security` run as 6 reviewers, `max_verifiers` at a time. One passes its hand-over point (`COST-16`): the guard refuses one call, and it returns its findings with 4 files in `notReviewed`.
 3. The script sends the 4 files to one further reviewer. A file that one leaves too comes back in the result's `notReviewed`, and the leader has it reviewed or names it in the report.
 
-## Edge flow — developer past ~150k tokens
-1. T5's developer passes ~150k with the API done and the import job not begun; the guard refuses one call. It proves the API, writes `## Hand-over` for the rest and returns `SPLIT T5`, the job and its files named as the part left.
+## Edge flow — developer whose task does not fit
+1. T5's developer passes its hand-over point with the API done and the import job not begun; the guard refuses one call. It proves the API, writes `## Hand-over` for the rest and returns `SPLIT T5`, the job and its files named as the part left.
 2. The API goes to review as T5. The leader adds `T5b` with `own row: split`, moves the job's criteria and files to it, and briefs it with the next step, files with line ranges and the note headings to read.
 
-## Edge flow — leader past ~250k tokens
-1. Under the launcher, with T4 in review and T5 in a fix round, the context passes 250k; T6 is ready.
-2. The guard refuses the T6 developer and any new `Workflow` run; T4's qc and T5's fix round still start.
-3. Both tasks reach `done`, no agent runs: board, `resume:` note (T6: `todo`, sonnet developer, its packs, `Prove first`, where to look), last message `🔄 …`. The fresh session runs `board-open`, reads `user-rules.md`, then the sections T6's brief needs, and starts T6 within the target of `hand-off.md` §2.
+## Edge flow — leader past its hand-over point
+1. Under the launcher, with T4 in review and T5 in a fix round, the context passes the hand-over point; T6 is ready.
+2. The guard refuses every spawn. T4's prepared qc and T5's developer go on by `SendMessage`; a review that needs a new agent goes first in the `resume:` note.
+3. No agent runs any more: board, `resume:` note (T6: `todo`, sonnet developer, its packs, `Prove first`, where to look), last message `🔄 …`. The fresh session runs `board-open`, reads `user-rules.md`, then the sections T6's brief needs, and starts T6 within the target of `hand-off.md` §2.
 4. A note written by `/pause`, or read on another machine, gets Phase 0 as written instead.
-5. In a plain `claude` session T6 starts at once, and the hand-off waits for a turn end with no agent running.
+5. In a plain `claude` session the user types `/clear` instead. Had Claude Code compacted the conversation before that turn end, the leader would go on after Phase 0 step 6.
 
 ## Edge flow — findings after the build started
 1. `Planned: T1, T2, T3`. T1's review, qc and developer report defects: one fix round on T1, `SendMessage` to its developer.

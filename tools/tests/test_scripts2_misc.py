@@ -40,7 +40,7 @@ class CleanAndCost(Case):
         put(os.path.join(run, "journal.jsonl"), '{"type":"launched"}\n')
         put(
             os.path.join(run, "agent-r1.jsonl"),
-            '{"message": {"role": "assistant", "usage": {"input_tokens": 1, "cache_read_input_tokens": 260000}}}\n',
+            '{"message": {"role": "assistant", "usage": {"input_tokens": 1, "cache_read_input_tokens": 330000}}}\n',
         )
         put(os.path.join(run, "agent-r1.meta.json"), '{"description": "review:security", "agentType": "ai-dev-team:reviewer"}')
 
@@ -49,7 +49,7 @@ class CleanAndCost(Case):
             return out_of(self.script("rule-checks.sh", [check, proj], env=env))
 
         so = call("agent-context")
-        self.assertTrue(so.startswith("agent-context r1 260k turns=1 idle=0m workflow review:security HANDOVER\n"), so)
+        self.assertTrue(so.startswith("agent-context r1 330k turns=1 idle=0m workflow review:security HANDOVER\n"), so)
         so = call("run-cost")
         self.assertIn("run-cost agent reviewer - review:security", so)
 

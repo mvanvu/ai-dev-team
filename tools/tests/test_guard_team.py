@@ -110,11 +110,11 @@ class HandOff(GuardCase):
                 self.assertEqual(guard.resume_denied(data, tmp) is not None, want)
 
         lead = {"session_id": "test-handoff", "cwd": scratch()}
-        self.assertEqual((drain(lead, 180), drain(lead, 270), drain(lead, 330)), (None, None, 330))
+        self.assertEqual((drain(lead, 180), drain(lead, 320), drain(lead, 330)), (None, None, (330_005, 327_000)))
         self.assertEqual(handoff_out(lead, 180), "")
-        self.assertIn("/clear", handoff_out(lead, 270))
-        self.assertEqual(handoff_out(lead, 300), "", "the reminder comes once per session")
-        self.assertIsNone(drain(lead, 300), "after the reminder the leader may spawn again")
+        self.assertIn("/clear", handoff_out(lead, 330))
+        self.assertEqual(handoff_out(lead, 340), "", "the reminder comes once per session")
+        self.assertIsNone(drain(lead, 340), "after the reminder the leader may spawn again")
 
 
 class LateRows(GuardCase):
@@ -388,7 +388,7 @@ class Launcher(GuardCase):
         self.assertTrue(handoff("🔄 handing off; next: T4")[0])
         self.assertEqual(json.loads(read(switch_file))["mode"], "clear")
         lead_ctx = {"session_id": "test-launcher-ctx", "cwd": root}
-        self.assertIn("🔄", handoff_out(lead_ctx, 270))
+        self.assertIn("🔄", handoff_out(lead_ctx, 330))
         guard.write_hangup({"session_id": "test-old", "cwd": root}, "active")
         os.environ["AI_DEV_TEAM_FROM_SESSION"] = "test-old"
         guard.hangup_carry({"session_id": "test-new", "cwd": root})

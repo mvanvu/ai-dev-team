@@ -7,6 +7,7 @@ import os
 import time
 
 from . import rt
+from .compact import hand_over_at
 from .rt import Fail, Re, exists, get, iter_items, join, or_dict, str_of_or_empty, str_or
 
 
@@ -30,15 +31,7 @@ HOTFIX_PREFIX = "ai-dev-team-hotfix-"
 CONTEXT_PREFIX = "ai-dev-team-context-"
 LEADER_PREFIX = "ai-dev-team-leader-v2-"
 HOTFIX_TTL = 6 * 3600
-CONTEXT_LIMIT = 250_000
-# the plugin's own developer outside a Workflow run; a project's implementer agents keep CONTEXT_LIMIT
 DEVELOPER = "ai-dev-team:developer"
-DEVELOPER_CHECK = 150_000
-DEVELOPER_LIMIT = 290_000
-DEVELOPER_LAST_CALL = 330_000
-# past CONTEXT_LIMIT the leader starts no new task and hands off at the first turn end with no agent running; past
-# DRAIN_LIMIT every spawn stops so the running agents drain before the automatic summary near ~365k
-DRAIN_LIMIT = 320_000
 
 
 def _json_state(path):
@@ -530,24 +523,44 @@ def launcher_switch():
     return path if rt.env("AI_DEV_TEAM_LAUNCHER") == "1" and path.endswith(".json") else None
 
 
-def transcript_context(path):
-    """The context size (input + cache tokens) of the last turn in a transcript, read from its end."""
+def last_turn(path):
+    """The context size (input + cache tokens) after the last turn in a transcript, read from its end, and the model of
+    that turn. A compaction since then leaves what its record says."""
     try:
         tail = rt.read_tail(path, 262_144)
     except Fail:
-        return 0
+        return 0, ""
+    compacted = None
     for raw in reversed(tail.splitlines()):
-        if b'"usage"' not in raw:
+        if b'"usage"' not in raw and b'"compactMetadata"' not in raw:
             continue
         try:
             entry = rt.loads_bytes(raw)
         except Fail:
             continue
-        usage = _field(_field(entry, "message"), "usage")
+        told = _field(entry, "compactMetadata")
+        if isinstance(told, dict) and compacted is None:
+            compacted = rt.py_int(told.get("postTokens") or 0)
+            continue
+        message = _field(entry, "message")
+        usage = _field(message, "usage")
         if usage:
             keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-            return sum(rt.py_int(get(usage, key) or 0) for key in keys)
-    return 0
+            size = sum(rt.py_int(get(usage, key) or 0) for key in keys)
+            return size if compacted is None else compacted, str_of_or_empty(message.get("model"))
+    return compacted or 0, ""
+
+
+def past_limit(data, log):
+    """(context size, hand-over point) of the conversation in `log` once it is past that point, else None."""
+    size, model = last_turn(log)
+    if not size:
+        return None
+    told, window = data.get("model"), _field(data.get("context_window"), "context_window_size")
+    at = hand_over_at(
+        told if told and isinstance(told, str) else model, window,
+        rt.env_path("CLAUDE_PROJECT_DIR") or str_of_or_empty(data.get("cwd")), leader_transcript(data), log)
+    return (size, at) if at and size >= at else None
 
 
 _WORKFLOW_LOGS = "/subagents/workflows/"
@@ -574,11 +587,13 @@ def _agent_log(data):
     return own
 
 
-def agent_context(data):
-    """The context size (input + cache tokens) of the agent's last turn, read from the end of its transcript, and
-    whether the agent belongs to a Workflow run."""
-    log = _agent_log(data)
-    return transcript_context(log), _WORKFLOW_LOGS in log
+def in_workflow_run(data):
+    return _WORKFLOW_LOGS in _agent_log(data)
+
+
+def agent_past_limit(data):
+    """`past_limit` of the calling agent."""
+    return past_limit(data, _agent_log(data))
 
 
 def last_assistant_text(transcript):
@@ -1169,9 +1184,10 @@ def plain_words(text):
 
 
 HANDOFF_REASON = (
-    "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~250k, and no agent runs, "
-    "so this is the point for a hand-off before the automatic summary near ~365k drops the rules. A fix round still "
-    "open is finished first (SendMessage to the agent it has). Then update the board and write its `resume:` note "
+    "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~{limit}k, and no agent "
+    "runs, so this is the point for a hand-off before Claude Code compacts the conversation and the rules drop out. A "
+    "fix round still open is finished first (SendMessage to the agent it has). Then update the board and write its "
+    "`resume:` note "
     "(dev-team `references/hand-off.md` §1; built or in-review tasks that need a new agent first), then "
 )
 HANDOFF_PLAIN = (
@@ -1199,32 +1215,32 @@ def _hangup_blocks_handoff(data):
 
 
 def handoff_nudge(data, transcript, out):
-    """Stop, no agent running: a leader past CONTEXT_LIMIT is sent back once to hand off (Phase 0 step 7). Without
-    the launcher, never while the user is away in hang-up mode, who cannot type /clear. Returns True when sent
+    """Stop, no agent running: a leader past its hand-over point is sent back once to hand off (Phase 0 step 7).
+    Without the launcher, never while the user is away in hang-up mode, who cannot type /clear. Returns True when sent
     back."""
     if _hangup_blocks_handoff(data) or handoff_reminded(data):
         return False
-    size = transcript_context(transcript)
-    if size < CONTEXT_LIMIT:
+    past = past_limit(data, transcript)
+    if past is None:
         return False
     try:
         rt.write_text(_leader_context_marker(data), "")
     except Fail:
         return False
     tail = HANDOFF_LAUNCHER if launcher_switch() else HANDOFF_PLAIN
-    out.block(HANDOFF_REASON.replace("{k}", str(size // 1000)) + tail)
+    out.block(HANDOFF_REASON.format(k=past[0] // 1000, limit=past[1] // 1000) + tail)
     return True
 
 
 # what a leader that may start nothing new does first
 RESUME_AGENTS = (
     "SendMessage is not refused, so resume the agent it already has: its developer for the fix round, its reviewer or "
-    "qc for the verdict, its prepared qc for `QC T<id>`. Not one that is itself past its limit "
-    "(~290k tokens for a developer, ~250k for any other agent) or returned `HANDOVER` (COST-16; sizes: "
+    "qc for the verdict, its prepared qc for `QC T<id>`. Not one that returned `HANDOVER` or is itself past its "
+    "hand-over point (COST-16; flagged by "
     "`\"{bin}/rule-checks.sh\" agent-context \"{root}\" 1440`)."
 )
 DRAIN_REASON = (
-    "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~320k, so the run drains "
+    "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~{limit}k, so the run drains "
     "for a hand-off: no new agent is spawned. First, a task that is built or in review goes on now where an agent for "
     "it exists: {resume} Work of such a task that truly needs a new agent goes first in the board's `resume:` "
     "note (dev-team `references/hand-off.md` §1), a new task after it. Record the "
@@ -1233,13 +1249,12 @@ DRAIN_REASON = (
 
 
 def drain_denied(data):
-    """A leader past DRAIN_LIMIT spawns no new agent, so the running ones drain and the hand-off can come. Not when
-    no hand-off can follow (hang-up without the launcher), nor once the Stop reminder was given (the leader then said
-    why the work goes on). Returns the size in k, or None."""
-    if _hangup_blocks_handoff(data) or handoff_reminded(data):
+    """A leader past its hand-over point spawns no new agent, so the running ones drain and the hand-off can come. Not
+    when no hand-off can follow (hang-up without the launcher, a hotfix), nor once the Stop reminder was given (the
+    leader then said why the work goes on). Returns its `past_limit`, or None."""
+    if _hangup_blocks_handoff(data) or handoff_reminded(data) or hotfix_active(data):
         return None
-    size = transcript_context(str_of_or_empty(data.get("transcript_path")))
-    return size // 1000 if size >= DRAIN_LIMIT else None
+    return past_limit(data, str_of_or_empty(data.get("transcript_path")))
 
 
 HANDOFF_WAIT = (

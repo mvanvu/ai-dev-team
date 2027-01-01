@@ -388,12 +388,12 @@ class HookEntryPointTest(gs.GuardCase):
                 os.remove(path)
 
         sub_dir = os.path.join(tmp, "lead", "subagents")
-        gs.write(os.path.join(sub_dir, "agent-ctxbig.jsonl"), gs.usage(40) + gs.usage(300))
-        gs.write(os.path.join(sub_dir, "agent-ctxsmall.jsonl"), gs.usage(40) + gs.usage(140))
+        gs.write(os.path.join(sub_dir, "agent-ctxbig.jsonl"), gs.usage(40) + gs.usage(330))
+        gs.write(os.path.join(sub_dir, "agent-ctxsmall.jsonl"), gs.usage(40) + gs.usage(320))
         big = gs.with_(dev, {"agent_id": "ctxbig", "transcript_path": os.path.join(sub_dir, "agent-ctxbig.jsonl")})
         small = gs.with_(big, {
             "agent_id": "ctxsmall", "transcript_path": os.path.join(sub_dir, "agent-ctxsmall.jsonl")})
-        gs.expect_hook(gs.bash(small, "ls src"), False, "COST-16: a developer under ~150k")
+        gs.expect_hook(gs.bash(small, "ls src"), False, "COST-16: a developer before its hand-over point")
         gs.expect_hook(gs.with_(big, gs.write_call(f"{ws}/04_dev_T1.md")), False, "COST-16: the notes write passes")
         self.assertIn("COST-16", gs.hook_reason(gs.bash(big, "ls src")))
         gs.expect_hook(gs.bash(big, "ls src"), False, "COST-16: only one call is refused")

@@ -25,7 +25,10 @@ from team_tool.snippets.close import Refused, close, close_with  # noqa: E402,F4
 ENV_KEYS = (
     "AI_DEV_TEAM_LAUNCHER", "AI_DEV_TEAM_SWITCH", "AI_DEV_TEAM_FROM_SESSION", "AI_DEV_TEAM_ACCOUNT",
     "CLAUDE_PROJECT_DIR", "CLAUDE_CONFIG_DIR", "AI_DEV_TEAM_ARCHIVE_SETTLE_MIN",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT",
+    "CLAUDE_CODE_DISABLE_1M_CONTEXT",
 )
+MODEL = "claude-opus-5-6"
 
 _REAL_TMP = tempfile.gettempdir()
 BASE = tempfile.mkdtemp(prefix="ai-dev-team-guard-test-", dir=_REAL_TMP)
@@ -125,8 +128,8 @@ def skill_load():
         {"type": "tool_use", "name": "Skill", "input": {"skill": "ai-dev-team:dev-team"}}]}})
 
 
-def usage(k):
-    return jline({"type": "assistant", "message": {"role": "assistant", "usage": {
+def usage(k, model=MODEL, **extra):
+    return jline({"type": "assistant", **extra, "message": {"role": "assistant", "model": model, "usage": {
         "input_tokens": 5, "cache_read_input_tokens": k * 1000, "cache_creation_input_tokens": 0}}})
 
 
