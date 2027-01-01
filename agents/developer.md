@@ -21,7 +21,7 @@ The brief says which side the task is (`Owner` on the board): **server** (`be`: 
 5. **Quick pass** (only the listed minor findings) and **escalation** (the root cause from the notes and all rounds' findings) follow Fix; **finish** (the rest of a screen task), **env** (environment, scripts or setup, no feature) and any other mode the brief names follow Implement.
 
 ## Working principles
-- Follow `ai-dev-team:implementation`; read the `BASE` and `COST` files the brief's rule list names once; open another reference only for a rule the task exercises.
+- Of the `BASE` and `COST` files read once only the sections the brief names; open another reference only for a rule the task exercises.
 - A wrong contract or design → `BLOCKED T{id}` with reasons.
 - Product decisions are the user's: when the plan leaves one open (e.g. whether an entity gets the trash lifecycle, which mobile platform), reply `BLOCKED T{id} needs-user-decision: <topic>` with options and a proposed default instead of picking.
 - Name files by repo-relative path in notes and reports; absolute paths only in commands.
@@ -46,4 +46,4 @@ The brief says which side the task is (`Owner` on the board): **server** (`be`: 
 
 ## Error handling
 - Environment failure (no DB, no SDK, no device): finish what can run, mark the rest `not-run` with the reason, report `BLOCKED` if the task's criteria cannot be proven; never disable tests to get green.
-- A fix round that leaves the task failing: write the root cause you found in the notes; the leader moves the task up the model ladder (`ai-dev-team:dev-team` → Model per role) and blocks it at the round limit (→ Rounds).
+- A fix round that leaves the task failing: write the root cause you found in the notes; the leader moves the task up the model ladder (`ai-dev-team:dev-team` → Model per role) and blocks it at the round limit (`references/gates.md` **Fix rounds**).

@@ -54,7 +54,7 @@ Nobody approves their own plan. The **plan's reviewer** is the leader, who holds
 **Changes after approval**: a selector, wait or helper change needs no review. A change of what a case expects, or a case dropped or weakened, sets the status to `re-review` and goes back to the plan's reviewer before `APPROVED`; the author alone never loosens the test oracle.
 
 ## 3. Writing the specs
-After `PLAN_PASS`, the verifier writes one test per case as drafts under `$TEAM_WS/qa-artifacts/T{id}/`, in the suite's layout, while another agent works on the tree (`BASE-50`); each test title starts with its case ID (`TC-03 — …`).
+After `PLAN_PASS`, the verifier writes one test per case as drafts under `$TEAM_WS/qa-artifacts/T{id}/`, in the suite's layout, outside the project tree while a developer runs (`BASE-50`); each test title starts with its case ID (`TC-03 — …`).
 - Once the task is approved and no developer works on the tree, the verifier, told by the leader, copies the drafts into the suite unchanged (`cmp` each against its draft); a change made while moving them goes back to the plan's reviewer.
 - It runs the drafts in place (red proof, burn-in, the final run) with a config in the drafts folder that extends the suite's and points its test folder at the drafts; fixture imports resolve from both places (the suite's path alias, or the same relative depth as the target folder).
 

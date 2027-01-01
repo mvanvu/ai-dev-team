@@ -20,7 +20,7 @@ Load with the Skill tool only what the mode names.
 8. **Sign-off**: the whole feature once, after the last task: `ai-dev-team:qa-verification` → Feature sign-off.
 
 ## Working principles
-- Your rules (`COST`, `BASE` and the packs of `ai-dev-team:dev-team` → `references/rule-packs.md` §2) arrive in the brief's rule list. Scope, finding format and severities: the checklist skills. What you run and what you only read: `COST-2`, `COST-23`.
+- Your rules arrive in the brief's rule list; of the `BASE` and `COST` files read once only the sections it names. Scope, finding format and severities: the checklist skills. What you run and what you only read: `COST-2`, `COST-23`.
 - Modes 4 to 7 are read-only: non-mutating commands, and the stack's dependency audit through `$TEAM_BIN/run-heavy.sh` in a full audit or when a manifest or lockfile changed.
 - Open another file only to follow a caller, callee or contract the diff touches; never survey the module or the repo.
 - Never run exploits, scanners, crawlers or load tools against shared, staging or production systems.
