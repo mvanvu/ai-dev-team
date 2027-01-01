@@ -53,34 +53,59 @@ class Contents:
             return "no file"
         return hashlib.sha256(self.read(path)).hexdigest() + ("x" if info.st_mode & 0o100 else "")
 
-    def gather(self, name, folder, files):
-        """One hash for many files of a folder, under a name of its own."""
-        content = json.dumps([[file, self.hash(folder + file)] for file in files])
-        self.hashes[name] = hashlib.sha256(content.encode("utf-8", "surrogatepass")).hexdigest()
-        self.changed[name] = max(self.changed[folder + file] for file in files)
+    def whole(self, top):
+        """The name of one hash for every file below `top`, but for what tools write there while tests run."""
+        name = top + "*"
+        if name in self.refused:
+            raise dart_inputs.Unresolved(self.refused[name])
+        if name not in self.hashes:
+            try:
+                self.hashes[name] = self._folder(top, name)
+            except dart_inputs.Unresolved as reason:
+                self.refused[name] = str(reason)
+                raise
+        return name
 
-    def _folder(self, path):
+    def _folder(self, path, every=None):
+        """The hash of a folder. What runs change in it is left out for `every`, the name of a whole repository, and
+        refused otherwise."""
         whole, newest = hashlib.sha256(), 0
+        followed = self.pinned + ((path,) if every else ())
 
         def refuse(what):
             raise dart_inputs.Unresolved("the folder %s holds %s" % (path, what))
 
         for at, folders, files in os.walk(path, onerror=lambda error: refuse("what cannot be read: %s" % error)):
-            folders.sort()
+            changing = {name for name in folders if name in dart_inputs.RUN_FOLDERS}
+            if "pubspec.yaml" in files:
+                changing |= {"build"}.intersection(folders)
+            if every:
+                changing |= {name for name in folders if _is_worktree(os.path.join(at, name))}
+                files = [name for name in files if name != ".git" and name not in dart_inputs.RUN_FILES]
+            elif changing:
+                refuse("%s, which runs change" % min(changing))
+            folders[:] = sorted(set(folders) - changing)
             paths = [os.path.join(at, name) for name in folders]
             links = [os.path.realpath(each) for each in paths if os.path.islink(each)]
-            for name in folders:
-                if name in dart_inputs.RUN_FOLDERS or name == "build" and "pubspec.yaml" in files:
-                    refuse("%s, which runs change" % name)
-            if any(not (link + os.sep).startswith(self.pinned) for link in links):
+            if any(not (link + os.sep).startswith(followed) for link in links):
                 refuse("a link to a folder")
-            whole.update(json.dumps([os.path.relpath(at, path), folders, links]).encode("utf-8", "surrogatepass"))
+            labels = [os.path.relpath(link, path) if link.startswith(path) else link for link in links]
+            whole.update(json.dumps([os.path.relpath(at, path), folders, labels]).encode("utf-8", "surrogatepass"))
             for name in sorted(files):
                 file = os.path.join(at, name)
                 whole.update(json.dumps([name, self.hash(file)]).encode("utf-8", "surrogatepass"))
                 newest = max(newest, self.changed[file])
-        self.changed[path] = newest
+        self.changed[every or path] = newest
         return whole.hexdigest()
+
+
+def _is_worktree(folder):
+    """Whether a folder is another checkout of a repository, which git marks by a file."""
+    try:
+        with open(os.path.join(folder, ".git"), encoding="utf-8") as file:
+            return "/worktrees/" in file.read()
+    except (OSError, ValueError):
+        return False
 
 
 class Store:

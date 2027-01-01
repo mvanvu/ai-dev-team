@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from .dart_inputs import Unresolved, names_address, runner_settings
+from .dart_inputs import Unresolved, runner_settings
 from .programs import say
 from .test_report import read_report
 from .test_store import Keys, Store, make_shims
@@ -22,15 +22,17 @@ Usage: $TEAM_BIN/tool test-once [--full | --why] <command> [args...]
   --why    runs nothing; prints for each file whether it would run, and why
 
 A test file is skipped when its content key passed on this machine within the last 7 days, in any worktree, for any
-agent. The key covers the file, its local imports (followed through every package of the repository), the files and
-folders its strings name, the images below its folder when it compares goldens, the package's top-level files, the
-declared assets and fonts, the test configuration, the lock file, the SDK version, the time zone and the locale, the day
-when a source reads the clock, and the options that change a result. A folder above the package stands for every file of
-the repository that git does not ignore. A file runs, and is never recorded, when its inputs cannot be told from its
-text: Platform.environment without a name, a program it starts, reflection, `.parent`, a path that does not exist or
-leaves the repository, a hosted package not known here, an address (reserved ones such as shop.test aside), a local
-server that no source starts or whose port is written down, a database client, an import that does not exist, a package
-with a build hook. Not seen: the time of day, and what product code asks the system or a server for.
+agent. The key covers its sources (the file and its local imports, through every package of the repository), the
+package's top-level files, the declared assets and fonts, the test configuration, the lock file, the SDK version, the
+time zone and the locale, the day when a source reads the clock, and the options that change a result. Files the sources
+open: a path written as one whole string is an input; any other path (joined, interpolated, a variable, `.parent`)
+stands for every file of the repository, so one change anywhere in it runs the test again.
+A file runs, and is never recorded, when a source, product code and hosted packages included, can reach more than that:
+a server (also one of its own), a program, native code, the system, the environment without a name, a folder outside the
+repository, reflection; also when an import does not exist or a package has a build hook.
+Not seen, so do not rely on a skip there (--full): the time of day; a path outside the repository, or into `build`,
+`.dart_tool`, `.git`, `node_modules`, `ephemeral` or `.ai-dev-team`, put together from pieces; what other runs left in
+the temporary folder; what Flutter's own packages do by themselves; a package cache changed by hand.
 Recorded per file, also from a run that was stopped halfway, unless an input changed during the run. A file that failed,
 or passed only on a retry, is not skipped for that content any more.
 Passed on as given, with nothing skipped or recorded: other runners, options not known here, coverage, golden updates,
@@ -75,7 +77,7 @@ def read_options(args):
             equals, value = "=", left.pop(0)
             given = [name, value]
         defined = value.partition("=")[2] if name == "--dart-define" else ""
-        if "://" in value or re.search(r"[/\\]", defined) or names_address(defined):
+        if "://" in value or re.search(r"[/\\:]", defined):
             raise AsGiven("%s holds a path or an address" % name)
         if value == "random":
             raise AsGiven("the order of the tests is random")
