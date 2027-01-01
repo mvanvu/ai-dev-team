@@ -12,6 +12,9 @@ from .rt import Fail, Re
 # Notes and hand-back of 95 % of 325 agents asked to hand over took under 32k tokens, and the turn that passes the
 # point adds up to 8k (90 %) before a hook sees it.
 HAND_OVER_ROOM = 40_000
+# The real work begins under 200k for 90 % of 851 developers (first project edit) and 96 % of 184 leaders (first team
+# spawn), and half of those developers then needed 53k more: an earlier point would end a task before it is done.
+FIRST_POINT = 250_000
 # documented: a 400K window compacts at about 367K, a 1M window at about 967K
 MARGIN = 33_000
 TUNED = 400_000
@@ -58,7 +61,10 @@ def _told_size(text):
     found = SIZE.fullmatch(text or "")
     if not found:
         return None
-    size = int(float(found[1]) * {"": 1, "k": 1_000, "m": LARGE}[found[2].lower()])
+    try:
+        size = rt.py_int(float(found[1]) * {"": 1, "k": 1_000, "m": LARGE}[found[2].lower()])
+    except Fail:
+        return None
     return max(size, SMALLEST) if size else None
 
 
@@ -150,10 +156,24 @@ def _transcripts(folder):
 
 
 def _recorded(model, leader, log, settings):
-    """The size at which Claude Code last compacted `model` by itself: in this project, else on this machine. Only by
-    the running version and since the last change of a settings file, as both can move the limit."""
+    """The size at which Claude Code last compacted `model` by itself: in this agent, else in a main session of this
+    project, else of this machine. Only by the running version and since the last change of a settings file, as both
+    can move the limit. An agent can have a window of its own, so its record counts for no other conversation."""
     if not model or not leader:
         return None
+    try:
+        versions = VERSION.findall(rt.read_tail(log, 262_144))
+    except Fail:
+        versions = []
+    version = versions[-1].decode("utf-8", "replace") if versions else None
+    since = max([_changed(path) for path, _ in settings], default=0)
+    if log != leader:
+        try:
+            own = _newest_record(rt.read_tail(log, RECORD_TAIL), model, version, since)
+        except Fail:
+            own = None
+        if own:
+            return own[1]
     project = dirname(leader)
     cache = rt.join(rt.gettempdir(), "%s%s-%08x" % (
         RECORD_PREFIX, "".join(c if c.isalnum() else "-" for c in model)[:60], zlib.crc32(project.encode("utf-8"))))
@@ -164,19 +184,13 @@ def _recorded(model, leader, log, settings):
                 return size
     except Fail:
         pass
-    try:
-        versions = VERSION.findall(rt.read_tail(log, 262_144))
-    except Fail:
-        versions = []
-    version = versions[-1].decode("utf-8", "replace") if versions else None
-    since = max([_changed(path) for path, _ in settings], default=0)
     projects = dirname(project)
     try:
         others = [rt.join(projects, name) for name in rt.listdir(projects) if rt.join(projects, name) != project]
     except Fail:
         others = []
     size = None
-    for paths in ([log] + _transcripts(project), [path for folder in others for path in _transcripts(folder)]):
+    for paths in ([leader] + _transcripts(project), [path for folder in others for path in _transcripts(folder)]):
         found = []
         for path in sorted(set(paths), key=_changed, reverse=True)[:RECORD_FILES]:
             if _changed(path) < since:
@@ -207,9 +221,10 @@ def compact_limit(model, window, project, leader, log):
     """The tokens of context at which Claude Code compacts a conversation on `model`; without automatic compaction the
     model's context window, where the conversation stops. `window`: that window as the hook input gives it, or None."""
     native = not model or bool(NATIVE_1M.search(model))
+    held_at_200k = _on("CLAUDE_CODE_DISABLE_1M_CONTEXT")
     if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
-        large = native and not _on("CLAUDE_CODE_DISABLE_1M_CONTEXT") or "[1m]" in model
-        window = LARGE if large else SMALL
+        window = LARGE if not held_at_200k and (native or "[1m]" in model.lower()) else SMALL
+    compacts_early = window <= SMALL and bool(native and held_at_200k or AT_200K.search(model))
     native = native and window >= LARGE
     name = _canonical(model)
     settings = _settings(project)
@@ -218,7 +233,7 @@ def compact_limit(model, window, project, leader, log):
     told = _told_size(rt.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW")) or _set_window(name, settings)
     share = SIZE.fullmatch(rt.env("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE") or "")
     share = float(share[1]) if share and not share[2] and 1 <= float(share[1]) <= 100 else None
-    if not told and not native and not (AT_200K.search(model) and window <= SMALL):
+    if not told and not native and not compacts_early:
         share = None
     if not told and not share:
         seen = _recorded(name, leader, log, settings)
@@ -229,7 +244,7 @@ def compact_limit(model, window, project, leader, log):
 
 
 def hand_over_at(*conversation):
-    """The context size at which a conversation hands over: the room for it before the compact limit. None where the
-    limit leaves less than two such rooms to work in: there the conversation goes on through its compactions."""
-    limit = compact_limit(*conversation)
-    return limit - HAND_OVER_ROOM if limit >= 3 * HAND_OVER_ROOM else None
+    """The context size at which a conversation hands over: the room for it before the compact limit. None where that
+    is under `FIRST_POINT` (a 200K window): there the conversation goes on through its compactions."""
+    at = compact_limit(*conversation) - HAND_OVER_ROOM
+    return at if at >= FIRST_POINT else None

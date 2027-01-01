@@ -10,7 +10,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from . import arg
-from ..guard.compact import hand_over_at
+from ..guard.compact import LARGE, SMALL, hand_over_at
 from ..guard.session import last_turn
 from ..programs import say
 from .lint import as_words
@@ -189,7 +189,9 @@ def agent_context(args):
             about = f"workflow {about}"
         turns = sum(1 for _ in replies(log))
         context, model = last_turn(log)
-        handover_at = hand_over_at(model, None, os.path.abspath(folder), leader, log)
+        # a transcript names the model without its `[1m]`
+        window = LARGE if context > SMALL else None
+        handover_at = hand_over_at(model, window, os.path.abspath(folder), leader, log)
         flag = " HANDOVER" if handover_at and context >= handover_at else ""
         name = os.path.basename(stem(log))[len("agent-"):]
         say(f"agent-context {name} {context // 1000}k turns={turns} idle={int(age / 60)}m {about}{flag}")

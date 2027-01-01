@@ -346,18 +346,20 @@ _TO_QUEUE = Re(
     r"^[^.;,:]{0,30}?\b(?:(?:outside|without|past|except through|other than through) (?:the queue|[^\s,;:]*run-heavy)"
     r"|directly|twice|(?:in|for|behind) (?:the |its )?(?:queue|gate|[^\s,;:]*run-heavy)"
     r"|queued|trong hàng đợi|xếp hàng)")
-# tests that passed are not run again, whoever uses the machine
-_PASSED = Re(
-    r"^ (?:(?:that|which) )?(?:(?:have|has|are|is|were) )?(?:already )?(?:passed|green)\b"
-    r"|^ (?:đã|vốn) (?:đạt|xanh|qua|pass)\b")
-# a busy machine that explains something else in its own sentence is no reason for the next one
-_OWN_RESULT = Re(
-    r"(?:, (?:and )?|\b(?:and|và) )(?:so|therefore|hence|nên|cho nên|vì vậy|do đó)\b"
-    rf"(?![^;]*\b(?:{_WAIT}|hold\w*|paus\w*|stop\w*|postpon\w*|defer\w*|delay\w*|later|chờ|đợi|hoãn|dừng|ngừng|giữ"
-    r"|khoan|để sau)\b)")
+# tests that passed, or whose files nobody changed, are not run again, whoever uses the machine; the sentence has to
+# end there, as anything more can hold other work or the same until later
+_NO_NEED = Re(
+    r"^ (?:(?:(?:that|which) )?(?:(?:have|has|are|is|were) )?(?:already )?(?:passed|green)"
+    r"|(?:đã|vốn) (?:đạt|xanh|qua|pass)|(?:on|for) (?:the )?files (?:that )?(?:nobody|no one) (?:has )?changed)\b"
+    r"(?: (?:when|while|if|khi|nếu) (?:[^\s,;:.]+ ){1,2}(?:(?:is|are) unchanged|(?:did|has|have) not changed?|chưa đổi))?"
+    r"(?:\W*$|[.!?]\W| là tính năng\b)")
+_HOLDS_REST = Re(
+    r"^(?:(?:and|but|then|please|so|hãy|cứ|thì|còn)[ ,]+)*(?:wait|hold|pause|stop|leave|keep|defer|postpone|chờ|đợi|hoãn"
+    r"|dừng|ngừng|giữ|để|khoan)\b")
 # "không có việc nào bị giữ lại …": nothing is held
 _KHONG_NAO = Re(
     r"\bkhông (?:(?:có|còn) )?(?:[^\s,;:.]+ ){0,3}?(?:nào|gì) (?:(?:đang|còn|bị|phải|được) ){1,3}$")
+_EXCEPT = Re(r"\b(?:trừ|ngoài|chỉ|except|besides)\b")
 
 _NOT = Re(
     r"\b(?:never|not|no|nor|neither|nobody|without|cannot|(?:do|does|did|is|are|was|were|wo|ca|must|need|should"
@@ -600,14 +602,15 @@ def _negated(before, hit):
             return False
         if not _STILL_HOLDS.search(clause[last.end():]) and not _ASKS_WHEN.search(clause[:last.start()]):
             return True
-    return bool(_KHONG.search(clause)) and not _KHONG_FIRST.match(hit) or bool(_KHONG_NAO.search(clause))
+    return bool(_KHONG.search(clause)) and not _KHONG_FIRST.match(hit)
 
 
 def _lifted(sentence, m, to_user):
     """Whether the matched words are negated or the user's own order."""
     before, after = sentence[:m.start("hit")], sentence[m.end("hit"):]
     return bool(
-        _negated(before, m["hit"]) or _NOBODY_AFTER.match(after) or _ORDERED.search(before)
+        _negated(before, m["hit"]) or _KHONG_NAO.search(before) and not _EXCEPT.search(after)
+        or _NOBODY_AFTER.match(after) or _ORDERED.search(before)
         or _ORDER_AFTER.search(after)
         or to_user and _YOU_ORDERED.search(sentence))
 
@@ -637,22 +640,23 @@ def _part(patterns, sentence, to_user):
                  if not _lifted(sentence, m, to_user)), None)
 
 
-def _held_work(patterns, sentence, to_user, report, context):
+def _held_work(patterns, sentence, to_user, report, context, rest_held):
     def own_reason(after):
         return report and _REASON_AFTER.search(after) and not _part(_TAKEN + _WAS_TAKEN, after, to_user) and (
             _OTHER_OWNER.search(after) or not _NO_REASON.search(after))
 
     return next((m["hit"].strip() for pattern in patterns for m in pattern.finditer(sentence)
                  for after in [sentence[m.end("hit"):]]
-                 if not _lifted(sentence, m, to_user) and not _TO_QUEUE.search(after) and not _PASSED.search(after)
+                 if not _lifted(sentence, m, to_user) and not _TO_QUEUE.search(after)
+                 and (rest_held or not _NO_NEED.search(after))
                  and not own_reason(after)
                  and (not _PRONOUN.search(m["hit"]) or _PLURAL_LOAD.search(context))), None)
 
 
-def _in_two_parts(sentence, others, to_user, report):
+def _in_two_parts(sentence, others, to_user, report, rest_held):
     """The words of a hold for which `sentence` gives the reason, while it or one of `others` holds the work. With a
     busy machine as the reason, a sentence about the queue tells what run-heavy.sh does. Another sentence can hold the
-    work for a reason of its own."""
+    work for a reason of its own. `rest_held`: what follows holds all work but the one named."""
     if _FULL.search(sentence):
         return None
     taken = _part(_TAKEN + _WAS_TAKEN * report, sentence, to_user)
@@ -662,12 +666,11 @@ def _in_two_parts(sentence, others, to_user, report):
     if not reason or busy and _QUEUED.search(sentence):
         return None
     context = " ".join([sentence] + others)
-    explains = busy and _OWN_RESULT.search(sentence)
-    others = [s for s in others if taken and not explains and not _FULL.search(s) and not _OWN_REASON.search(s)
+    others = [s for s in others if taken and not _FULL.search(s) and not _OWN_REASON.search(s)
               and not (report and _RAN_NONE.search(s) and _MEASURED_BY.search(sentence))
               and not (busy and _QUEUED.search(s))]
     for held_in in [sentence] + others:
-        held = _held_work(_HELD + _NOT_RUN * report, held_in, to_user, report, context)
+        held = _held_work(_HELD + _NOT_RUN * report, held_in, to_user, report, context, rest_held)
         both = sentence + " " + held_in
         if held and not _GATE.search(both) and not (busy and _QUEUE_WAITS.search(both)) and not _one_stack(both):
             return "%s … %s" % (reason, held)
@@ -707,7 +710,9 @@ def holds(text, code=False, to_user=False, title="", report=False):
                     if not _excused(sentence, m, to_user, period_over) and not _at_gate(sentence, m["hit"])), None)
         if hit and _REQUESTED.search(sentence) and any(_REFUSED.search(s) for _, s in [(block, sentence)] + near):
             continue
-        hit = hit or _in_two_parts(sentence, [s for b, s in near if b == block] + titles, to_user, report)
+        rest_held = any(b == block and _HOLDS_REST.match(s) for b, s in read[n + 1:n + 3])
+        hit = hit or _in_two_parts(
+            sentence, [s for b, s in near if b == block] + titles, to_user, report, rest_held)
         if not hit:
             continue
         full = any(b == block and _READING.search(s) and not _GENERAL.search(s) and not _NOT_NOW.search(s)

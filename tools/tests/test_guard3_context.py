@@ -96,13 +96,18 @@ class CompactLimitTest(gs.GuardCase):
             with self.subTest(model=model, window=window):
                 self.assertEqual(self.limit(model, window), want)
         os.environ["CLAUDE_CODE_DISABLE_1M_CONTEXT"] = "1"
-        self.assertEqual(self.limit(window=None), 167_000)
+        for model in (OPUS, OPUS + "[1m]", "claude-opus-4-6[1m]", "my-gateway[1m]"):
+            with self.subTest(model=model, without="1M"):
+                self.assertEqual(self.limit(model, None), 167_000)
+        del os.environ["CLAUDE_CODE_DISABLE_1M_CONTEXT"]
+        self.assertEqual(self.limit("my-gateway[1M]", None), 967_000)
 
     def test_the_window_variable_wins(self):
         self.settings({"autoCompactWindow": 300_000})
         for value, want in (("500000", 467_000), ("500k", 467_000), ("1M", 967_000), ("200", 67_000),
-                            ("9000000", 967_000), ("soon", 267_000), ("", 267_000), ("0", 267_000)):
-            with self.subTest(value):
+                            ("9000000", 967_000), ("soon", 267_000), ("", 267_000), ("0", 267_000),
+                            ("9" * 400, 267_000), ("9" * 305 + "M", 267_000), ("-5", 267_000), ("0.0001k", 267_000)):
+            with self.subTest(value[:20]):
                 os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = value
                 self.assertEqual(self.limit(), want)
 
@@ -117,7 +122,8 @@ class CompactLimitTest(gs.GuardCase):
 
     def test_a_broken_source_is_passed_over(self):
         for value in ("{", "[]", "3", '{"autoCompactWindow": "x", "modelSettings": 3}', '{"autoCompactWindow": 50}',
-                      '{"autoCompactWindow": true, "modelSettings": {"claude-opus-5-6": []}}'):
+                      '{"autoCompactWindow": true, "modelSettings": {"claude-opus-5-6": []}}',
+                      '{"autoCompactWindow": 1e999}', '{"autoCompactWindow": %s}' % ("9" * 5000), "[" * 100_000):
             with self.subTest(value):
                 self.settings(value)
                 self.assertEqual(self.limit(), 367_000)
@@ -130,10 +136,16 @@ class CompactLimitTest(gs.GuardCase):
         self.assertEqual(self.limit(), 500_000, "it makes the default window 1M")
         self.assertEqual(self.limit(HAIKU, 200_000), 167_000, "not where the context limit is the default")
         self.assertEqual(self.limit("claude-opus-4-6", 200_000), 100_000)
+        os.environ["CLAUDE_CODE_DISABLE_1M_CONTEXT"] = "1"
+        for window in (None, 200_000):
+            self.assertEqual(self.limit(window=window), 100_000, "held at 200K, a native 1M model compacts before it")
+        self.assertEqual(self.limit(HAIKU, 200_000), 167_000)
+        del os.environ["CLAUDE_CODE_DISABLE_1M_CONTEXT"]
         os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "400k"
         self.assertEqual(self.limit(), 200_000)
-        for value, want in (("99", 367_000), ("0", 367_000), ("101", 367_000), ("50k", 367_000), ("x", 367_000)):
-            with self.subTest(value):
+        for value, want in (("99", 367_000), ("0", 367_000), ("101", 367_000), ("50k", 367_000), ("x", 367_000),
+                            ("9" * 400, 367_000)):
+            with self.subTest(value[:20]):
                 os.environ["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = value
                 self.assertEqual(self.limit(), want)
 
@@ -163,6 +175,9 @@ class CompactLimitTest(gs.GuardCase):
                 ("another version", turn(228, 16) + compacted(229, 15, version="2.1.200")),
                 ("broken", turn(228, 16) + compacted(229, 15)[:-20] + "\n"),
                 ("no size", turn(228, 16) + compacted(229, 15, preTokens="x")),
+                ("no time", turn(228, 16) + compacted(229, 15).replace('"timestamp":', '"when":')),
+                ("odd time", turn(228, 16) + gs.jline({"timestamp": 3, "compactMetadata": {
+                    "trigger": "auto", "preTokens": 229_000}})),
                 ("no turn before it", compacted(229, 15)), ("past the window", turn(900, 16) + compacted(1200, 15))):
             with self.subTest(label):
                 self.record(lines)
@@ -196,6 +211,22 @@ class CompactLimitTest(gs.GuardCase):
             self.limit()
             self.assertGreater(search.call_count, 0, "it is looked up again after a while")
 
+    def test_the_record_of_an_agent_is_its_own(self):
+        small, other = (os.path.join(self.folder, "lead/subagents/agent-%s.jsonl" % name) for name in ("a1", "a2"))
+        gs.write(other, turn(40, 1))
+
+        def agent(log):
+            return guard.compact.compact_limit(OPUS, 1_000_000, self.project, self.log, log)
+
+        for lines, rest in (("", 367_000), (turn(480, 90) + compacted(486, 89), 486_000)):
+            with self.subTest(rest=rest):
+                gs.write(small, turn(160, 16) + compacted(167, 15))
+                self.record(lines)
+                self.assertEqual((agent(small), self.limit(), agent(other)), (167_000, rest, rest))
+                self.record(lines)
+                self.assertEqual((self.limit(), agent(small)), (rest, 167_000), "also once an answer is kept")
+        self.assertEqual(self.limit(SONNET), 367_000)
+
     def test_a_search_of_large_transcripts_is_fast(self):
         filler = gs.jline({"type": "user", "message": {"role": "user", "content": "x" * 4000}}) * 2200
         for n in range(guard.compact.RECORD_FILES + 2):
@@ -206,10 +237,18 @@ class CompactLimitTest(gs.GuardCase):
 
     def test_the_hand_over_leaves_its_room(self):
         room = guard.compact.HAND_OVER_ROOM
-        at = guard.compact.hand_over_at
-        self.assertEqual(at(OPUS, None, self.project, self.log, self.log), 367_000 - room)
-        os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "100000"
-        self.assertIsNone(at(OPUS, None, self.project, self.log, self.log), "a fresh agent would be there at once")
+
+        def at(model=OPUS, window=None):
+            return guard.compact.hand_over_at(model, window, self.project, self.log, self.log)
+
+        self.assertEqual(at(), 367_000 - room)
+        for model, window in ((HAIKU, None), (OPUS, 200_000), ("claude-sonnet-4-6", None)):
+            with self.subTest(model=model):
+                self.assertIsNone(at(model, window), "the work starts about there")
+        for value, want in (("100000", None), ("200k", None), ("300k", None), ("330k", 257_000), ("1M", 927_000)):
+            with self.subTest(value):
+                os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = value
+                self.assertEqual(at(), want)
 
 
 class ContextLimitTest(gs.GuardCase):
@@ -266,11 +305,12 @@ class ContextLimitTest(gs.GuardCase):
 
     def test_the_limit_is_that_of_the_agents_own_model(self):
         _, _, refused = self.sized_refusal("test-model")
-        self.assertIn("past ~127k", refused("h1", QC, 130, model=HAIKU))
-        self.assertEqual(refused("o1", QC, 130), "")
-        told = {"model": HAIKU, "context_window": {"context_window_size": 200_000}}
-        self.assertIn("past ~127k", refused("h2", QC, 130, model=None, event=told), "the hook input names the model")
-        self.assertEqual(refused("h3", QC, 120, model=None, event=told), "")
+        large = "claude-sonnet-4-6[1m]"
+        self.assertEqual(refused("h1", QC, 340, model=large), "")
+        self.assertIn("past ~927k", refused("h1", QC, 930, model=large))
+        told = {"model": large, "context_window": {"context_window_size": 1_000_000}}
+        self.assertEqual(refused("h3", QC, 340, event=told), "", "the hook input names the model")
+        self.assertIn("past ~927k", refused("h3", QC, 930, event=told))
         for odd in ({"context_window": 3}, {"context_window": {"context_window_size": None}}, {"model": 3}):
             with self.subTest(odd):
                 name = "x%d" % len(str(odd))
@@ -279,6 +319,31 @@ class ContextLimitTest(gs.GuardCase):
         os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "1M"
         self.assertEqual(refused("o2", QC, 900), "")
         self.assertIn("past ~927k", refused("o2", QC, 930))
+
+    def test_a_200k_window_goes_on_through_its_compactions(self):
+        native = {"context_window": {"context_window_size": 200_000}}
+        for name, env, model in (("off", {"CLAUDE_CODE_DISABLE_1M_CONTEXT": "1"}, OPUS),
+                                 ("set", {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}, OPUS), ("small", {}, HAIKU)):
+            with self.subTest(name):
+                launcher()
+                self.addCleanup(clear_env)
+                with mock.patch.dict(os.environ, env):
+                    _, _, refused = self.sized_refusal("test-200k-" + name)
+                    for size in (130, 166):
+                        self.assertEqual(refused("d1", DEV, size, model=model, event={"model": model, **native}), "")
+                    _, lead = gs.sized_run("test-200k-lead-" + name, 130)
+                    lead = gs.with_(lead, {"model": model, **native})
+                    self.assertEqual(gs.in_process(gs.with_(lead, agent_tool("developer", "Build T7 export", "x"))), "")
+                    end = {"hook_event_name": "Stop", "last_assistant_message": "T3 merged"}
+                    self.assertNotIn("past ~", gs.in_process(gs.with_(lead, end)))
+
+    def test_an_absurd_window_leaves_the_other_rules_on(self):
+        _, lead = gs.sized_run("test-absurd", 40)
+        who = gs.with_(lead, {"agent_id": "a1", "agent_type": DEV})
+        gs.write(os.path.join(os.path.dirname(lead["transcript_path"]), "lead/subagents/agent-a1.jsonl"), gs.usage(40))
+        for name in ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"):
+            with self.subTest(name), mock.patch.dict(os.environ, {name: "9" * 400}):
+                self.assertIn("deny", gs.in_process(gs.bash(who, "git stash")))
 
     def test_a_compacted_agent_goes_on(self):
         _, _, refused = self.sized_refusal("test-compacted")

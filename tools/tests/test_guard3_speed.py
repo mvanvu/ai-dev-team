@@ -307,13 +307,34 @@ class SpeedTests(gs.GuardCase):
     def test_docs_only_said_in_a_note_on_the_task(self):
         rows = T1 + "| T4 | x | review | 0 |\n"
         for note in ("T1 is docs-only", "T1 DONE, docs only, no review", "docs-only: T1", "T4 and T1 docs-only",
-                     "T4 code; T1 docs-only"):
+                     "T4 code; T1 docs-only", "T1 DONE gate ok, docs-only.", "**T1** docs-only (no code changed)",
+                     "T1, T4 are docs-only ✓", "T1 is docs-only. Commit next", "T1: docs-only (README.md, a/b.md)"):
             with self.subTest(note):
                 self.quiet(REVIEW, gate() + f"- {ago(5)} {note}\n", rows=rows)
         for note in ("T4 is docs-only", "T1 code, T4 docs-only", "T1 is not docs-only", "T1 isn't docs-only",
-                     "T1 is no longer docs-only", "T1 goes on. The docs-only row is T4"):
+                     "T1 is no longer docs-only", "T1 goes on. The docs-only row is T4", "T1 isn't a docs-only task",
+                     "T1 was never docs-only", "T1 cannot be docs-only", "T1 is not just docs-only",
+                     "T1 has one docs-only finding left", "T1 is hardly docs-only", "if T1 is docs-only, no review",
+                     "T1: the docs-only part is merged, the code is in review", "T1 is docs-only?", "T1 docs-only part",
+                     "T1 is docs-only (not the script)", "T1 is docs-only, but for one script", "T1 or T4 is docs-only",
+                     "nobody said T1 is docs-only", "not docs-only: T1", "docs-only: T1 no", "docs-only: T1?",
+                     "docs-only: T4, not T1", "T1 is mostly docs-only", "after T1 docs-only: T4",
+                     "T1 is docs-only (half of it)", "T1 is docs-only, no review yet"):
             with self.subTest(note):
                 self.asked("T1 passed", gate() + f"- {ago(5)} {note}\n", rows=rows)
+        self.asked("T1 passed", gate() + f"- {ago(5)} T1 is docs-only\n- {ago(4)} T1 is no longer docs-only\n", rows=rows)
+        self.quiet(REVIEW, gate() + f"- {ago(5)} T1 is not docs-only\n- {ago(4)} T1 is docs-only\n", rows=rows)
+
+    def test_docs_only_said_in_the_row(self):
+        for title, want in (("Docs-only: hand-off text", False), ("docs-only change of the guide", False), ("No code: docs-only", False),
+                            ("isn't a docs-only task", True), ("never docs-only", True), ("the docs-only part is left", True),
+                            ("not just docs-only", True)):
+            with self.subTest(title):
+                rows = f"| T1 | {title} | review | 0 |\n"
+                if want:
+                    self.asked("T1 passed", gate(), rows=rows)
+                else:
+                    self.quiet(REVIEW, gate(), rows=rows)
 
     def test_a_task_only_mentioned_before_the_gate_did_not_pass_it(self):
         rows = "".join(f"| {name} | x | {status} | 0 |\n" for name, status in (

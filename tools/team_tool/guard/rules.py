@@ -1899,7 +1899,18 @@ REVIEW_WORD = Re(r"\b(?:review\w*|re-?check\w*)\b", 'I')
 VERIFY = Re(r"\bverify\b", 'I')
 VERIFY_BRIEF = Re(r"\bverify\b(?:\W{1,4}[A-Z]+-?\d[\w-]*)?\W{1,4}mode\b|\bmode\b\W{0,6}verify\b", 'I')
 PREPARE = Re(r"\bprepar\w*", 'I')
-DOCS_ONLY = Re(r"(?<!not )(?<!n't )(?<!no longer )(?<!not a )\bdocs?[ -]only\b", 'I')
+DOCS_ONLY = Re(r"\bdocs?[ -]only\b", 'I')
+# in a row: not negated, and not one part of the task
+ROW_DOCS_ONLY = Re(
+    r"^(?!.*(?:\b(?:not|never|no|cannot|hardly|partly|mostly)|n't)(?:\s+[\w'-]+){0,3}\s+docs?[ -]only\b)"
+    r".*\bdocs?[ -]only\b(?! (?:parts?|half|findings?|items?)\b)", 'I')
+# a note says it in the plain form alone, with nothing before or after: any other wording may deny or limit it
+DOCS_ONLY_IS = Re(r"[\s*`]*(?::|,|\b(?:is|are)\b|,?\s*DONE(?: gate (?:ok|[\u2713\u2714\u2705]))?[,:]?)?[\s*`]*", 'I')
+DOCS_ONLY_OPENS = Re(r"[\s*`]*:[\s*`]*")
+DOCS_ONLY_ENDS = Re(
+    r"[\s*`]*(?:\((?:no code(?: changed?)?|[\w./-]+\.md(?:(?:,| and) [\w./-]+\.md)*)\)|,? no (?:code|review)(?: needed)?)?"
+    r"[\s*`.\u2713\u2714\u2705]*", 'I')
+BLANK = Re(r"[\s*`-]*")
 DOCS = Re(r"\bdocs?\b", 'I')
 REVIEW_WAITS = Re(r"[*`]* review waits:\s*\w", 'I')
 CLOSED_BRACKET = Re(r"\([^()]*\)")
@@ -1967,10 +1978,24 @@ def review_waits(task, note, rows):
                for run, _, after in [last_tasks(note[:found.start()], rows)])
 
 
-def says_docs_only(task, note, rows):
-    """Whether a sentence of the note calls `task` docs-only."""
-    return any(task in (nearest_tasks(said[:found.start()], rows) or own_tasks(said[found.end():], rows))
-               for said in SENTENCE_END.split(note) for found in DOCS_ONLY.finditer(said))
+def says_docs_only(task, notes, rows):
+    """Whether the newest sentence of `notes` on `task` that has the word calls it docs-only in so many words."""
+    for note in reversed(notes):
+        stamp = STAMP.match(note)
+        for said in reversed(SENTENCE_END.split(note[stamp.end():] if stamp else note)):
+            found = DOCS_ONLY.search(said)
+            if found and task in named_tasks(said, rows):
+                before, after = said[:found.start()], said[found.end():]
+                run, first, link = last_tasks(before, rows)
+                if run:
+                    plain = DOCS_ONLY_IS.fullmatch(link)
+                else:
+                    opens = DOCS_ONLY_OPENS.match(after)
+                    run, first, after = last_tasks(after[opens.end():], rows) if opens else ([], before, after)
+                    plain = BLANK.fullmatch(before)
+                return bool(task in run and plain and BLANK.fullmatch(first) and DOCS_ONLY_ENDS.fullmatch(after)
+                            and not re.search(r"\bor\b", said, re.IGNORECASE))
+    return False
 
 
 def notes_on(task, notes, rows):
@@ -2048,13 +2073,13 @@ def tasks_without_review(data, root, transcript, running):
         start = gate_time(notes, passed[-1], began) if passed else None
         if (start is None or not BUILT_STATUS.match(status) or REVIEW_OVER.match(status)
                 or sum(other.id == task for other in rows) > 1 or "review:%s:%d" % (task, turn) in asked
-                or task.startswith("POLISH-") or own_row(task, notes, "leftover") or DOCS_ONLY.search(row.line)
+                or task.startswith("POLISH-") or own_row(task, notes, "leftover") or ROW_DOCS_ONLY.search(row.line)
                 or DOCS.search(row.cells.get("tags", "") + " " + row.cells.get("owner", ""))):
             continue
         on_it = notes_on(task, notes, rows)
         if (on_hold(task, rows, notes, on_it)
                 or any(review_waits(task, note, rows) for note in notes[passed[-1] if turn > 1 else 0:])
-                or any(says_docs_only(task, notes[at], rows) for at in on_it)):
+                or says_docs_only(task, [notes[at] for at in on_it], rows)):
             continue
         own = [row.line] + [notes[at] for at in on_it]
         single = any(SINGLE_VERIFIER.search(text) or LIGHT_ROUTE.search(text) for text in own) or any(

@@ -52,17 +52,21 @@ class AgentContextTests(unittest.TestCase):
         self.assertEqual(got.returncode, 0, so)
         self.assertTrue(so.startswith("agent-context a1 330k turns=1 idle=0m Build T4 HANDOVER\n"), so)
         self.assertTrue(so.endswith("agent-context summary: 1 agent(s) active in the last 30 min\n"), so)
-        for name, folder, kind, size, flag in (
-            ("d1", "", "ai-dev-team:developer", 320, ""),
-            ("d3", "", "ai-dev-team:developer", 330, " HANDOVER"), ("q1", "", "ai-dev-team:qc", 320, ""),
-            ("q3", "", "ai-dev-team:qc", 330, " HANDOVER"),
-            ("p1", "", "web-developer", 330, " HANDOVER"),
-            ("w1", "workflows/wf_1", "ai-dev-team:developer", 330, " HANDOVER"),
+        older = "claude-sonnet-4-6"
+        for name, folder, kind, size, flag, model in (
+            ("d1", "", "ai-dev-team:developer", 320, "", ""),
+            ("d3", "", "ai-dev-team:developer", 330, " HANDOVER", ""), ("q1", "", "ai-dev-team:qc", 320, "", ""),
+            ("q3", "", "ai-dev-team:qc", 330, " HANDOVER", ""),
+            ("p1", "", "web-developer", 330, " HANDOVER", ""),
+            ("w1", "workflows/wf_1", "ai-dev-team:developer", 330, " HANDOVER", ""),
+            ("s1", "", "ai-dev-team:qc", 160, "", older), ("s2", "", "ai-dev-team:qc", 340, "", older),
+            ("s3", "", "ai-dev-team:qc", 930, " HANDOVER", older),
         ):
             with self.subTest(agent=name):
                 (sub / folder).mkdir(parents=True, exist_ok=True)
                 log = sub / folder / f"agent-{name}.jsonl"
-                write(log, '{"message": {"role": "assistant", "usage": {"input_tokens": %d}}}\n' % (size * 1000))
+                write(log, '{"message": {"role": "assistant", "model": "%s", "usage": {"input_tokens": %d}}}\n' % (
+                    model, size * 1000))
                 write(sub / folder / f"agent-{name}.meta.json", '{"description": "x", "agentType": "%s"}' % kind)
                 line = next(row for row in text(run("agent-context")).splitlines() if f"agent-context {name} " in row)
                 self.assertTrue(line.endswith(f" x{flag}"), line)
