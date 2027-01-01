@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import stat
 import tempfile
 import time
@@ -13,6 +14,8 @@ from . import dart_inputs
 DAY = 86400
 KEPT_DAYS = 7
 KINDS = ("green", "red", "reports", "parsed")
+# settings of the runner, the time zone and the language
+RUN_VARIABLES = re.compile(r"(?:TZ|LANG|LANGUAGE|LC_\w+|(?:DART|FLUTTER|PUB)_\w+)\Z")
 
 
 class Contents:
@@ -21,35 +24,61 @@ class Contents:
     def __init__(self):
         self.hashes = {}
         self.changed = {}
+        self.refused = {}
+        self.pinned = ()
 
     def read(self, path):
         with open(path, "rb") as file:
             return file.read()
 
     def hash(self, path):
+        if path in self.refused:
+            raise dart_inputs.Unresolved(self.refused[path])
         if path not in self.hashes:
-            self.hashes[path] = self._folder(path) if os.path.isdir(path) else self._file(path)
+            try:
+                self.hashes[path] = self._folder(path) if os.path.isdir(path) else self._file(path)
+            except dart_inputs.Unresolved as reason:
+                self.refused[path] = str(reason)
+                raise
         return self.hashes[path]
 
     def _file(self, path):
-        info = os.stat(path)
+        self.changed[path] = 0
+        try:
+            info = os.stat(path)
+        except FileNotFoundError:
+            return "gone"
         self.changed[path] = max(info.st_ctime, info.st_mtime)
         if not stat.S_ISREG(info.st_mode):
             return "no file"
-        return hashlib.sha256(self.read(path)).hexdigest()
+        return hashlib.sha256(self.read(path)).hexdigest() + ("x" if info.st_mode & 0o100 else "")
+
+    def gather(self, name, folder, files):
+        """One hash for many files of a folder, under a name of its own."""
+        content = json.dumps([[file, self.hash(folder + file)] for file in files])
+        self.hashes[name] = hashlib.sha256(content.encode("utf-8", "surrogatepass")).hexdigest()
+        self.changed[name] = max(self.changed[folder + file] for file in files)
 
     def _folder(self, path):
         whole, newest = hashlib.sha256(), 0
-        for at, folders, files in os.walk(path):
-            folders[:] = sorted(name for name in folders if name not in dart_inputs.SKIPPED_FOLDERS)
+
+        def refuse(what):
+            raise dart_inputs.Unresolved("the folder %s holds %s" % (path, what))
+
+        for at, folders, files in os.walk(path, onerror=lambda error: refuse("what cannot be read: %s" % error)):
+            folders.sort()
+            paths = [os.path.join(at, name) for name in folders]
+            links = [os.path.realpath(each) for each in paths if os.path.islink(each)]
+            for name in folders:
+                if name in dart_inputs.RUN_FOLDERS or name == "build" and "pubspec.yaml" in files:
+                    refuse("%s, which runs change" % name)
+            if any(not (link + os.sep).startswith(self.pinned) for link in links):
+                refuse("a link to a folder")
+            whole.update(json.dumps([os.path.relpath(at, path), folders, links]).encode("utf-8", "surrogatepass"))
             for name in sorted(files):
                 file = os.path.join(at, name)
-                try:
-                    content = self.hash(file)
-                except FileNotFoundError:
-                    content = "gone"
-                whole.update(json.dumps([os.path.relpath(file, path), content]).encode())
-                newest = max(newest, self.changed.get(file, 0))
+                whole.update(json.dumps([name, self.hash(file)]).encode("utf-8", "surrogatepass"))
+                newest = max(newest, self.changed[file])
         self.changed[path] = newest
         return whole.hexdigest()
 
@@ -164,18 +193,20 @@ class Keys:
         except (dart_inputs.Unresolved, OSError, ValueError, KeyError) as error:
             self.why = dict.fromkeys(tests, str(error))
             return {}
-        always = {name: os.environ.get(name) for name in ("TZ", "LANG", "LC_ALL", "DART_TEST_CONFIG", "DART_VM_OPTIONS")}
-        shared = [parsed.rules, self.run, platform.platform(), package.outside, always]
+        always = {name: value for name, value in os.environ.items() if RUN_VARIABLES.match(name)}
+        zone = [time.tzname, os.path.realpath("/etc/localtime")]
+        shared = [parsed.rules, self.run, platform.platform(), package.outside, always, zone]
         for test in tests:
             try:
-                inputs, variables = package.inputs(test)
+                inputs, variables, dated = package.inputs(test)
                 files = sorted((package.label(path), contents.hash(path)) for path in inputs)
                 changed = max(contents.changed[path] for path in inputs if path != package.config)
             except (dart_inputs.Unresolved, OSError) as error:
                 self.why[test] = str(error)
                 continue
             named = {name: os.environ.get(name) for name in variables}
-            whole = json.dumps([shared, test, named, files], sort_keys=True)
+            day = time.strftime("%Y-%m-%d") if dated else ""
+            whole = json.dumps([shared, test, named, day, files], sort_keys=True)
             found[test] = (hashlib.sha256(whole.encode("utf-8", "surrogatepass")).hexdigest(), changed)
         parsed.save()
         return found

@@ -7,6 +7,7 @@ import sys
 import time
 from pathlib import Path
 
+from .dart_inputs import Unresolved, names_address, runner_settings
 from .programs import say
 from .test_report import read_report
 from .test_store import Keys, Store, make_shims
@@ -16,27 +17,33 @@ Never runs the same test on the same code twice.
 
 Usage: $TEAM_BIN/tool test-once [--full | --why] <command> [args...]
   flutter test ... / dart test ...   files, folders or nothing, with the options the runner takes
-  any other command (a CI or suite script)   every `flutter test` and `dart test` it starts by name goes through the skip
+  any other command (a CI or suite script)   every `flutter test` and `dart test` it starts by name goes through it
   --full   runs every file and records the results: sign-off, the merge check, CI
   --why    runs nothing; prints for each file whether it would run, and why
 
 A test file is skipped when its content key passed on this machine within the last 7 days, in any worktree, for any
 agent. The key covers the file, its local imports (followed through every package of the repository), the files and
-folders its strings name, the package's top-level files, the declared assets and fonts, the lock file, the SDK version,
-TZ and the locale, and the options that change a result. A file runs, and is never recorded, when that cannot be told
-from its text: Platform.environment without a name, a program it starts, reflection, a folder built from the current
-one, a server on a fixed port, an import that does not exist, a package with a build hook. Not seen: the date, and what
-product code asks the system for.
+folders its strings name, the images below its folder when it compares goldens, the package's top-level files, the
+declared assets and fonts, the test configuration, the lock file, the SDK version, the time zone and the locale, the day
+when a source reads the clock, and the options that change a result. A folder above the package stands for every file of
+the repository that git does not ignore. A file runs, and is never recorded, when its inputs cannot be told from its
+text: Platform.environment without a name, a program it starts, reflection, `.parent`, a path that does not exist or
+leaves the repository, a hosted package not known here, an address (reserved ones such as shop.test aside), a local
+server that no source starts or whose port is written down, a database client, an import that does not exist, a package
+with a build hook. Not seen: the time of day, and what product code asks the system or a server for.
 Recorded per file, also from a run that was stopped halfway, unless an input changed during the run. A file that failed,
 or passed only on a retry, is not skipped for that content any more.
 Passed on as given, with nothing skipped or recorded: other runners, options not known here, coverage, golden updates,
-a --dart-define that holds an address.
+a random order, a --dart-define that holds a path or an address, integration tests, files chosen by dart_test.yaml.
 What is left runs through run-heavy.sh, so call test-once without it; a whole script goes the other way round:
-run-heavy.sh $TEAM_BIN/tool test-once sh ci.sh. The exit code is the runner's, 0 when nothing was left to run.
+run-heavy.sh $TEAM_BIN/tool test-once sh ci.sh. In such a script `which flutter` names a stand-in outside the SDK, so
+it takes the SDK's folder from elsewhere. The exit code is the runner's, 0 when nothing was left to run.
 """
 
 SHIM = "AI_DEV_TEAM_TEST_ONCE"
 NO_TEST_MATCHED = 79
+# settings of dart_test.yaml
+CHOOSES = ("paths", "filename", "platforms", "define_platforms", "override_platforms", "compilers")
 
 HARMLESS = {"--no-pub", "--pub", "--color", "--no-color", "-v", "--verbose", "--chain-stack-traces", "--fail-fast"}
 HARMLESS_VALUED = {"-j", "--concurrency", "-r", "--reporter"}
@@ -67,8 +74,11 @@ def read_options(args):
                 raise AsGiven("%s has no value" % name)
             equals, value = "=", left.pop(0)
             given = [name, value]
-        if "://" in value:
-            raise AsGiven("%s holds an address" % name)
+        defined = value.partition("=")[2] if name == "--dart-define" else ""
+        if "://" in value or re.search(r"[/\\]", defined) or names_address(defined):
+            raise AsGiven("%s holds a path or an address" % name)
+        if value == "random":
+            raise AsGiven("the order of the tests is random")
         if name in (KEYED_VALUED if equals else KEYED):
             keyed.append("%s %s" % (name, value))
         elif name not in (HARMLESS_VALUED if equals else HARMLESS):
@@ -79,25 +89,34 @@ def read_options(args):
 
 def test_files(folder, named):
     """The test files the runner would take for these files and folders."""
-    if not named:
-        config = os.path.join(folder, "dart_test.yaml")
-        if os.path.isfile(config) and re.search(rb"^(paths|filename):", Path(config).read_bytes(), re.M):
-            raise AsGiven("dart_test.yaml chooses the files")
-        named = ["test"]
+    if not os.path.isfile(os.path.join(folder, "pubspec.yaml")):
+        raise AsGiven("no pubspec.yaml here")
+    try:
+        settings = "\n".join(Path(path).read_text(encoding="utf-8") for path in runner_settings(folder))
+    except (Unresolved, OSError, ValueError) as reason:
+        raise AsGiven(str(reason))
+    chosen = {name for name in CHOOSES if re.search(r"(?:^|[\s{,\"'])%s[\"']?\s*:" % name, settings)}
+    paths = [os.path.normpath(os.path.join(folder, name)) for name in named or ["test"]]
+    if chosen - ({"paths", "filename"} if all(os.path.isfile(path) for path in paths) else set()):
+        raise AsGiven("dart_test.yaml chooses the files or where they run")
     found = []
-    for name in named:
-        path = os.path.normpath(os.path.join(folder, name))
+    for path in paths:
         if not path.startswith(folder + os.sep) or not os.path.exists(path):
-            raise AsGiven("%s is no file or folder of the package" % name)
+            raise AsGiven("%s is no file or folder of the package" % path)
         if os.path.isfile(path):
             found.append(path)
             continue
         for at, folders, files in os.walk(path):
             folders.sort()
+            if "packages" in folders or any(os.path.islink(os.path.join(at, name)) for name in folders):
+                raise AsGiven("%s holds a link to a folder or a `packages` folder" % at)
             found += [os.path.join(at, file) for file in sorted(files) if file.endswith("_test.dart")]
     if not found:
         raise AsGiven("no test file found")
-    return [os.path.relpath(path, folder) for path in dict.fromkeys(found)]
+    tests = [os.path.relpath(path, folder) for path in dict.fromkeys(found)]
+    if any("integration_test" in test.split(os.sep) for test in tests):
+        raise AsGiven("integration tests run on a device")
+    return tests
 
 
 def toolchain(runner):
@@ -187,6 +206,10 @@ def run_tests(name, args, environment, store, full, why):
     keys = Keys(folder, [toolchain(runner), os.path.basename(name)] + keyed, store)
     before, unknown = keys.of(tests), keys.why
     passed = {} if full else {test: found for test in before for found in [store.passed(before[test][0])] if found}
+    matched = any(found.get("tests") for found in passed.values())
+    if not matched and len(passed) == len(tests):
+        # a filter that matches nothing is an error of the whole call, which only the runner can report
+        passed = {}
     left = [test for test in tests if test not in passed]
     if why:
         for test in tests:
@@ -214,7 +237,7 @@ def run_tests(name, args, environment, store, full, why):
     good = [test for test in left if test in suites and suites[test].settled(filtered)]
     failed = [test for test in left if test in suites and suites[test].failed]
     if ended and code and not failed:
-        if code == NO_TEST_MATCHED and passed:
+        if code == NO_TEST_MATCHED and matched:
             code = 0
         else:
             good = []
