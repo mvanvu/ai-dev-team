@@ -3,12 +3,18 @@
 Usage: python3 tools/run_tests.py [name pattern or file ...]   (none: every test file of tools/tests)
 
 One line per file: result, time, tests. A red file runs again alone at the end and both results are shown.
-Exit 0 all green, 1 a file was red (also when it is green alone), 2 an argument names no test file.
+Exit 0 all green, 1 a file was red (also when it is green alone), 2 an argument names no test file, 128 + the signal
+for a stopped run (130 Ctrl-C, 143 SIGTERM, 129 SIGHUP, 131 SIGQUIT).
+
+What a test file started is killed when the file ends or the run is stopped. Not found: a process in a session of its
+own whose parent has ended, when its environment was replaced or the system has no /proc; what a file that ended by
+itself left, without os.waitid and /proc (Windows, macOS before Python 3.13); all, when SIGKILL ends the run.
 """
 import fnmatch
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -39,32 +45,47 @@ try:
 except ImportError:
     pass
 """
-COLLECT = NO_LOCK + """
-import collections, json, sys, unittest
-folder, found = sys.argv[1], {}
-def walk(item, stem, into):
+COMMON = """
+import collections, json, os, sys, unittest
+folder, report, main_process = sys.argv[1], sys.argv[2], os.getpid()
+def walk(item):
     if isinstance(item, unittest.TestSuite):
         for part in item:
-            walk(part, stem, into)
+            yield from walk(part)
     else:
-        kind = type(item)
-        into[kind.__qualname__ if kind.__module__ == stem else ""] += 1
-for name in sys.argv[2:]:
-    found[name] = collections.Counter()
-    walk(unittest.TestLoader().discover(folder, name), name[:-3], found[name])
-print("\\n" + json.dumps(found))
+        yield type(item)
+def tell(record):
+    # A child forked by a test can come this far too.
+    if os.getpid() == main_process:
+        with open(report, "a", encoding="utf-8") as file:
+            file.write(json.dumps(record) + "\\n")
 """
-RUN = """
-import sys, unittest
-sys.path.insert(0, sys.argv[1])
-unittest.main(module=None, argv=["unittest", *sys.argv[2:]])
+COLLECT = NO_LOCK + COMMON + """
+for name in sys.argv[3:]:
+    kinds = walk(unittest.TestLoader().discover(folder, name))
+    tell([name, collections.Counter(kind.__qualname__ if kind.__module__ == name[:-3] else "" for kind in kinds)])
 """
+# unittest counts no test of a class or module that its set-up skipped: "passed_over" has their number.
+RUN = COMMON + """
+name, loader = sys.argv[3], unittest.TestLoader()
+sys.path.insert(0, folder)
+suite = loader.loadTestsFromName(name) if "." in name else loader.discover(folder, name + ".py")
+kinds = list(walk(suite))
+result = unittest.TextTestRunner(warnings=None if sys.warnoptions else "default").run(suite)
+places = {test.description for test, _ in result.skipped if isinstance(test, unittest.suite._ErrorHolder)}
+over = sum("setUpModule (%s)" % kind.__module__ in places
+           or "setUpClass (%s.%s)" % (kind.__module__, kind.__qualname__) in places for kind in kinds)
+tell({"ran": result.testsRun, "skipped": len(result.skipped) - len(places), "passed_over": over})
+sys.exit(not result.wasSuccessful())
+"""
+CLEAN_SECONDS = 5
+SIGNALS = []
 
 
 class TestFile:
     def __init__(self, name, classes, queued=False):
         self.name, self.classes, self.expected = name, classes, sum(classes.values())
-        self.waiting, self.ran, self.skipped, self.seconds = 0, 0, 0, 0.0
+        self.waiting, self.ran, self.skipped, self.passed_over, self.seconds = 0, 0, 0, 0, 0.0
         self.red, self.stopped, self.output = False, set(), ""
         self.queued = queued
 
@@ -77,7 +98,9 @@ class TestFile:
 
     def line(self):
         notes = ["%d skipped" % self.skipped] if self.skipped else []
-        if self.ran != self.expected:
+        if self.passed_over:
+            notes.append("%d not run, their class or module is skipped" % self.passed_over)
+        if self.ran + self.passed_over != self.expected:
             notes.append("%d collected" % self.expected)
         if self.stopped:
             notes.append("left running, stopped: %s" % ", ".join(sorted(self.stopped)))
@@ -85,66 +108,133 @@ class TestFile:
             "RED" if self.red else "ok", self.seconds, self.ran, self.name, " (%s)" % "; ".join(notes) if notes else "")
 
 
-class Unit:
-    def __init__(self, folder, file, name, expected):
-        self.file, self.expected = file, expected
-        self.mark = "RUN_TESTS_UNIT=%s" % uuid.uuid4().hex
-        key, value = self.mark.split("=")
-        self.log = tempfile.TemporaryFile()
-        self.began = time.monotonic()
-        self.process = subprocess.Popen(
-            [sys.executable, "-c", RUN, folder, name], stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log,
-            env={**os.environ, key: value}, start_new_session=True)
+class Job:
+    """A Python process in a session of its own, with a place for its report and a mark in the environment."""
+    def __init__(self, code, folder, *names):
+        # A name of its own: a runner started by a test sets another one and keeps this.
+        key = "RUN_TESTS_%s" % uuid.uuid4().hex
+        self.mark = b"%s=1" % key.encode()
+        self.place = tempfile.mkdtemp(prefix="run_tests_")
+        self.report = os.path.join(self.place, "report")
+        self.log = os.path.join(self.place, "log")
+        with open(self.log, "wb") as log:
+            self.process = subprocess.Popen(
+                [sys.executable, "-c", code, folder, self.report, *names], stdin=subprocess.DEVNULL, stdout=log,
+                stderr=log, env={**os.environ, key: "1"}, start_new_session=True)
 
-    def stop_rest(self):
-        """Kills what the unit left running, also in a session of its own, and returns the names."""
-        names = set()
-        for pid in marked(self.mark):
+    def ended(self):
+        # Not reaped here: until then no other process or group can get its id.
+        if hasattr(os, "waitid") and self.process.returncode is None:
+            return os.waitid(os.P_PID, self.process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        return self.process.poll() is not None
+
+    def left(self):
+        """{process id: name} of what the process started, as far as it can be found."""
+        root, table = self.process.pid, processes()
+        held = self.process.returncode is None
+        own = {pid for pid, (_, group, _) in table.items() if held and group == root or marked(pid, self.mark)}
+        own |= {root} if held else set()
+        grown = True
+        while grown:
+            below = {pid for pid, (parent, _, _) in table.items() if parent in own} - own
+            own |= below
+            grown = bool(below)
+        return {pid: table[pid][2] for pid in own & set(table) if pid != root}
+
+    def kill(self, pids):
+        for pid in pids:
             try:
-                with open("/proc/%s/comm" % pid, encoding="utf-8", errors="replace") as file:
-                    name = file.read().strip()
-                os.kill(int(pid), signal.SIGKILL)
-                names.add(name)
+                os.kill(pid, signal.SIGKILL)
             except OSError:
                 continue
-        if self.process.poll() is None:
-            self.process.kill()
-            self.process.wait()
-        return names
+        if self.process.returncode is None:
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except AttributeError:
+                self.process.kill()
+            except OSError:
+                pass
+
+    def stop(self):
+        """Kills the process and what it left running, and returns the names of the latter."""
+        names, limit, again = set(), time.monotonic() + CLEAN_SECONDS, not self.ended()
+        while True:
+            left = self.left()
+            self.kill(left)
+            names.update(left.values())
+            if not (left or again) or time.monotonic() > limit:
+                break
+            again = False
+            time.sleep(0.01)
+        try:
+            self.process.wait(timeout=CLEAN_SECONDS)
+        except subprocess.TimeoutExpired:
+            left[self.process.pid] = "python"
+        shutil.rmtree(self.place, ignore_errors=True)
+        return names | {"%s (process %d does not end)" % (name, pid) for pid, name in left.items()}
+
+    def records(self):
+        try:
+            with open(self.report, encoding="utf-8") as file:
+                return [json.loads(line) for line in file]
+        except (OSError, ValueError):
+            return []
+
+
+class Unit(Job):
+    def __init__(self, folder, file, name, expected):
+        self.file, self.expected = file, expected
+        self.began = time.monotonic()
+        super().__init__(RUN, folder, name)
 
     def finish(self):
-        file = self.file
-        file.stopped |= self.stop_rest()
+        file, records = self.file, self.records()
+        with open(self.log, encoding="utf-8", errors="replace") as log:
+            output = log.read()
+        file.stopped |= self.stop()
         file.seconds += time.monotonic() - self.began
-        self.log.seek(0)
-        output = self.log.read().decode("utf-8", "replace")
-        self.log.close()
-        count = re.findall(r"(?m)^Ran (\d+) tests? in ", output)
-        ran = int(count[-1]) if count else 0
-        skipped = re.findall(r"(?m)^(?:OK|FAILED) \(.*?skipped=(\d+)", output)
-        file.ran += ran
-        file.skipped += int(skipped[-1]) if skipped else 0
+        got = records[0] if records else {"ran": 0, "skipped": 0, "passed_over": 0}
+        file.ran += got["ran"]
+        file.skipped += got["skipped"]
+        file.passed_over += got["passed_over"]
         file.waiting -= 1
-        if self.process.returncode or ran != self.expected:
+        if not records:
+            output += "\nended without a result, exit code %s\n" % self.process.returncode
+        if self.process.returncode or not records or got["ran"] + got["passed_over"] != self.expected:
             file.red = True
             file.output += output
 
 
-def marked(mark):
-    """Processes that carry the mark in their environment (Linux; elsewhere none is found)."""
+def processes():
+    """{process id: (parent, group, name)} of every process that still runs, from /proc or else from ps."""
+    rows = []
     try:
-        pids = [name for name in os.listdir("/proc") if name.isdigit()]
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open("/proc/%s/stat" % pid, encoding="utf-8", errors="replace") as file:
+                    name, _, rest = file.read().partition("(")[2].rpartition(")")
+            except OSError:
+                continue
+            state, parent, group = rest.split()[:3]
+            rows.append((pid, parent, group, state, name))
     except OSError:
-        return []
-    found = []
-    for pid in pids:
         try:
-            with open("/proc/%s/environ" % pid, "rb") as file:
-                if mark.encode() in file.read().split(b"\0"):
-                    found.append(pid)
-        except OSError:
-            continue
-    return found
+            # A session of its own: Ctrl-C would end it with the terminal's group and hide what is left.
+            listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,state=,comm="], stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=CLEAN_SECONDS, start_new_session=True).stdout
+            rows = [line.split(None, 4) for line in listed.decode("utf-8", "replace").splitlines()]
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return {int(row[0]): (int(row[1]), int(row[2]), os.path.basename(row[4]))
+            for row in rows if len(row) == 5 and row[3][0] not in "ZX"}
+
+
+def marked(pid, mark):
+    try:
+        with open("/proc/%d/environ" % pid, "rb") as file:
+            return mark in file.read().split(b"\0")
+    except OSError:
+        return False
 
 
 def select(folder, args):
@@ -165,9 +255,26 @@ def select(folder, args):
 
 def collect(folder, names):
     """{file: {class: number of tests}}, as unittest's discovery sees them; a module that does not load counts one."""
-    got = subprocess.run([sys.executable, "-c", COLLECT, folder, *names], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, check=True)
-    return json.loads(got.stdout.decode("utf-8").splitlines()[-1])
+    found, rest = {}, list(names)
+    while rest:
+        job = Job(COLLECT, folder, *rest)
+        try:
+            while not job.ended():
+                pause()
+            found.update(job.records())
+        finally:
+            job.stop()
+        rest = [name for name in rest if name not in found]
+        if rest:
+            # Its module ended the process on import: its own run shows that, red.
+            found[rest.pop(0)] = {"": 1}
+    return found
+
+
+def pause():
+    if SIGNALS:
+        sys.exit(128 + SIGNALS[0])
+    time.sleep(0.02)
 
 
 def workers():
@@ -202,17 +309,17 @@ def run_pool(folder, units, jobs, done):
                     break
                 waiting.remove(free)
                 running.append(Unit(folder, *free))
-            ended = [unit for unit in running if unit.process.poll() is not None]
+            ended = [unit for unit in running if unit.ended()]
             for unit in ended:
                 unit.finish()
                 running.remove(unit)
                 if not unit.file.waiting:
                     done(unit.file)
-            if not ended:
-                time.sleep(0.02)
+            pause()
     finally:
         for unit in running:
-            unit.stop_rest()
+            unit.stop()
+        for unit in running:
             print("stopped: %s" % unit.file.name, flush=True)
 
 
@@ -262,10 +369,17 @@ def main(args, folder=TESTS, jobs=None, seconds=None, alone=ALONE, one_by_one=ON
     return 1 if red else 0
 
 
-def stop(*_):
-    sys.exit(143)
+def command(args):
+    """main() for a process of its own: a signal is only noted, so that no second one cuts the clean-up short."""
+    for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"):
+        number = getattr(signal, name, None)
+        if number and signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, lambda got, _: SIGNALS.append(got))
+    if hasattr(signal, "SIGCHLD"):
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    code = main(args)
+    return 128 + SIGNALS[0] if SIGNALS else code
 
 
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, stop)
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(command(sys.argv[1:]))

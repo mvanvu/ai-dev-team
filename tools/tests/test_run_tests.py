@@ -3,6 +3,8 @@ import contextlib
 import io
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -92,6 +94,42 @@ class ResultTests(RunnerCase):
         code, out = self.run_it()
         self.assertEqual(code, 0)
         self.assertRegex(out, r"2 tests  test_skip\.py \(1 skipped\)")
+
+    def test_a_printed_summary_is_no_result(self):
+        self.put(test_says="import os, unittest\nclass S(unittest.TestCase):\n    def test_a(self):\n"
+                           "        print('\\nRan 2 tests in 0.1s\\n\\nOK', flush=True)\n        os._exit(0)\n"
+                           "    def test_b(self): self.fail('never seen')\n",
+                 test_fork="import os, unittest\nclass F(unittest.TestCase):\n    def test_a(self):\n"
+                           "        pid = os.fork()\n        if pid:\n            os.waitpid(pid, 0)\n"
+                           "            os._exit(0)\n    def test_b(self): pass\n")
+        code, out = self.run_it(*(["test_says.py"] if os.name == "nt" else []))
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"(?m)^RED .* 0 tests  test_says\.py \(2 collected\)$")
+        self.assertIn("ended without a result, exit code 0", out)
+        if os.name != "nt":
+            self.assertRegex(out, r"(?m)^RED .* 0 tests  test_fork\.py \(2 collected\)$")
+
+    def test_a_class_or_module_skipped_by_its_set_up_is_green_and_named(self):
+        set_up = "    @classmethod\n    def setUpClass(cls): raise unittest.SkipTest('no')\n"
+        self.put(test_class=GREEN + "class B(unittest.TestCase):\n" + set_up + "    def test_c(self): pass\n",
+                 test_set_up=GREEN + "def setUpModule(): raise unittest.SkipTest('no')\n",
+                 test_module="import unittest\nraise unittest.SkipTest('no')\n")
+        for seconds in ({}, {"test_class.py": 9}):
+            with self.subTest(seconds=seconds):
+                code, out = self.run_it(jobs=2, seconds=seconds)
+                self.assertEqual(code, 0, out)
+                self.assertRegex(out, r"2 tests  test_class\.py \(1 not run, their class or module is skipped\)")
+                self.assertRegex(out, r"0 tests  test_set_up\.py \(2 not run, their class or module is skipped\)")
+                self.assertRegex(out, r"1 tests  test_module\.py \(1 skipped\)")
+
+    def test_a_module_that_prints_at_exit_or_ends_on_import_spoils_no_other_file(self):
+        self.put(test_a=GREEN, test_prints="import atexit\natexit.register(print, 'bye')\n" + GREEN,
+                 test_quits="import os\nos._exit(0)\n", test_raises="raise SystemExit(0)\n", test_z=GREEN)
+        code, out = self.run_it()
+        self.assertEqual(code, 1, out)
+        for name in ("a", "prints", "z"):
+            self.assertRegex(out, r"(?m)^ok .* 2 tests  test_%s\.py$" % name)
+        self.assertRegex(out, r"(?m)^7 tests in 5 files, .*: RED( test_(quits|raises)\.py){2}$")
 
 
 class ChoiceTests(RunnerCase):
@@ -183,49 +221,140 @@ class OrderTests(RunnerCase):
         self.assertEqual(run_tests.workers(), 1 if LINUX else os.cpu_count())
 
 
-@unittest.skipUnless(LINUX, "needs /proc")
-class NothingLeftTests(RunnerCase):
-    LEAVES = ("import subprocess, unittest\nclass L(unittest.TestCase):\n    def test_l(self):\n"
-              "        child = subprocess.Popen(['sleep', '300'], start_new_session=True)\n"
-              "        with open(%r, 'w') as file: file.write(str(child.pid))\n        %s\n")
-
-    def gone(self, path):
-        with open(path, encoding="utf-8") as file:
-            pid = file.read()
-        for _ in range(100):
-            try:
-                with open("/proc/%s/stat" % pid, encoding="utf-8") as file:
-                    if file.read().rsplit(")", 1)[1].split()[0] == "Z":
-                        return True
-            except OSError:
-                return True
-            time.sleep(0.05)
+def runs(pid):
+    try:
+        with open("/proc/%s/stat" % pid, encoding="utf-8") as file:
+            return file.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
         return False
 
-    def test_a_process_a_test_leaves_is_stopped_and_named(self):
-        path = os.path.join(self.folder, "pid")
-        self.put(test_leaves=self.LEAVES % (path, "child.returncode = 0"))
-        code, out = self.run_it()
-        self.assertEqual(code, 0, out)
-        self.assertIn("test_leaves.py (left running, stopped: sleep)", out)
-        self.assertTrue(self.gone(path))
 
-    def test_a_stopped_run_stops_its_tests(self):
-        path = os.path.join(self.folder, "pid")
-        self.put(test_hangs=self.LEAVES % (path, "child.wait()"))
-        call = ("import signal, sys; sys.path.insert(0, %r); import run_tests\n"
-                "signal.signal(signal.SIGTERM, run_tests.stop)\n"
-                "run_tests.main([], %r, jobs=1)" % (os.path.dirname(TESTS), self.folder))
-        runner = subprocess.Popen([sys.executable, "-c", call], stdout=subprocess.PIPE)
-        for _ in range(200):
-            if os.path.exists(path) and os.path.getsize(path):
+@unittest.skipUnless(LINUX, "needs /proc")
+class NothingLeftTests(RunnerCase):
+    """Runs a copy of the script, its tests folder beside it, as a process of its own."""
+    def setUp(self):
+        super().setUp()
+        self.pids = os.path.join(self.folder, "pids")
+        os.mkdir(self.pids)
+        self.addCleanup(self.end_children)
+
+    def end_children(self):
+        for pid in self.children():
+            if runs(pid):
+                os.kill(pid, signal.SIGKILL)
+
+    def children(self):
+        return [int(name) for name in os.listdir(self.pids)]
+
+    def leaves(self, *ways, then="child.wait()"):
+        """A test file that starts one `sleep` per (environment, own session) and then waits or ends."""
+        lines = "".join("        child = subprocess.Popen([%r, '300'], env=%s, start_new_session=%s)\n"
+                        "        open(os.path.join(%r, str(child.pid)), 'w').close(); child.returncode = None\n"
+                        % (shutil.which("sleep"), env, own, self.pids) for env, own in ways)
+        end = "        %s\n" % then
+        if then == "pass":
+            lines = lines.replace("child.returncode = None", "child.returncode = 0")
+        return "import os, subprocess, unittest\nclass L(unittest.TestCase):\n    def test_l(self):\n" + lines + end
+
+    def script(self, name, change=lambda text: text, **files):
+        folder = os.path.join(self.folder, name)
+        os.makedirs(os.path.join(folder, "tests"))
+        with open(run_tests.__file__, encoding="utf-8") as file:
+            text = change(file.read())
+        self.put(**{os.path.join(name, "run_tests"): text},
+                 **{os.path.join(name, "tests", key): body for key, body in files.items()})
+        return os.path.join(folder, "run_tests.py")
+
+    def start(self, *call, count):
+        runner = subprocess.Popen([sys.executable, *call], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  env={**os.environ, "AI_DEV_TEAM_JOBS": "4", "TMPDIR": self.folder})
+        for _ in range(400):
+            if len(self.children()) >= count or runner.poll() is not None:
                 break
             time.sleep(0.05)
+        self.assertEqual(len(self.children()), count)
+        return runner
+
+    def ends(self, runner, code, signals=()):
+        for number in signals:
+            runner.send_signal(number)
+            time.sleep(0.005)
+        out = runner.communicate(timeout=30)[0].decode()
+        self.assertEqual(runner.returncode, code, out)
+        for _ in range(40):
+            left = [pid for pid in self.children() if runs(pid)]
+            if not left:
+                break
+            time.sleep(0.05)
+        self.assertEqual(left, [], out)
+        return out
+
+    def test_what_a_green_file_leaves_is_stopped_and_named(self):
+        for name, way in (("marked", (None, True)), ("group", ({}, False))):
+            with self.subTest(name):
+                path = self.script(name, test_leaves=self.leaves(way, then="pass"))
+                out = self.ends(subprocess.Popen([sys.executable, path], stdout=subprocess.PIPE), 0)
+                self.assertIn("test_leaves.py (left running, stopped: sleep)", out)
+        self.assertEqual(len(self.children()), 2)
+
+    def test_each_way_to_stop_a_run_stops_all_its_tests(self):
+        hangs = self.leaves((None, True), ({}, True), ({}, False))
+        for name, code, signals in (("term", 143, [signal.SIGTERM]), ("hup", 129, [signal.SIGHUP]),
+                                    ("int", 130, [signal.SIGINT] * 3), ("quit", 131, [signal.SIGQUIT]),
+                                    ("mixed", 143, [signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGTERM])):
+            with self.subTest(name):
+                before = len(self.children())
+                path = self.script(name, test_h1=hangs, test_h2=hangs, test_h3=hangs)
+                out = self.ends(self.start(path, count=before + 9), code, signals)
+                self.assertEqual(out.count("stopped: test_h"), 3, out)
+
+    def test_a_stopped_run_without_proc(self):
+        path = self.script("noproc", lambda text: text.replace('"/proc', '"/noproc'),
+                           test_hangs=self.leaves((None, True), ({}, True), ({}, False)))
+        self.ends(self.start(path, count=3), 143, [signal.SIGTERM])
+
+    def test_a_stopped_run_stops_the_runner_a_test_started(self):
+        inner = self.script("inner", test_hangs=self.leaves((None, True), ({}, False)))
+        outer = self.script("outer", test_outer="import subprocess, sys, unittest\nclass O(unittest.TestCase):\n"
+                            "    def test_o(self): subprocess.run([sys.executable, %r])\n" % inner)
+        self.ends(self.start(outer, count=2), 143, [signal.SIGTERM])
+
+    def test_a_signal_while_a_file_starts_or_is_counted(self):
+        hangs = self.leaves((None, True))
+        path = self.script("starts", test_hangs=hangs)
+        early = ("import os, runpy, signal, subprocess, sys, time\nsubprocess_popen = subprocess.Popen\n"
+                 "def popen(call, **options):\n    process = subprocess_popen(call, **options)\n"
+                 "    if call[-1] == 'test_hangs':\n"
+                 "        while not os.listdir(%r): time.sleep(0.02)\n"
+                 "        os.kill(os.getpid(), signal.SIGTERM)\n    return process\n"
+                 "subprocess.Popen = popen\nsys.argv = [%r]\nrunpy.run_path(%r, run_name='__main__')\n"
+                 % (self.pids, path, path))
+        self.ends(self.start("-c", early, count=1), 143)
+        path = self.script("counted", test_import=hangs + "L().test_l()\n")
+        self.ends(self.start(path, count=2), 143, [signal.SIGTERM])
+
+    def test_other_processes_and_a_neighbour_run_go_on(self):
+        group = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(group.wait)
+        self.addCleanup(group.kill)
+        neighbour = self.start(self.script("one", test_hangs=self.leaves((None, True))), count=1)
+        beside = self.children()
+        runner = self.start(self.script("two", test_hangs=self.leaves((None, True))), count=2)
         runner.terminate()
-        out = runner.communicate(timeout=20)[0].decode()
-        self.assertEqual(runner.returncode, 143)
-        self.assertIn("stopped: test_hangs.py", out)
-        self.assertTrue(self.gone(path))
+        runner.communicate(timeout=30)
+        self.assertIsNone(group.poll())
+        self.assertIsNone(neighbour.poll())
+        self.assertTrue(runs(beside[0]))
+        self.ends(neighbour, 143, [signal.SIGTERM])
+
+    def test_a_process_that_does_not_end_holds_the_clean_up_only_for_its_limit(self):
+        self.addCleanup(setattr, run_tests, "CLEAN_SECONDS", run_tests.CLEAN_SECONDS)
+        run_tests.CLEAN_SECONDS = 0.3
+        job = run_tests.Job("", self.folder)
+        job.left, job.kill = lambda: {7: "stuck"}, lambda pids: None
+        began = time.monotonic()
+        self.assertIn("stuck (process 7 does not end)", job.stop())
+        self.assertLess(time.monotonic() - began, 5)
 
 
 if __name__ == "__main__":
