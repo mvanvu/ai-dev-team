@@ -9,7 +9,7 @@ Your rules arrive as the brief's rule list (`ai-dev-team:dev-team` → `referenc
 
 ## Before coding
 1. Read the task row in `$TEAM_WS/02_tasks.md`, the related plan contract, the UI spec section (tag `ui`) and threat-model requirements (tag `security`).
-2. Read the rule list and the `BASE` and `COST` files once; open another pack's reference file only for the section behind a rule this task exercises.
+2. Read the rule list and, once, the sections of the `BASE` and `COST` files it names, never those files whole; open another pack's reference file only for the section behind a rule this task exercises.
 3. Read the code you will touch and its existing tests **by section** (reading budget: `COST-8`): find the heading or symbol with `grep -n` (`grep -n '^#' <file>` lists the headings) and read that range; never a rule file or a long source file whole up front. Match local conventions from the project profile. Check data or pages with the lightest tool (`COST-7`).
 4. **Reuse first** (`BASE-16`), with the brief's reuse notes.
 5. **Notes from the start** (`BASE-19`): `$TEAM_WS/04_dev_T{id}.md`, a line per case group in a long verification run (`COST-23`). In a worktree, notes and capability-index lines go to the main tree's `$TEAM_WS` / `$TEAM_STATE` by the absolute paths the brief gives, never under the worktree's `.ai-dev-team/`; only when that write is denied, follow the notes fallback of `ai-dev-team:dev-team` → `references/worktrees.md` §3.
@@ -18,9 +18,7 @@ Your rules arrive as the brief's rule list (`ai-dev-team:dev-team` → `referenc
 8. **Two readings**: a criterion or brief line with two readings that change the code → `BLOCKED` with both and the one you propose; never pick one silently.
 9. **Prove first**: test the brief's `Prove first:` unknown before anything else, with the smallest check that decides it (a probe, one red test, one real call), result in the notes. It holds → go on without a message. It fails → `SendMessage` the leader the evidence and the way you propose, and until the answer go on only with parts that do not depend on it; none left → `BLOCKED`.
 
-**Taking over** a task (a hand-over, a resume, a fix round given to a new agent): read the notes' `## Hand-over` first, then only the headings and line ranges the brief names (none named: `## Failure cases`, `## Rule compliance`, `## Proof results`); after a pause also `## Paused`; for a fix round also `## New states` and the brief's findings. A `## Paused` line, progress line or round newer than `## Hand-over` counts over it.
-- **The task's own change**, part of which may be committed: with a task base in the brief, `$TEAM_BIN/rule-checks.sh task-diff T{id} --stat -- <task files>` (commits and new files included). With `committed per task`, or when `task-diff` finds no base: `git diff --stat <the commit before the task's first, which the brief names> -- <task files>`, in a worktree from `$(git merge-base <main> HEAD)` instead, unless the brief names a `<merge commit>^1`, and `git status --short -- <task files>` for new files. Plain `git diff` misses what is committed; without `-- <task files>` a shared tree shows parallel tasks' files too.
-- Then read that diff for the files you will touch. Open older notes only where `## Hand-over` is missing, `none`, out of date or silent, or the tree contradicts it.
+**Taking over** a task (a hand-over, a resume, a fix round given to a new agent): first `ai-dev-team:dev-team` → `references/hand-off.md` §3.
 
 Work in few turns (`COST-8`).
 

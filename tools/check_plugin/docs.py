@@ -4,10 +4,10 @@ import re
 from common import read, walk
 
 BUDGETS = {
-    "skills/dev-team/SKILL.md": 52_000,
+    "skills/dev-team/SKILL.md": 33_000,
     "skills/dev-team/references/rule-packs.md": 38_500,
-    "skills/dev-team/references/resource-budget.md": 28_000,
-    "skills/dev-team/references/leader-budget.md": 8_500,
+    "skills/dev-team/references/resource-budget.md": 27_500,
+    "skills/dev-team/references/leader-budget.md": 10_600,
 }
 BUDGET_AGENT = 8_000
 BUDGET_SKILL = 20_000

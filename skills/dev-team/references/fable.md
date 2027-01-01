@@ -3,7 +3,7 @@
 Fable costs about twice Opus and is slower: the leader never chooses it on its own; only the run's Fable policy, set by the user, allows it.
 
 ## Cases where Fable fits
-1. A task still fails after 2 fix rounds (escalation, dev-team Phase 4 step 3).
+1. A task still fails after 2 fix rounds (escalation, `gates.md` **Fix rounds**).
 2. A bug that is hard to reproduce: intermittent, a race, or only on a real environment.
 3. A task that is high-risk **and** complex: spans several modules, involves concurrency or money, or migrates a lot of data.
 4. A full security audit; a threat model of a spec that handles money, auth across several parties or personal data.

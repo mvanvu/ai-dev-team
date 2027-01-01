@@ -36,7 +36,7 @@ Expected behavior of the `ai-dev-team:dev-team` skill, used when changing or eva
 ## Edge flow — leader past its hand-over point
 1. Under the launcher, with T4 in review and T5 in a fix round, the context passes the hand-over point; T6 is ready.
 2. The guard refuses every spawn. T4's prepared verifier and T5's developer go on by `SendMessage`; a verification that needs a new agent goes first in the `resume:` note.
-3. No agent runs any more: board, `resume:` note (T6: `todo`, sonnet developer, its packs, `Prove first`, where to look), last message `🔄 …`. The fresh session runs `board-open`, reads `user-rules.md`, then the sections T6's brief needs, and starts T6 within the target of `hand-off.md` §2.
+3. No agent runs any more: board, `resume:` note (T6: `todo`, sonnet developer, its packs, `Prove first`, where to look), last message `🔄 …`. The fresh session runs `light-start`, then reads the sections T6's brief needs, and starts T6 within the target of `hand-off.md` §2.
 4. A note written by `/pause`, or read on another machine, gets Phase 0 as written instead.
 5. In a plain `claude` session the user types `/clear` instead. Had Claude Code compacted the conversation before that turn end, the leader would go on after Phase 0 step 6.
 
