@@ -33,7 +33,7 @@ Without paths, every changed *.png between <rev> and the working tree is compare
 prints the share of changed pixels, whether the size changed, and the bounding box of the change. Images
 are grouped by screen (the file name without its size / theme / scale suffixes); each group gets one
 contact sheet in <out> (default .ai-dev-team/workspace/qa-artifacts/golden-diff/) with one row per image:
-old | new | changed pixels in red. The reviewer opens every sheet and the full-size pair of each image
+old | new | changed pixels in red. The verifier opens every sheet and the full-size pair of each image
 the summary flags.
 
 Flags in the summary:
@@ -53,7 +53,7 @@ by name). Each pair gets one row on its screen's contact sheet in <out> (default
 .ai-dev-team/workspace/qa-artifacts/golden-pair/): reference left, build right, both scaled to the same
 height (nearest neighbour). For each pair it prints both names, both sizes and a coarse difference score (mean
 absolute difference in percent after scaling both to 64 px high, greyscale; 0 = same, a high score means look
-first), then the unmatched files of both sides. Pair mode never decides pass or fail: the reviewer opens the
+first), then the unmatched files of both sides. Pair mode never decides pass or fail: the verifier opens the
 sheets. PNG only: JPEG and WebP files are listed as SKIP.
 Exit: 0, or 64 when a directory is missing or empty or the map cannot be read.
 """

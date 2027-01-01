@@ -1,6 +1,7 @@
 """Behaviour of the pure-shell team scripts, run in scratch folders: rule-checks.sh shell modes, pause.sh,
 run-heavy.sh, and a parse of every script."""
 import os
+import re
 import time
 from urllib.parse import quote
 
@@ -729,6 +730,17 @@ def review_coverage(c):
         if ".ai-dev-team" in whole.stdout or "src/c.ts" not in whole.stdout or scoped.code != 0:
             c.problem(rule_checks,
                       "review-coverage must list only the task's files: %r %r" % (whole.stdout, scoped.stdout))
+        rest = "## Files read\n| File | Status |\n|---|---|\n| src/c.ts | %s |\n"
+        write(t / ".ai-dev-team/web.md", rest % "read")
+        write(t / ".ai-dev-team/part.md", rest % "part")
+        sh("mv rev.md .ai-dev-team", t)
+        for args, expected in (("rev.md web.md", 0), ("web.md rev.md", 0), ("web.md", 1), ("rev.md part.md", 1),
+                               ("part.md web.md -- src/c.ts", 0), ("rev.md none.md", 64), ("-- src/a.ts", 64)):
+            args = re.sub(r"(\w+\.md)", r".ai-dev-team/\1", args)
+            got = sh("bash %s review-coverage T1 %s" % (rc, args), t)
+            if got.code != expected:
+                c.problem(rule_checks, "review-coverage T1 %s should exit %d, got %d: %r"
+                          % (args, expected, got.code, got.stdout))
         sh("echo x > '.ai-dev-team/ảnh.png' && git add -f .ai-dev-team", t)
         fixed = sh("bash %s tracked-media --fix" % rc, t)
         if fixed.code != 0 or ".png" in sh("git ls-files .ai-dev-team", t).stdout:

@@ -1,5 +1,5 @@
 """BASE-6 on the plugin itself, through the shipped `rule-checks.sh comments`; its `[other]` lines are the
-reviewer's to rule on, not failures."""
+verifier's to rule on, not failures."""
 from common import lines_of, output, temp_dir
 
 CODE_EXT = (".py", ".sh", ".tsx", ".ts", ".ps1", ".mjs", ".js")

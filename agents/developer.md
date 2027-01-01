@@ -1,6 +1,6 @@
 ---
 name: developer
-description: "Builds every implementation task — server, web/PWA, mobile — test-first, writes UI specs, applies review, qc and bug fixes. Spawned by the dev-team leader."
+description: "Builds every implementation task — server, web/PWA, mobile — test-first, writes UI specs, applies review findings and bug fixes. Spawned by the dev-team leader."
 model: opus
 ---
 

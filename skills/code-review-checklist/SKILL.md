@@ -1,6 +1,6 @@
 ---
 name: code-review-checklist
-description: "Checklist, severity anchors and output format for reviewing a code diff: correctness, edge cases, contracts, errors, tests, maintainability, N+1 performance; adversarial verification of findings. Used by the reviewer. Not for security audits or UI QA."
+description: "Checklist, severity anchors and output format for reviewing a code diff: correctness, edge cases, contracts, errors, tests, maintainability, N+1 performance; adversarial verification of findings. Used by the verifier. Not for security audits or UI QA."
 ---
 
 # Code review checklist
@@ -12,12 +12,12 @@ description: "Checklist, severity anchors and output format for reviewing a code
 - Read the notes' `## Failure cases` against the diff: a case that applies but is marked `n-a` or missing, with the defect present, is a finding plus a `COST-31` fail.
 
 ## Rule check
-Check the rules `ai-dev-team:dev-team` → `references/rule-packs.md` §2 gives the reviewer and return the `## Rule check T{id}` table (§7; rerun a rule's script when §9 lists one). Without a `Rules` column (branch/PR review), pick the packs from "Applies when". Severity of a failed rule: `ARCH`, `LIST`, `LIFE`, `QUERY` and `BASE-2`/`BASE-9` are `major` or higher; `COMPACT` is `major` when content can overflow or clip and `minor` when it only wastes space; untruncated pagination is `minor`. Any `major` fail means `CHANGES_REQUESTED`.
+Check the rules `ai-dev-team:dev-team` → `references/rule-packs.md` §2 gives the task and return the `## Rule check T{id}` table (§7; rerun a rule's script when §9 lists one). Without a `Rules` column (branch/PR review), pick the packs from "Applies when". Severity of a failed rule: `ARCH`, `LIST`, `LIFE`, `QUERY` and `BASE-2`/`BASE-9` are `major` or higher; `COMPACT` is `major` when content can overflow or clip and `minor` when it only wastes space; untruncated pagination is `minor`. Any `major` fail means `CHANGES_REQUESTED`.
 
 ## Checklist (in priority order)
 1. **Correctness**: does the code do what the spec/acceptance criteria say? Trace one realistic input end to end.
 2. **Edge cases**: empty, null, boundaries, duplicates, concurrency, partial failure, time zones.
-3. **Contract conformance** (`BASE-2`): qc's on a task with a qc; check it fully only on a task without one, but report any contract defect you read in the diff.
+3. **Contract conformance** (`BASE-2`): read both sides in the diff; the full comparison is `ai-dev-team:qa-verification`'s boundary check.
 4. **Error handling**: errors are not swallowed; user-facing errors are meaningful; resources are released.
 5. **Tests**: critical logic and failure paths covered; tests assert behaviour, not implementation; a test on a shared or demo database asserts on the field it means (name and value), never on a bare auto-increment id or substring in page output that another row can share.
 6. **Maintainability**: follows repo conventions; no dead code the diff created, needless abstraction, speculative option or duplication of existing utilities (`BASE-1`, `BASE-56`); older dead code is a note, not a finding.
@@ -30,7 +30,7 @@ Check the rules `ai-dev-team:dev-team` → `references/rule-packs.md` §2 gives 
 Scenario: <input/state> → <wrong result>
 Fix: <concrete suggestion>
 ```
-Severity: `blocker | major | minor`. Verdict: `APPROVED` (no blocker/major) or `CHANGES_REQUESTED`. A re-check lists a non-reopening finding (`COST-30`) as `- leftover: …`, without holding approval.
+Severity: `blocker | major | minor`. No blocker or major: the part passes the review (a standalone review: `APPROVED`, else `CHANGES_REQUESTED`). A re-check lists a non-reopening finding (`COST-30`) as `- leftover: …`, without holding approval.
 
 **Severity anchors**: judge by what a user would hit, not by the size of the fix.
 - `blocker`: data loss or corruption, a security hole, the build or main flow broken; a race window that can overwrite or delete a concurrent writer's data, however small, unless a stress test racing a writer against the operation many times loses nothing.

@@ -140,6 +140,17 @@ def task_part(name):
     return name
 
 
+def owner(name, finished, unfinished):
+    """The finished task an entry belongs to, or None. Of two verifiers on one task each writes
+    `05_verify_<id>-<group>.md`, which an unfinished task `<id>-<group>` keeps."""
+    part = task_part(name)
+    found = next((id_ for id_ in sorted(finished) if belongs(part, id_)), None)
+    if found is None and name.startswith("05_verify_"):
+        near = [id_ for id_ in finished | unfinished if part == id_ or part.startswith(id_ + "-")]
+        found = max(near, key=len, default=None)
+    return found if found in finished else None
+
+
 def close(state, which, steps=None):
     """Closes as the module text says, making at most `steps` changes on disk, so that a test can stop it like a kill.
     Returns what to print, or raises Refused with the exit code and why.
@@ -444,7 +455,7 @@ class Close:
         for board in closed:
             self.change(board, os.remove)
         staying = self.staying(left)
-        finished, open_count, doubtful = set(), 0, []
+        finished, unfinished, open_count, doubtful = set(), set(), 0, []
         now = read_ignoring(os.path.join(self.ws, BOARD))
         for name, text in read_boards(self.closing, True).items():
             lines = text_lines(text)
@@ -464,6 +475,7 @@ class Close:
                 continue
             open_count += sum(not row.finished() for row in rows)
             finished.update(row.id for row in rows if row.finished())
+            unfinished.update(row.id for row in rows if not row.finished())
         # first, so that the lines the leader has to act on stand last
         said[:0] = doubtful
         everything = open_count == 0 and RUNNING + ALL in left
@@ -477,8 +489,8 @@ class Close:
         shared = ("qa-artifacts", ".task-base")
         moves, stay, others = [], [], 0
         for path, name in self.entries(shared):
-            id_ = next((id_ for id_ in sorted(finished) if belongs(task_part(name), id_)), None)
-            if id_ is not None and names_one(naming([id_]), staying):
+            id_ = owner(name, finished, unfinished)
+            if id_ is not None and names_one(naming([id_, task_part(name)]), staying):
                 stay.append(f"{path} (a board there names {id_})")
             elif id_ is None and not everything:
                 others += 1

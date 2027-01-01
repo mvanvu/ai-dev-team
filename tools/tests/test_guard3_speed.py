@@ -42,7 +42,7 @@ def stop(lead):
     return gs.in_process(gs.with_(lead, {"hook_event_name": "Stop", "last_assistant_message": "On it."}))
 
 
-class SpeedTests(gs.GuardCase):
+class EndCase(gs.GuardCase):
     def end(self, notes="", agents=(), rows=ROWS, **extra):
         return gs.turn_end("test-speed", rows, notes, [*agents], extra)
 
@@ -54,10 +54,11 @@ class SpeedTests(gs.GuardCase):
     def quiet(self, mark, *args, **kw):
         self.assertNotIn(mark, self.end(*args, **kw), (args, kw))
 
+
+class SpeedTests(EndCase):
     def test_a_built_row_gets_its_review_at_once(self):
         for agents in ([], [OTHER], [PREPARE], [OTHER, PREPARE], [(QC, "Prepare QC T1", "x", True)],
-                       [(DEV, "Build T1", "x", False)], [OTHER, (REVIEWER, "Review T2", "reads the kit of T1", True)],
-                       [OTHER, (QC, "QC T1", "runs the check set", True)]):
+                       [(DEV, "Build T1", "x", False)], [OTHER, (REVIEWER, "Review T2", "reads the kit of T1", True)]):
             with self.subTest(agents):
                 got = self.asked(REVIEW, gate(), agents)
                 self.assertIn("T1 review waits: <reason>", got)
@@ -109,7 +110,7 @@ class SpeedTests(gs.GuardCase):
 
     def test_a_review_of_this_round_is_enough_and_one_of_the_last_is_not(self):
         for agent in ((REVIEWER, "Review T1", "x", True), (REVIEWER, "Review T1", "x", False),
-                      (REVIEWER, "Review the list", "Review T1", True), (QC, "Verify T1", "x", True),
+                      (REVIEWER, "Review the list", "Review T1", True), (QC, "Verify T1", "x", True), (QC, "QC T1", "runs the check set", True),
                       ("general-purpose", "Review T1 and T2", "x", True), (DEV, "Fix T1 round 1", "x", True),
                       (REVIEWER, "Review the batch", "x", True)):
             with self.subTest(agent):
@@ -126,8 +127,8 @@ class SpeedTests(gs.GuardCase):
                    [(REVIEWER, "Review T1", "x", False, 1455)], began=3000)
         alone = f"- {ago(20)} T1 single-verifier: 2 files\n" + gate()
         self.quiet(REVIEW, alone, [(QC, "QC T1", "x", True)])
-        self.asked("no qc in Verify mode", alone, [])
-        self.asked("no qc in Verify mode", f"- {ago(30)} route: light tier\n" + gate(), [])
+        self.asked(REVIEW, alone, [])
+        self.asked(REVIEW, f"- {ago(30)} route: light tier\n" + gate(), [])
 
     def test_a_resumed_reviewer_counts_before_its_log_grows(self):
         _, tr, lead = lead_run("test-speed-resume", T1 + "\n## Notes\n" + gate())
@@ -362,7 +363,7 @@ class SpeedTests(gs.GuardCase):
         self.asked(REVIEW, hold + f"- {ago(30)} user answered T1, goes on\n" + gate())
         light = f"- {ago(30)} T1 route: light tier\n" + gate()
         self.quiet(REVIEW, light, [(QC, "QC T1", "x", True)])
-        self.asked("no qc in Verify mode", light)
+        self.asked(REVIEW, light)
         self.asked(REVIEW, "\n| ID | Covers |\n|---|---|\n| T1 | AC-1 |\n\n" + gate())
         for row in ("T1 [security]", "T1 (security)", "T1 security", "T1 / T2"):
             with self.subTest(row):
@@ -371,6 +372,169 @@ class SpeedTests(gs.GuardCase):
                 got = [stop(lead) for _ in range(4)]
                 self.assertLessEqual(sum(REVIEW in one for one in got), 1, got)
                 self.assertEqual(REVIEW in got[0], "[" in row or "(" in row, got[0])
+
+
+class VerifierTests(EndCase):
+    """One verifier per task, which sends the failing parts of its review while it goes on testing the others."""
+
+    def run_of(self, agents, messages=(), notes="", rows=T1, **names):
+        """What the Stop check says of agents as (kind, description, running, began, seen) in minutes ago, and of the
+        leader's messages as (agent, text, minutes ago); `names` gives each named agent its spawn."""
+        _, tr, lead = lead_run("test-verifier", rows + "\n## Notes\n" + notes)
+        for n, (kind, description, running, began, seen) in enumerate(agents):
+            agent = os.path.join(os.path.dirname(tr), f"lead/subagents/agent-v{n}")
+            gs.write(agent + ".meta.json", gs.jdump({
+                "agentType": kind, "description": description, "requestShape": "background", "finished": not running,
+                "toolUseId": f"call{n}"}))
+            gs.write(agent + ".jsonl", gs.agent_log(began, description))
+            os.utime(agent + ".jsonl", (time.time() - seen * 60,) * 2)
+
+        def call(at, **block):
+            return gs.jline({"type": "assistant", "timestamp": gs.iso(time.time() - at * 60), "message": {
+                "content": [{"type": "tool_use", **block}]}})
+
+        calls = [call(90, name="Agent", id=spawn, input={"name": name}) for name, spawn in names.items()]
+        calls += [call(at, name="SendMessage", input={"to": to if isinstance(to, str) else f"v{to}", "message": text})
+                  for to, text, at in messages]
+        gs.write(tr, gs.first_prompt(360) + gs.skill_load() + "".join(calls) + gs.usage(40))
+        return stop(lead)
+
+    def test_one_verifier_satisfies_the_checks_with_and_without_prefix(self):
+        for kind in (gs.VERIFIER, "verifier"):
+            for description in ("Verify T1", "Re-check T1", "T1 checks", "Verify T1 list, group api"):
+                for running in (True, False):
+                    with self.subTest(kind=kind, description=description, running=running):
+                        self.quiet(REVIEW, gate(), [(kind, description, "x", running)], rows=T1)
+            self.quiet("COST-19", "", [OTHER, (kind, "Prepare T2", "x", False)])
+            self.asked("COST-19", "", [OTHER, (kind, "Prepare T1", "x", False)])
+        self.asked(REVIEW, gate(), [("other:verifier", "Verify T1", "x", True)], rows=T1)
+
+    def test_a_mode_that_verifies_no_code_is_no_verdict(self):
+        for description in ("Prepare T1", "Plan review T1", "Threat model", "Final review security", "Full audit",
+                            "Sign-off"):
+            with self.subTest(description):
+                self.asked(REVIEW, gate(), [(gs.VERIFIER, description, "x", True)], rows=T1)
+                if not description.startswith("Prepare"):
+                    self.asked("COST-19", "", [OTHER, (gs.VERIFIER, description, "x", True)])
+        self.quiet(REVIEW, gate(), [(gs.VERIFIER, "Final checks of T1", "Verify T1 after the final review", True)],
+                   rows=T1)
+        self.asked(REVIEW, gate(), [(gs.VERIFIER, "T1 checks", "Mode: Prepare T1", True)], rows=T1)
+
+    def test_prepare_verify_and_re_check_by_one_agent(self):
+        dev, prepared = (DEV, "Build T1", False, 60, 12), (gs.VERIFIER, "Prepare T1", False, 58, 50)
+        built = gate(minutes=11)
+        self.assertIn(REVIEW, self.run_of([dev, prepared], notes=built))
+        self.assertIn(REVIEW, self.run_of([dev, prepared], [(1, "PLAN_PASS T1", 45)], built))
+        self.assertIn(REVIEW, self.run_of([dev, prepared], [(1, "Prepare T1: one more flow", 5)], built))
+        self.assertNotIn(REVIEW, self.run_of([dev, prepared], [(1, "Verify T1", 10)], built))
+        self.assertNotIn(REVIEW, self.run_of([dev, prepared], [(1, "T1 is done at abc, its checks are prepared", 10)],
+                                             built))
+        fixed = gate(minutes=40) + f"- {ago(5)} T1 fix DONE gate \u2713\n"
+        dev = (DEV, "Build T1", False, 90, 6)
+        verified = (gs.VERIFIER, "Prepare T1", False, 88, 20)
+        first = (1, "Verify T1", 39)
+        self.assertIn(REVIEW, self.run_of([dev, verified], [first, (0, "Fix T1", 19)], fixed))
+        self.assertNotIn(REVIEW, self.run_of([dev, verified], [first, (0, "Fix T1", 19), (1, "Re-check T1", 4)], fixed))
+
+    def test_an_interim_list_is_no_verdict_and_a_verdict_no_interim_list(self):
+        built = gate(minutes=40)
+        fixed = built + f"- {ago(5)} T1 fix DONE gate \u2713\n"
+        # the developer works on the list while the verifier tests the other parts
+        at_work = (gs.VERIFIER, "Verify T1", True, 39, 1)
+        self.assertNotIn(REVIEW, self.run_of([(DEV, "Build T1", True, 90, 1), at_work], [(0, "Fix T1", 30)], built))
+        # the fix is in, the verifier still runs
+        self.assertNotIn(REVIEW, self.run_of([(DEV, "Build T1", False, 90, 6), at_work], [(0, "Fix T1", 30)], fixed))
+        # it ended after the fix came in, without having been told of it
+        ended = (gs.VERIFIER, "Verify T1", False, 39, 2)
+        agents = [(DEV, "Build T1", False, 90, 6), ended]
+        self.assertIn(REVIEW, self.run_of(agents, [(0, "Fix T1", 30)], fixed))
+        self.assertNotIn(REVIEW, self.run_of(agents, [(0, "Fix T1", 30), (1, "Re-check T1", 4)], fixed))
+
+    def test_an_ended_verifier_counts_from_its_own_start(self):
+        dev, built = (DEV, "Build T1", False, 90, 12), gate(minutes=11)
+        for kind, description in ((gs.VERIFIER, "Verify T1"), (gs.VERIFIER, "T1 checks"), (REVIEWER, "Review T1")):
+            with self.subTest(kind=kind, description=description):
+                self.assertNotIn(REVIEW, self.run_of([dev, (kind, description, False, 10, 3)], [], built))
+        self.assertIn(REVIEW, self.run_of([dev, (gs.VERIFIER, "Verify T1", False, 30, 3)], [], built))
+
+    def test_a_task_that_a_message_only_mentions_gets_no_verifier_by_it(self):
+        rows, built = T1 + "| T2 | form | review | 0 |\n", gate(minutes=11)
+        builds = [(DEV, "Build T1", False, 90, 12), (DEV, "Build T2", False, 90, 12)]
+        prepared, at_work = (gs.VERIFIER, "Prepare T2", False, 80, 60), (gs.VERIFIER, "Verify T2", True, 10, 1)
+        for text in ("Verify T2: commit abc1234. T1 is built too, its files are not yours",
+                     "Verify T2 (T1 is built too)", "Verify T2, T1 is built too", "Verify T2 and the API of T1",
+                     "Verify now, T1 is committed at abc1234", "Re-check: T1 is merged", "Re-check against the API of T1",
+                     "T1 is committed at abc1234, take it in", "PLAN_PASS T2: T1 is done"):
+            for other in (prepared, at_work):
+                with self.subTest(text=text, other=other):
+                    self.assertIn("2): T1 passed", self.run_of([*builds, other], [(2, text, 5)], built, rows))
+        for text in ("Verify T1: commit abc1234", "**Verify T1**", "Mode: Verify T1", "Verify the fix of T1",
+                     "Verify T2 and T1", "Verify T2 (abc1234), T1 (abc1235)", "Re-check T1, round 1"):
+            with self.subTest(text):
+                self.assertNotIn(REVIEW, self.run_of([*builds, prepared], [(2, text, 5)], built, rows))
+
+    def test_a_message_about_another_task_leaves_a_verifier_as_it_was(self):
+        rows, fixed = T1 + "| T2 | form | review | 0 |\n", gate(minutes=40) + f"- {ago(5)} T1 fix DONE gate \u2713\n"
+        dev, fix = (DEV, "Build T1", False, 90, 6), (0, "Fix T1", 20)
+        for text in ("T2 is committed at abc1234, go on", "Verify T2", "Plan review T2", "Re-check it, T2 is merged"):
+            with self.subTest(text):
+                self.assertNotIn(REVIEW, self.run_of(
+                    [dev, (gs.VERIFIER, "Verify T1", True, 39, 1)], [fix, (1, text, 3)], fixed, rows))
+        for first in ((gs.VERIFIER, "Verify T1", False, 39, 2), (gs.VERIFIER, "Prepare T1", False, 39, 2),
+                      (gs.VERIFIER, "Prepare T1", True, 39, 2)):
+            with self.subTest(first):
+                self.assertIn(REVIEW, self.run_of([dev, first], [fix, (1, "T2 is committed, go on", 3)], fixed, rows))
+
+    def test_a_mention_does_not_answer_the_prepare_check(self):
+        rows = T1.replace("review", "in progress") + "| T2 | form | in progress | 0 |\n"
+        agents = [(DEV, "Build T1", True, 90, 1), (DEV, "Build T2", True, 90, 1),
+                  (gs.VERIFIER, "Prepare T2", False, 80, 60)]
+        for text in ("T1 is committed at abc1234", "Prepare T2: one more flow. T1 waits"):
+            with self.subTest(text):
+                self.assertIn("T1 is being built", self.run_of(agents, [(2, text, 5)], rows=rows))
+        self.assertNotIn("COST-19", self.run_of(agents, [(2, "Prepare T1", 5)], rows=rows))
+
+    def test_a_plan_verdict_leaves_a_verifier_as_it_was(self):
+        fixed = gate(minutes=40) + f"- {ago(5)} T1 fix DONE gate \u2713\n"
+        dev, fix = (DEV, "Build T1", False, 90, 6), (0, "Fix T1", 20)
+        for verdict in ("PLAN_PASS T1: write the specs", "PLAN_FAIL T1: two criteria are missing", "T1: PLAN_PASS"):
+            for at in (30, 3):
+                with self.subTest(verdict=verdict, at=at):
+                    told = [fix, (1, verdict, at)]
+                    self.assertNotIn(REVIEW, self.run_of([dev, (gs.VERIFIER, "Verify T1", True, 39, 1)], told, fixed))
+                    for running in (True, False):
+                        prepared = (gs.VERIFIER, "Prepare T1", running, 39, 1)
+                        self.assertIn(REVIEW, self.run_of([dev, prepared], told, fixed))
+
+    def test_a_message_to_the_name_of_a_verifier_reaches_it(self):
+        agents = [(DEV, "Build T1", False, 90, 12), (gs.VERIFIER, "Prepare T1", False, 80, 3)]
+        told, built = [("checker", "Verify T1", 10)], gate(minutes=11)
+        self.assertNotIn(REVIEW, self.run_of(agents, told, built, checker="call1"))
+        self.assertIn(REVIEW, self.run_of(agents, told, built, checker="call0"))
+        self.assertIn(REVIEW, self.run_of(agents, told, built))
+
+    def test_two_verifiers_on_one_task_and_old_agents_beside_a_new_one(self):
+        two = [(gs.VERIFIER, "Verify T1 group api", "x", True), (gs.VERIFIER, "Verify T1 group web", "x", False)]
+        self.quiet(REVIEW, gate(), two, rows=T1)
+        for old in ((REVIEWER, "Review T1", "x", True), (QC, "QC T1", "x", True), ("reviewer", "Review T1", "x", True),
+                    ("qc", "QC T1", "x", True)):
+            with self.subTest(old):
+                self.quiet(REVIEW, gate(), [old], rows=T1)
+                self.quiet(REVIEW, gate(), [old, (gs.VERIFIER, "Verify T1", "x", True)], rows=T1)
+                self.quiet("COST-19", "", [OTHER, (old[0], "Prepare QC T2", "x", False)] if "qc" in old[0] else [old])
+        for cell in ("review", "fix", "in progress"):
+            for file in ("05_qc_T1.md", "05_review_T1.md"):
+                with self.subTest(cell=cell, file=file):
+                    self.quiet(REVIEW, f"- {ago(9)} T1 verdicts in {file}\n" + gate(minutes=10),
+                               [(REVIEWER, "Review T1", "x", False, 5), (QC, "Prepare QC T1", "x", False, 30)],
+                               rows=T1.replace("review", cell))
+
+    def test_a_missing_verifier_is_asked_once_per_round(self):
+        _, _, lead = lead_run("test-verifier-once", T1 + "\n## Notes\n" + gate())
+        got = [stop(lead) for _ in range(3)]
+        self.assertEqual([REVIEW in one for one in got], [True, False, False], got)
+        self.assertIn("`Re-check T1`", got[0])
+        self.assertNotIn("still tests", got[0], "a re-check waits for the final line")
 
 
 if __name__ == "__main__":

@@ -1,18 +1,18 @@
-"""`review-groups` (dev-team Phase 5): reads a `git diff -M` on stdin and splits one too large for a single reviewer into
+"""`review-groups` (dev-team Phase 5): reads a `git diff -M` on stdin and splits one too large for a single verifier into
 groups of paths, each a run of neighbouring modules.
 """
 import json
 import re
 import sys
 
-# Bytes of diff in one group (~70k tokens): with callers and contracts, a much larger one takes its reviewer past the
+# Bytes of diff in one group (~70k tokens): with callers and contracts, a much larger one takes its verifier past the
 # hand-over point of COST-16 before it is done.
 LIMIT = 250_000
 WARN_AT = 300_000
 MAX_GROUPS = 12
-# A rough model of a reviewer's input-equivalent tokens (a cache read counts a tenth) over ~65 turns: a share for the
+# A rough model of a verifier's input-equivalent tokens (a cache read counts a tenth) over ~65 turns: a share for the
 # skill, brief and spec, and one per byte of diff (3.6 bytes a token, written once, then re-read).
-COST_PER_REVIEWER = 230_000.0
+COST_PER_AGENT = 230_000.0
 COST_PER_BYTE = 1.25
 
 LOCKS = (".lock", "-lock.json", "-lock.yaml", ".lockb", "go.sum")
@@ -95,7 +95,7 @@ def first_entry(folder, files):
 
 
 def units(folder, files, out):
-    """Each directory whole when it fits one reviewer, else its parts."""
+    """Each directory whole when it fits one verifier, else its parts."""
     while files:
         entry, count = first_entry(folder, files)
         own, files = files[:count], files[count:]
@@ -174,12 +174,12 @@ def review_groups():
     largest = max(size)
     if largest > WARN_AT:
         print(
-            f"review-groups: WARNING: up to {largest // 1000} KB for one reviewer, meant for about {LIMIT // 1000} KB: name "
+            f"review-groups: WARNING: up to {largest // 1000} KB for one verifier, meant for about {LIMIT // 1000} KB: name "
             "generated and data files in the scope as not to be read, and expect files in `notReviewed`"
         )
-    cost = count * COST_PER_REVIEWER + total * COST_PER_BYTE
+    cost = count * COST_PER_AGENT + total * COST_PER_BYTE
     print(
         f"cost: an estimate of {cost / 1e6:.1f}M input-equivalent tokens per dimension ({count} "
-        f"reviewer{'' if count == 1 else 's'}), before follow-ups and verifiers"
+        f"verifier{'' if count == 1 else 's'}), before follow-ups and the checks of its findings"
     )
     return 0

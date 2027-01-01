@@ -143,11 +143,13 @@
 #                           uses); outside a git work tree the git parts are skipped; names second board files and an
 #                           unfinished close, and keeps live folders holding a Claude config; read only without
 #                           --fix, `--fix` deletes and stops them (TERM, then KILL after 3 s); fails when any is left
-#   verdict-gate developer|reviewer|qc <file>
+#   verdict-gate developer|verifier <file>
 #                           BASE / COST-26 / COST-31: the machine-checkable items of the DONE and verdict gates — a
 #                           developer's notes have ## Rule compliance, ## Failure cases and ## Self-review and run no whole suite; a
-#                           reviewer verdict has ## Files read rows, ## Rule check and no APPROVED with a serious
-#                           finding; a qc report has a QC_ verdict, ## Rule check and no QC_PASS beside "not run"
+#                           verdict file has ## Parts and ## Files read rows (05_sign-off.md needs neither), ## Rule check, a
+#                           final line APPROVED, CHANGES_REQUESTED or BLOCKED, and no APPROVED beside a part not `passed`, a
+#                           serious finding not marked [fixed] or a "not run" line; `reviewer` and `qc` check the verdict
+#                           files of a run that began before the verifier
 #   worktree-base <worktree> [base ref]
 #                           BASE (verdict gate 27): first-parent commits of the base (default: the main tree's HEAD)
 #                           missing from the worktree's HEAD, oldest first with their commit dates; empty means the
@@ -156,16 +158,16 @@
 #                           BASE (verdict gate 28): files under .ai-dev-team/ that the worktree's branch changed since
 #                           its merge-base with the base (default: the main tree's HEAD), plus uncommitted or untracked
 #                           (not ignored) ones in the worktree; empty means no team file rides on the branch; read only
-#   review-coverage <id> <review file> [-- <task files>]
+#   review-coverage <id> <verdict file>... [-- <task files>]
 #                           BASE (verdict gate): changed files of task <id> (only the given files when tasks share
-#                           a checkout) that the review's "## Files read" table does not mark read (rows marked part
-#                           or grep only do not count)
+#                           a checkout) that no "## Files read" table of the verdict files marks read (rows marked part or
+#                           grep only do not count); two verifiers on one task: both files in one call
 #   comments <id> | -- <files...>
 #                           BASE-6: every added comment line in code files of task <id> (or of the files given after
 #                           --; with no task base, the uncommitted changes against HEAD) as file:line: [tag] text, run
 #                           from the repository root: history (the guard's history words),
 #                           names-next-line, long-block (over 3 lines), or other; exit 1 only for the first
-#                           three, and the reviewer rules on each `other`
+#                           three, and the verifier rules on each `other`
 #   e2e-lint <id> | -- <files...>
 #                           E2E-7: added lines of e2e spec files (e2e/, playwright/, cypress/, integration_test/,
 #                           *.spec.*, *.test.*, *_test.dart; drafts under qa-artifacts/ too) with fixed waits, focused
@@ -993,8 +995,8 @@ task_out_dirs() {
     [ -d "$dir" ] && [ ! -L "$dir" ] || continue
     case "${dir##*/}" in
       "$id") ;;
-      "$id"-qc|"$id"-dev|"$id"-developer|"$id"-review|"$id"-reviewer) ;;
-      "$id"-r*) printf '%s' "${dir##*/"$id"-r}" | grep -Eq '^[0-9]+(-(qc|dev|developer|review|reviewer))?$' || continue ;;
+      "$id"-qc|"$id"-verify|"$id"-verifier|"$id"-dev|"$id"-developer|"$id"-review|"$id"-reviewer) ;;
+      "$id"-r*) printf '%s' "${dir##*/"$id"-r}" | grep -Eq '^[0-9]+(-(qc|verify|verifier|dev|developer|review|reviewer))?$' || continue ;;
       *) continue ;;
     esac
     echo "$dir"
@@ -1338,25 +1340,29 @@ worktree_team_files() {
 }
 
 review_coverage() {
-  # A changed file is covered when the review's "## Files read" table has a row whose first cell is its path
-  # (or a path suffix of it) and whose second cell starts with "read", or "skipped" for generated, lock or
-  # binary files. "part" and "grep" rows do not count.
-  # With `-- <task files>` only those count: in a shared checkout the tree also holds parallel tasks' work.
-  local id="${1:-}" review="${2:-}" files status=0 f
-  [ -n "$id" ] && [ -f "$review" ] && { [ "$#" -le 2 ] || [ "$3" = "--" ]; } ||
-    { echo "usage: $0 review-coverage <task id> <review file> [-- <task files>]" >&2; return 64; }
-  shift 2
+  # A row covers the file whose path, or path suffix, is its first cell when the second cell starts with "read", or
+  # with "skipped" for a generated, lock or binary file; "part" and "grep" rows do not count.
+  local id="${1:-}" review="" files rows="" status=0 f
+  [ "$#" -eq 0 ] || shift
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+    [ -f "$1" ] || { review=""; break; }
+    rows="$rows
+$(awk '/^## Files read/{f=1; next} /^## /{f=0} f && /^\|/' "$1")"
+    review="$review $1"
+    shift
+  done
+  [ -n "$id" ] && [ -n "$review" ] ||
+    { echo "usage: $0 review-coverage <task id> <verdict file>... [-- <task files>]" >&2; return 64; }
   files=$(task_diff "$id" --name-only ${@+"$@"}) || return 64
   files=$(printf '%s\n' "$files" | grep -v '^\.ai-dev-team/')
-  local rows
-  rows=$(awk '/^## Files read/{f=1; next} /^## /{f=0} f && /^\|/' "$review" |
+  rows=$(printf '%s\n' "$rows" |
     awk -F'|' '{p=$2; s=$3; gsub(/^[ `]+|[ `]+$/, "", p); gsub(/^ +| +$/, "", s); s=tolower(s);
       if (s ~ /^read/ && s !~ /part|grep/) print p;
       else if (s ~ /^skipped/ && s ~ /generated|lock|binary/) print p }')
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     if ! printf '%s\n' "$rows" | awk -v f="$f" 'NF && (f == $0 || (length(f) > length($0) && substr(f, length(f) - length($0)) == "/" $0)) {found=1} END {exit !found}'; then
-      echo "BASE review-coverage $f: changed by $id, not marked read in $review"
+      echo "BASE review-coverage $f: changed by $id, not marked read in$review"
       status=1
     fi
   done <<EOF
@@ -1423,11 +1429,12 @@ notes_table() {
 
 verdict_gate() {
   # The machine-checkable items of the leader's DONE and verdict gates (dev-team references/gates.md), so the leader
-  # reads one line instead of walking the checklist: developer notes, reviewer verdicts and qc reports.
-  local role="${1:-}" file="${2:-}"
-  case "$role" in developer|reviewer|qc) ;; *) echo "usage: $0 verdict-gate developer|reviewer|qc <notes or verdict file>" >&2; return 64 ;; esac
+  # reads one line instead of walking the checklist: developer notes and verdict files.
+  local role="${1:-}" file="${2:-}" signoff=0
+  case "${file##*/}" in 05_sign-off*) signoff=1 ;; esac
+  case "$role" in developer|verifier|reviewer|qc) ;; *) echo "usage: $0 verdict-gate developer|verifier <notes or verdict file>" >&2; return 64 ;; esac
   [ -f "$file" ] || { echo "usage: $0 verdict-gate $role <file>: no such file" >&2; return 64; }
-  awk -v role="$role" -v file="$file" '
+  awk -v role="$role" -v file="$file" -v signoff="$signoff" '
     function bad(rule, msg) { print rule " verdict-gate " file ": " msg; status = 1 }
     { low = tolower($0) }
     /^## Rule compliance/ { compliance = 1 }
@@ -1440,10 +1447,33 @@ verdict_gate() {
     infiles && /^[[:space:]]*\|[[:space:]]*:?-+/ { filesep = 1; next }
     infiles && /^[[:space:]]*\|/ { if (filesep) filerows++; next }
     infiles && /^[[:space:]]*- / { filerows++ }
+    /^## / { inparts = 0 }
+    /^## Parts/ { inparts = 1; statecol = 0; next }
+    inparts && /^[[:space:]]*\|/ {
+      gsub(/\\\|/, "/")
+      cells = split($0, cell, "|")
+      for (i = 2; i <= cells; i++) gsub(/^[[:space:]*`]+|[[:space:]*`]+$/, "", cell[i])
+      if (!statecol) { for (i = 2; i <= cells; i++) if (tolower(cell[i]) == "state") statecol = i; if (!statecol) statecol = -1; next }
+      if (cell[2] ~ /^:?-+:?$/) next
+      partrows++
+      state = statecol > 0 ? cell[statecol] : ""
+      if (state !~ /^(review|testing|passed|fix)$/) badstate = badstate " " cell[2] " (" state ")"
+      if (state != "passed") unpassed = unpassed " " cell[2] " (" state ")"
+      next
+    }
+    # the last line that opens with a verdict counts: an earlier round may have left its own
+    /^[[:space:]#>*_`]*(APPROVED|CHANGES_REQUESTED|BLOCKED)[*_`:]*([[:space:]]|$)/ {
+      final = /^[^A-Z]*CHANGES_REQUESTED/ ? "changes" : /^[^A-Z]*APPROVED/ ? "approved" : "blocked"
+    }
     /(^|[^A-Z_])(APPROVED|CHANGES_REQUESTED)([^A-Z_]|$)/ { verdict = verdict " " ($0 ~ /CHANGES_REQUESTED/ ? "changes" : "approved") }
     /QC_(PASS|FAIL|BLOCKED)/ { qcv = 1; if ($0 ~ /QC_PASS/) qcpass = 1 }
     /\|[[:space:]]*(blocker|major|critical|high)[[:space:]]*\|/ || /^[[:space:]]*[-*0-9.]+[[:space:]]*\**\[?(blocker|major|critical|high)\]?/ ||
-      /^[[:space:]]*\**\[(blocker|major|critical|high)\]/ { serious++ }
+      /^[[:space:]]*\**\[(blocker|major|critical|high)\]/ {
+      serious++
+      if (low !~ /^[-*0-9.[:space:]]*\[?(blocker|major|critical|high)\]?[*[:space:]]*\[fixed\]/ &&
+          low !~ /^[[:space:]]*\|(.*\|)?[[:space:]]*(blocker|major|critical|high)[[:space:]]*\|[[:space:]]*\[fixed\]/ &&
+          low !~ /^[[:space:]]*\|(.*\|)?[[:space:]*`]*(fixed|\[fixed\])[[:space:]*`]*(\||$)/) open++
+    }
     low ~ /(^|[^a-z])(not run|not driven|unverified)([^a-z]|$)/ { notrun++ }
     role == "developer" && /^[[:space:]]*(\$ |`|- `|[[:space:]]*(run|ran|cmd|command):)/ {
       cmd = $0
@@ -1468,6 +1498,17 @@ verdict_gate() {
       if (role == "qc") {
         if (!qcv) bad("BASE", "no QC_PASS, QC_FAIL or QC_BLOCKED verdict")
         else if (qcpass && notrun) bad("BASE", "QC_PASS with " notrun " not run / not driven / unverified line(s): verdict gate 30")
+      }
+      if (role == "verifier") {
+        if (!signoff && (!files || !filerows)) bad("BASE", "no ## Files read list with one row per changed file")
+        if (!signoff && !partrows) bad("BASE", "no ## Parts table with one row per part (Part, Files, Criteria, State)")
+        if (badstate != "") bad("BASE", "part(s) whose State is not review, testing, passed or fix:" badstate)
+        if (final == "") bad("BASE", "no final line APPROVED T<id>, CHANGES_REQUESTED T<id> or BLOCKED T<id>: an interim PARTS list is no verdict")
+        if (final == "approved") {
+          if (unpassed != "") bad("BASE", "APPROVED with part(s) not passed:" unpassed "; finish them or write CHANGES_REQUESTED")
+          if (open) bad("BASE", open " blocker/major/critical/high finding(s) without [fixed] under APPROVED")
+          if (notrun) bad("BASE", "APPROVED with " notrun " not run / not driven / unverified line(s): verdict gate 30")
+        }
       }
       if (!status) print "verdict-gate ok: " role " " file
       exit status

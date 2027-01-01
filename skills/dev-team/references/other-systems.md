@@ -22,7 +22,7 @@ Read by the leader, only the section that applies: a feature that touches anothe
 A change in another repository or service (an identity-server client, a sibling's migration, a new secret) also gets an `env` task that brings it into the stack `app_start` runs, so the feature works locally the way the user will try it, not only on a test stack with fakes.
 
 ## 3. Phase 0 for another repository
-Before the first brief of a task that changes another repository, run there: `commit identity` (`phase0-identity.md`), `upstream`, `pre-run changes`, and the profile commands the brief names, read from that repository's own profile, `CLAUDE.md` and manifest. The browser tool its qc uses: its `PLAYWRIGHT_DIR` only after `ls <dir>/node_modules/playwright*` shows a package, else the run's own `playwright_dir` when it runs outside a container, else Playwright installed once into `$TEAM_TOOLS`. Results go on the same `phase0:` line (`<repo>: commit identity ✓ (…) · upstream ✓ · pre-run ✓ (none) · commands ✓`); the guard treats that repository's files like this one's.
+Before the first brief of a task that changes another repository, run there: `commit identity` (`phase0-identity.md`), `upstream`, `pre-run changes`, and the profile commands the brief names, read from that repository's own profile, `CLAUDE.md` and manifest. The browser tool its verifier uses: its `PLAYWRIGHT_DIR` only after `ls <dir>/node_modules/playwright*` shows a package, else the run's own `playwright_dir` when it runs outside a container, else Playwright installed once into `$TEAM_TOOLS`. Results go on the same `phase0:` line (`<repo>: commit identity ✓ (…) · upstream ✓ · pre-run ✓ (none) · commands ✓`); the guard treats that repository's files like this one's.
 
 ## 4. Pulling related repositories
 Fast-forward only. A rebase, a branch switch, dropping or squashing commits, or resolving a conflict there is asked first, naming the repository, branch, ahead/behind counts and conflicting files. After a pull, the same step runs that repository's dependency install and pending migrations (per `app_start` or its own start script).
@@ -40,10 +40,10 @@ Only before agents start or at a stop point: the session, its hooks and new agen
 When the product under test hosts this run's own session (the editor, terminal or agent host), its installed copy is live production for the run. Checked on every verdict, install, board line and brief of such a run; one that misses a point goes back or waits:
 
 31. **Self-hosted run**
-   - qc tests in a separate profile, data directory or instance, never in the installed copy that hosts the session.
-   - Installing, replacing or stopping the installed copy names the build by commit and waits for the user's yes; a standing approval of automatic installs (a listed decision) covers a commit that passed review and qc.
+   - Verifiers test in a separate profile, data directory or instance, never in the installed copy that hosts the session.
+   - Installing, replacing or stopping the installed copy names the build by commit and waits for the user's yes; a standing approval of automatic installs (a listed decision) covers an approved commit.
    - The board notes keep one line `installed build <commit> · tested build <commit>`, updated at each install.
-   - A fix to session-hosting behaviour (a usage limit, an account or session switch, a resume) is verified with a real session in the separate instance, or the QA report and the message to the user say `not verified live`.
+   - A fix to session-hosting behaviour (a usage limit, an account or session switch, a resume) is verified with a real session in the separate instance, or the verdict file and the message to the user say `not verified live`.
    - The user reports the same bug a second time → collect the live evidence first, the state and log files the installed copy wrote for that session, before the next developer brief.
 
 ## 9. Full removal

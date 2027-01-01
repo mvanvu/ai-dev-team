@@ -56,7 +56,7 @@ UPPER = re.compile(r"[A-Z]")
 LETTER = re.compile(r"[A-Za-z]")
 COMMIT = re.compile(r"[0-9A-Fa-f]{7,40}")
 
-ROLES = "qc|dev|developer|review|reviewer"
+ROLES = "qc|verify|verifier|dev|developer|review|reviewer"
 OF_TASK = re.compile(rf"(?:-(?:{ROLES}|r[0-9]+(?:-(?:{ROLES}))?))?")
 
 # Where a task ID begins that stands as a word of its own, and where it ends.

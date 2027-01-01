@@ -6,8 +6,7 @@ A Claude Code plugin that turns a session into a small software team. You ask in
 |---|---|
 | leader (the main session) | plans with you, keeps the task board, briefs the agents, reports |
 | `developer` | builds each task test-first; writes the UI spec; applies fixes |
-| `reviewer` | read-only review of each task; threat models and audits |
-| `qc` | proves the acceptance criteria with evidence; tests the UI; signs off |
+| `verifier` | reviews each task's diff, then proves its criteria with evidence on the running build; threat models, audits, sign-off |
 
 ## Install
 
@@ -70,7 +69,7 @@ ai-dev-team update              # update the plugin and this launcher
 
 ## Where things live
 
-- `.ai-dev-team/` in your repo: profile, spec, plan, task board, notes and QC reports. Commit it with the work.
+- `.ai-dev-team/` in your repo: profile, spec, plan, task board, notes and verdicts. Commit it with the work.
 - `.ai-dev-team/memory/` in your repo: what sessions remember. In every session, plain `claude` ones included, the guard keeps memory there, never outside the project or in `.claude/memory/`. Commit it with the work and import it in the project's `CLAUDE.md` (`@.ai-dev-team/memory/MEMORY.md`), so another machine carries on from a clone.
 - `.ai-dev-team/local.md`: per-machine settings, such as how many agents may run at once. `leader_guard: off` there turns the guard off.
 - The leader guard (`tools/team_tool/guard/`, run as `bin/run guard`) keeps a run safe: the leader does not edit code itself, a task's checks are prepared while it is built, findings are fixed in their own task, agents do not discard each other's work or leave tabs open in the team's browser, checks in your own Chrome share one tab per task, no command prints secrets, environments or process arguments, heavy runs do not start side by side outside the shared queue and are not held for a quiet machine or another session's measuring, and no tool call touches your account logins. In every session, plain `claude` ones included, a second hook (`bin/run guard mask`) replaces tokens in tool output by `<masked:KIND>` before Claude sees them, and an edit or shell write that would put such a marker into a file that is no Markdown is refused, as the real value would be lost. Both stay on with `leader_guard: off`. Claude Code does not let the hook change the output of a failed command.
@@ -82,7 +81,7 @@ The plugin installs no other plugin. When [superpowers](https://github.com/obra/
 ## For plugin developers
 
 ```
-agents/                  developer, reviewer, qc
+agents/                  developer, verifier
 skills/dev-team/         the leader (orchestrator) and its references
 skills/<skill>/          role procedures and scripts
 hooks/                   leader guard, output mask and the hooks module

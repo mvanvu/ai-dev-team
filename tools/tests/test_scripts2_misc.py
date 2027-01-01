@@ -15,7 +15,7 @@ class CleanAndCost(Case):
         state = os.path.join(self.t, ".ai-dev-team")
         ws = os.path.join(state, "workspace")
         names = [
-            "T1", "T1-qc", "T1-dev", "T1-developer", "T1-review", "T1-reviewer", "T1-r2", "T1-r12-qc", "T10", "T1-3",
+            "T1", "T1-qc", "T1-verify", "T1-verifier", "T1-dev", "T1-developer", "T1-review", "T1-reviewer", "T1-r2", "T1-r12-qc", "T10", "T1-3",
             "T1-r", "T1-rx", "T1-r2-x", "T1-r2-qc-2", "T1-", "T1x", "T1_b", "AT1", "t1",
         ]
         artifacts = os.path.join(ws, "qa-artifacts")
@@ -25,7 +25,7 @@ class CleanAndCost(Case):
         cleaned = self.script("rule-checks.sh", ["clean-task", ws, "T1"])
         out = out_of(cleaned)
         of_clean_task = [n for n in names if not os.path.exists(os.path.join(artifacts, n, "target"))]
-        self.assertEqual(len(of_clean_task), 8, out)
+        self.assertEqual(len(of_clean_task), 10, out)
         closed = self.script("rule-checks.sh", ["prune-archives", state, "--close", "all"])
         of_close = [n for n in names if not os.path.exists(os.path.join(artifacts, n))]
         self.assertEqual(of_close, of_clean_task, out_of(closed) + err_of(closed))
@@ -92,7 +92,7 @@ class ReviewGroups(Case):
         self.put_kb(".ai-dev-team/workspace/05_review_T1.md", 900)
         so = self.review_groups("HEAD")
         self.assertTrue(so.startswith("review-groups: 1 group") and "[" not in so, so)
-        self.assertIn("\ncost: an estimate of 0.4M input-equivalent tokens per dimension (1 reviewer)", so)
+        self.assertIn("\ncost: an estimate of 0.4M input-equivalent tokens per dimension (1 verifier)", so)
 
         self.put_kb("server/users/api.rs", 120)
         self.put_kb("web/orders/list.ts", 100)
@@ -106,7 +106,7 @@ class ReviewGroups(Case):
         so = self.review_groups("HEAD")
         self.assertEqual(len(groups(so)), 12, so)
         self.assertNotIn("WARNING", so)
-        self.assertIn("\ncost: an estimate of 5.0M input-equivalent tokens per dimension (12 reviewers)", so)
+        self.assertIn("\ncost: an estimate of 5.0M input-equivalent tokens per dimension (12 verifiers)", so)
         for i in range(12):
             self.put_kb("lib/n%d/a.rs" % i, 150)
         so = self.review_groups("HEAD")
@@ -180,6 +180,77 @@ class ReviewGroups(Case):
         self.commit("step")
         so = run()
         self.assertTrue(so.startswith("review-groups: 1 group") and "WARNING" in so, so)
+
+
+class VerdictGate(Case):
+    HEAD = "## Parts\n| Part | Files | Criteria | State |\n|---|---|---|---|\n"
+    TAIL = ("\n## Files read\n| File | Status |\n|---|---|\n| src/a.ts | read |\n## Rule check\n| a | b |\n")
+
+    def gate(self, text, role="verifier", name="05_verify_T1.md"):
+        path = os.path.join(self.t, name)
+        put(path, text)
+        got = self.script("rule-checks.sh", ["verdict-gate", role, path])
+        return got.returncode, out_of(got)
+
+    def verdict(self, *states, tail="", final="APPROVED T1"):
+        rows = "".join(f"| p{n} | `a\\|b.ts` | AC-{n} | {state} |\n" for n, state in enumerate(states))
+        return self.HEAD + rows + self.TAIL + tail + final + "\n"
+
+    def test_an_approval_has_every_part_passed(self):
+        self.assertEqual(self.gate(self.verdict("passed", "`passed`"))[0], 0)
+        for state in ("review", "testing", "fix"):
+            with self.subTest(state):
+                code, out = self.gate(self.verdict("passed", state))
+                self.assertEqual(code, 1)
+                self.assertIn(f"part(s) not passed: p1 ({state})", out)
+                for final in ("CHANGES_REQUESTED T1", "BLOCKED T1: disk"):
+                    self.assertEqual(self.gate(self.verdict("passed", state, final=final))[0], 0)
+        for states in ((), ("done",), ("",)):
+            with self.subTest(states):
+                self.assertEqual(self.gate(self.verdict(*states))[0], 1)
+        self.assertEqual(self.gate(self.verdict("passed").replace("State", "Result"))[0], 1)
+        self.assertEqual(self.gate(self.verdict("passed").replace("## Parts", "## Groups"))[0], 1)
+
+    def test_what_the_two_old_forms_check_stays(self):
+        good = self.verdict("passed")
+        for label, text in (
+            ("no rule check", good.replace("## Rule check", "## Rules")),
+            ("no files read", good.replace("| src/a.ts | read |\n", "")),
+            ("an open major", self.verdict("passed", tail="[major] src/a.ts:3 \u2014 x\n")),
+            ("an open major in a table", self.verdict("passed", tail="| major | src/a.ts:3 | not fixed |\n")),
+            ("the mark in the text", self.verdict("passed", tail="[major] src/a.ts:3 - the label [fixed] is lost\n")),
+            ("a fixed between bars in the text", self.verdict("passed", tail="[major] src/a.ts:3 - a | fixed | b\n")),
+            ("the mark in the text of a cell", self.verdict("passed", tail="| major | the label [fixed] is lost |\n")),
+            ("the mark before the severity", self.verdict("passed", tail="- [fixed] x\n- [major] src/a.ts:3 - x\n")),
+            ("an approval that names the old verdict", self.verdict(
+                "passed", "fix", final="APPROVED T1 (round 1 was CHANGES_REQUESTED)")),
+            ("the same beside an open major", self.verdict(
+                "passed", tail="[major] src/a.ts:3 - x\n", final="**APPROVED T1**, the CHANGES_REQUESTED is settled")),
+            ("not run", self.verdict("passed", tail="AC-2 not run: no device\n")),
+            ("no verdict", self.verdict("passed", final="")),
+            ("an interim list", self.verdict("passed", "fix", final="PARTS T1: 1 fix, 0 testing")),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.gate(text)[0], 1)
+        for tail in ("[minor] src/a.ts:3 \u2014 x\n", "[major] [fixed] src/a.ts:3 \u2014 x\n",
+                     "- **[major]** [fixed] src/a.ts:3 - x\n", "**[major] [fixed]** src/a.ts:3 - x\n",
+                     "- major [fixed] src/a.ts:3 - x\n", "| major | src/a.ts:3 | `[fixed]` |\n",
+                     "| major | src/a.ts:3 | fixed |\n", "CHANGES_REQUESTED T1\n\n- BLOCKED-STEP: none\n"):
+            with self.subTest(tail):
+                self.assertEqual(self.gate(self.verdict("passed", tail=tail))[0], 0)
+        for final in ("CHANGES_REQUESTED T1", "CHANGES_REQUESTED T1, APPROVED only p0", "BLOCKED T1, was APPROVED"):
+            with self.subTest(final):
+                self.assertEqual(self.gate(self.verdict("fix", tail="APPROVED T1\n", final=final))[0], 0)
+
+    def test_a_sign_off_has_no_parts_and_the_old_files_keep_their_forms(self):
+        report = "## Rule check\n| a | b |\nAPPROVED\n"
+        self.assertEqual(self.gate(report, name="05_sign-off.md")[0], 0)
+        self.assertEqual(self.gate(report + "flow 3 not driven\n", name="05_sign-off.md")[0], 1)
+        self.assertEqual(self.gate(report)[0], 1)
+        self.assertEqual(self.gate("## Rule check\n| a | b |\nQC_PASS\n", "qc", "05_qc_report.md")[0], 0)
+        self.assertEqual(self.gate("## Rule check\n| a | b |\nQC_PASS\nnot run\n", "qc", "05_qc_T1.md")[0], 1)
+        self.assertEqual(self.gate("APPROVED\n" + self.TAIL, "reviewer", "05_review_T1.md")[0], 0)
+        self.assertEqual(self.gate("x", "tester")[0], 64)
 
 
 class FinalReview(unittest.TestCase):

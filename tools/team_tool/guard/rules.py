@@ -6,6 +6,7 @@ Paths are in the `/` form on every system.
 import os
 import re
 import shutil
+from collections import namedtuple
 from posixpath import basename, dirname
 
 from . import rt, shell
@@ -14,7 +15,7 @@ from .rt import Fail, Re, str_or
 from .session import (
     ARCHIVE_STAMP, CONTEXT_PREFIX, DEVELOPER,
     DRAIN_REASON, HANGUP_PREFIX, HOTFIX_PREFIX, RECENT, RESUME_AGENTS, TEAM_NOTE_OFF, TEAM_PREFIX,
-    agent_brief, agent_past_limit, archive_settle, checkpoint_armed, dev_team_prompt,
+    agent_past_limit, agent_start, archive_settle, checkpoint_armed, dev_team_prompt,
     drain_denied, end_clean_ran, final_text, handoff_nudge, hangup_carry, hangup_prompt, hangup_state,
     hotfix_active, in_workflow_run, join_names, launcher_handoff, launcher_prompt, leader_transcript, leading_run,
     prompt_check, read_optional, report_events, running_agents, running_work, session, session_began, since_final, spawned_agents,
@@ -309,11 +310,11 @@ ACCOUNTS_REASON = (
     "/ai-dev-team:account in the session, `ai-dev-team login|list|remove` in a terminal.")
 TEAM_OFF_REASON = (
     "ai-dev-team guard: the user turned the team off in this session with /ai-dev-team:off, so the dev-team skill "
-    "and the team agents (ai-dev-team:developer, reviewer, qc) are not used. Do the work directly, or tell the user "
+    "and the team agents (ai-dev-team:developer, verifier) are not used. Do the work directly, or tell the user "
     "that /ai-dev-team:on brings the team back.")
 TEAM_DEFAULT_OFF_REASON = (
     "ai-dev-team guard: the team is off in a session started with plain `claude`, so the dev-team skill and the team "
-    "agents (ai-dev-team:developer, reviewer, qc) are not used. Do the work directly, or tell the user that "
+    "agents (ai-dev-team:developer, verifier) are not used. Do the work directly, or tell the user that "
     "/ai-dev-team:on (or starting the session with the `ai-dev-team` launcher) turns the team on.")
 MARKER_REASON = (
     "ai-dev-team guard: the hotfix marker is set only by the user's own prompt (the word `hotfix`); no tool call may "
@@ -906,11 +907,11 @@ def user_chrome_start(data, root):
     return None
 
 
-QC_WRITE_REASON = (
-    "ai-dev-team guard (BASE-50): a verifier adds, edits or removes no project file while another team agent works "
-    "on the tree ({others}). Put the harness under $TEAM_WS/qa-artifacts/<task>/, run a check that needs code inside "
-    "the project after the review verdict or in your own copy of the tree, and hand a test worth keeping to the "
-    "leader as a proposed file in your report.")
+VERIFIER_WRITE_REASON = (
+    "ai-dev-team guard (BASE-50): a verifier adds, edits or removes no project file while a developer, or a "
+    "reviewer of an older run, works on the tree ({others}). Put the harness under $TEAM_WS/qa-artifacts/<task>/, run "
+    "a check that needs code inside the project after the review verdict or in your own copy of the tree, and hand a "
+    "test worth keeping to the leader as a proposed file in your report.")
 
 SUBAGENT_REASON = (
     "ai-dev-team guard (BASE-18): a team agent starts no agents of its own (Agent, Workflow): only the leader "
@@ -918,9 +919,10 @@ SUBAGENT_REASON = (
     "report to the leader which parts could run in parallel and stop there.")
 
 
-def qc_write_denied(data, root):
-    """The other agents' types when a qc agent edits a project file while a reviewer or developer runs, else None."""
-    if str(data.get("agent_type") or "").rpartition(":")[2] != "qc":
+def verifier_write_denied(data, root):
+    """The other agents' types when a verifier edits a project file while a developer, or a reviewer of an older run,
+    runs."""
+    if role(data.get("agent_type")) not in ("verifier", "qc"):
         return None
     target = edited_path(data)
     if not target:
@@ -933,7 +935,7 @@ def qc_write_denied(data, root):
     if not transcript.endswith(".jsonl"):
         transcript += ".jsonl"
     kinds = {str(agent.meta.get("agentType") or "") for agent in running_agents(transcript)}
-    return ", ".join(sorted(kinds & {"ai-dev-team:reviewer", "ai-dev-team:developer"})) or None
+    return ", ".join(sorted(kind for kind in kinds if role(kind) in ("developer", "reviewer"))) or None
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -990,7 +992,7 @@ USER_WORDS_REASON = (
     "per unclear point with the readings you see as options (a team agent reports the point to the leader instead), "
     'then write the line in plain English. Literals stay quoted after the word naming them (on-screen text "…", '
     'error message "…") or in backticks; captured output goes between a ```output line and a ``` line of a '
-    "developer, review or QC note, unless the user typed it in this session or the note says the user said it; a "
+    "developer or verifier note, unless the user typed it in this session or the note says the user said it; a "
     "text of the product passes in quotes as the project's language files hold it (a file under a `locales`, `lang`, "
     "`i18n` or `l10n` folder, or named so). While the user is away, that part waits as `blocked: needs user` on the "
     "board and other work goes on.")
@@ -1751,12 +1753,11 @@ def late_row(data, root):
     return None
 
 
-PREPARE_QC_REASON = (
-    "ai-dev-team leader guard (dev-team Phase 4 step 1, COST-19): {built} no qc spawned, so the check set would only "
-    "be written once the code is done. In this turn, for {each}: spawn the qc in prepare mode (description `Prepare "
-    "QC {first}`), or write why not as a board note: `- HH:MM {first} single-verifier: <reason>`, `- HH:MM {first} "
-    "no qc slot: <reason>` or, for a qc of an earlier session, `- HH:MM {first} qc already prepared`. Asked once per "
-    "task.")
+PREPARE_REASON = (
+    "ai-dev-team leader guard (dev-team Phase 4 step 1, COST-19): {built} no verifier spawned, so the check set would "
+    "only be written once the code is done. In this turn, for {each}: spawn the verifier in Prepare mode (description "
+    "and first words of the brief `Prepare {first}`), or write why not as a board note: `- HH:MM {first} no prepare: "
+    "<reason>`, for one of an earlier session `- HH:MM {first} verifier already prepared`. Asked once per task.")
 OTHER_MODE = Re(
     r"\b(fix\w*|quick[ -]?pass|escalat\w*|rounds?|finish\w*|env|environment|docs?|documentation|design|wireframes?"
     r"|merg\w*|conflicts?|re-?baseline|bug|hotfix|rework)\b", 'I')
@@ -1764,17 +1765,16 @@ OTHER_MODE_BRIEF = Re(
     r"\bmode\b\W{0,6}(fix|quick[ -]?pass|escalation|finish|env|ui design|bug|environment|docs?)\b"
     r"|\b(fix|quick[ -]?pass|escalation|finish|env|ui design|bug|environment|docs?)\W{1,4}(mode\b|task\b|T-?\d)", 'I')
 SINGLE_VERIFIER = Re(r"(?<!not )(?<!no )(?<!not a )\bsingle[- ]verifier\b", 'I')
-NO_QC_SLOT = Re(r"\bno qc slot\b", 'I')
+NO_PREPARE = Re(r"\bno qc slot\b|\bno prepare\s*:\s*\w", 'I')
 LIGHT_ROUTE = Re(r"\broute(?=\W*:)\W+((small change|layout complaint)\W+)?light\b", "I")
 TASK_SHAPED = Re(r"\b[A-Z]{1,8}-?\d")
 NOT_YET = Re(r"\b(not|never|to be|will be)\s+(yet\s+|be\s+)?(prepar|spawn|start|resum|runn)\w*", 'I')
-QC_PREPARED = Re(r"\b(PREPARED|PLAN_READY)\b")
-QC_WORD = Re(r"\bqc\b", 'I')
-QC_SURE = Re(r"\b(prepar\w*|verify\w*|(spawned|started|resumed) at \d\d?:\d\d)\b", 'I')
-QC_AT_WORK = Re(r"\b(spawn\w*|resum\w*|start\w*|running|runs)\b", 'I')
-QC_LATER = Re(r"\b(not|no|never|later|after|waits?|until|once|queued|pending|at|when|gets)\b", 'I')
+CHECK_PREPARED = Re(r"\b(PREPARED|PLAN_READY)\b")
+VERIFIER_WORD = Re(r"\b(?:verifier|qc)\b", 'I')
+CHECK_SURE = Re(r"\b(prepar\w*|verify\w*|(spawned|started|resumed) at \d\d?:\d\d)\b", 'I')
+CHECK_AT_WORK = Re(r"\b(spawn\w*|resum\w*|start\w*|running|runs)\b", 'I')
+CHECK_LATER = Re(r"\b(not|no|never|later|after|waits?|until|once|queued|pending|at|when|gets)\b", 'I')
 SPAWNED = Re(r"\bspawned\b", 'I')
-SIGN_OFF = Re(r"\bsign[- ]?off\b", 'I')
 MAX_VERIFIERS = Re(r"^max_verifiers:\s*(\d+)", 'M')
 
 
@@ -1783,8 +1783,8 @@ def light_route(note, rows):
     return bool(LIGHT_ROUTE.search(note)) and not named_tasks(note, rows) and not TASK_SHAPED.search(note)
 
 
-def qc_accounted(root, task, rows, notes):
-    """Whether the run's files say that `task` has its qc or gets none beside the developer.
+def prepare_accounted(root, task, rows, notes):
+    """Whether the run's files say that `task` has its verifier or gets none beside the developer.
 
     They say it by the check set in its folder (a brief there is the leader's), its row, the route note of a light-tier
     run, or a note that names it. A row of the leftover batch gets none.
@@ -1804,16 +1804,16 @@ def qc_accounted(root, task, rows, notes):
             return True
         if task not in named_tasks(note, rows):
             continue
-        if SINGLE_VERIFIER.search(note) or NO_QC_SLOT.search(note):
+        if SINGLE_VERIFIER.search(note) or NO_PREPARE.search(note):
             return True
         note = NOT_YET.sub("", note)
-        if QC_PREPARED.search(note):
+        if CHECK_PREPARED.search(note):
             return True
         spawned = SPAWNED.search(note)
         for clause in re.split(r"[.;,|\u2014]", note):
-            if QC_WORD.search(clause) and (
-                    QC_SURE.search(clause)
-                    or ((spawned or QC_AT_WORK.search(clause)) and not QC_LATER.search(clause))):
+            if VERIFIER_WORD.search(clause) and (
+                    CHECK_SURE.search(clause)
+                    or ((spawned or CHECK_AT_WORK.search(clause)) and not CHECK_LATER.search(clause))):
                 return True
     return False
 
@@ -1836,8 +1836,8 @@ def may_spawn(data, running):
     return not any(agent.meta.get("type") == "workflow" for agent in running) and drain_denied(data) is None
 
 
-def tasks_without_qc(data, root, transcript, running):
-    """The tasks a running developer builds for the first time while no qc was spawned for them.
+def tasks_without_prepare(data, root, transcript, running):
+    """The tasks a running developer builds for the first time while no verifier was spawned for them.
 
     At most as many as verifiers may still start. Whatever does not tell its task or mode for sure counts as fine, as
     does a turn that hands off, reports, or could not spawn.
@@ -1853,40 +1853,45 @@ def tasks_without_qc(data, root, transcript, running):
         description = str(agent.meta.get("description") or "")
         named = named_tasks(description, rows)
         if (len(named) != 1 or "qc:" + named[0] in asked or OTHER_MODE.search(description)
-                or OTHER_MODE_BRIEF.search(agent_brief(agent.log)[:600])):
+                or OTHER_MODE_BRIEF.search(agent_start(agent.log)[1][:600])):
             continue
         task = named[0]
         if (all(row.open for row in rows if row.id == task) and task not in tasks
-                and not qc_accounted(root, task, rows, notes)):
+                and not prepare_accounted(root, task, rows, notes)):
             tasks.append(task)
     if not tasks:
         return []
-    for description, log in spawned_agents(transcript, "ai-dev-team:qc"):
-        named = named_tasks(description, rows) or named_tasks(agent_brief(log), rows)
-        if not named and not SIGN_OFF.search(description):
-            return []
-        tasks = [task for task in tasks if task not in named]
+    for agent in agents_by_task(transcript, rows):
+        if role(agent.kind) not in ("verifier", "qc"):
+            continue
+        for turn in agent.turns:
+            if turn.mode not in NO_CHECK_SET:
+                if not turn.tasks:
+                    return []
+                tasks = [task for task in tasks if task not in turn.tasks]
     order = [row.id for row in rows]
     return sorted(tasks, key=order.index)[:free_verifiers(root, running)]
 
 
-def prepare_qc_missing(data, root, transcript, running):
+def prepare_missing(data, root, transcript, running):
     """The send-back for those tasks, once per task, or None."""
-    asked = [task for task in tasks_without_qc(data, root, transcript, running) if may_block(data, "qc:" + task, 1)]
+    asked = [task for task in tasks_without_prepare(data, root, transcript, running)
+             if may_block(data, "qc:" + task, 1)]
     if not asked:
         return None
     if len(asked) == 1:
         built, each = asked[0] + " is being built and has", "it"
     else:
         built, each = ", ".join(asked) + " are being built and have", "each of these tasks"
-    return PREPARE_QC_REASON.format(built=built, each=each, first=asked[0])
+    return PREPARE_REASON.format(built=built, each=each, first=asked[0])
 
 
 REVIEW_REASON = (
-    "ai-dev-team leader guard (dev-team Phase 4 step 2): {tasks} passed the DONE gate and {lack} for this round, with "
-    "a verifier slot free. Start the verifiers of {tasks} now, in this turn; a finished row is not held for a sibling "
-    "row or the other half of its job. When it does have to wait, write why as a board note: `- HH:MM {first} review "
-    "waits: <reason>`. Asked once per task and round.")
+    "ai-dev-team leader guard (dev-team Phase 4 step 2): {tasks} passed the DONE gate and no verifier was started or "
+    "resumed for this round, with a verifier slot free. Now, in this turn, for {tasks}: send its verifier `Verify "
+    "{first}`, after a fix `Re-check {first}`, or spawn one. A finished row is "
+    "not held for a sibling row or the other half of its job. When it does have to wait, write why as a board note: "
+    "`- HH:MM {first} review waits: <reason>`. Asked once per task and round.")
 GATE = Re(r"\bDONE gate\b([^.;|]{0,60}?)(?:\b(?:ok|passed|accepted)\b|[\u2713\u2714\u2705])", 'I')
 GATE_ROUND = Re(r"fix|round|and|[\w-]*\d[\w-]*", 'I')
 SENTENCE_END = Re(r"[.;](?:\s|$)|\|")
@@ -1897,8 +1902,12 @@ HELD = Re(r"(?<!longer )(?<!not )\bblocked\b|\bon hold\b|\bpaused\b|^(?!.*\bafte
 OUTWARD = Re(r"\b(?:push|commit|merge|deploy|install|release)\w* (?:of\b|(?:is )?held\b|[a-z]+-?\d)", 'I')
 REVIEW_WORD = Re(r"\b(?:review\w*|re-?check\w*)\b", 'I')
 VERIFY = Re(r"\bverify\b", 'I')
-VERIFY_BRIEF = Re(r"\bverify\b(?:\W{1,4}[A-Z]+-?\d[\w-]*)?\W{1,4}mode\b|\bmode\b\W{0,6}verify\b", 'I')
-PREPARE = Re(r"\bprepar\w*", 'I')
+# the modes a brief or a message opens with; the first word tells it, as in `Prepare verifier T<id>`
+MODE = Re(r"\b(?:(prepar|plan[ _-](?:review|pass|fail)|threat[ -]model|final[ -]review|full[ -]audit|sign[ -]?off)\w*"
+          r"|(?:verify|re-?check|review|qc)\b)", 'I')
+OPENING = Re(r"[\W_]*(?:mode\W+)?(.*)", "IS")
+# the modes that neither write a task's check set nor verify its code
+NO_CHECK_SET = ("plan", "threat", "final", "full", "sign")
 DOCS_ONLY = Re(r"\bdocs?[ -]only\b", 'I')
 # in a row: not negated, and not one part of the task
 ROW_DOCS_ONLY = Re(
@@ -2027,33 +2036,92 @@ def gate_time(notes, at, began):
     return None if any((written(note) or time) < time - 600 for note in notes[at + 1:]) else time
 
 
+TEAM = "ai-dev-team:"
+
+
+def role(kind):
+    """`verifier` for `ai-dev-team:verifier` and a plain `verifier`; an agent of another plugin keeps its full name."""
+    kind = str(kind or "")
+    return kind[len(TEAM):] if kind.startswith(TEAM) else kind
+
+
+def mode_of(text, description=""):
+    """`prepar` or one of NO_CHECK_SET for an agent that verifies no code yet, else '': by the first words of its brief
+    or message, or by the description of its spawn."""
+    found = MODE.match(OPENING.match(text)[1]) or MODE.search(description)
+    return re.match("[a-z]*", (found[1] or "").lower())[0] if found else ""
+
+
+# one stretch of an agent's work, from its spawn or a message of the leader to its next end
+Turn = namedtuple("Turn", "at mode tasks")
+# `seen` is the last sign of work: its last line, or a message about its work the leader sent it since
+Agent = namedtuple("Agent", "kind description log seen tasks turns")
+PLAN_VERDICT = Re(r"\bplan[ _-](?:pass|fail)", 'I')
+# what may stand between the mode a message opens with and the task it is for
+ADDRESS = Re(r"(?:[\s*`_:-]|\b(?:the|tasks?|fix(?:es)?|parts?|commit|code|batch|of|for|in|qc|review|verifier"
+             r"|round \d+)\b)*", 'I')
+# after a task: a sentence about that task, not an address
+TOLD_OF = Re(r"[\s*`]*\b(?:is|are|was|were|has|have|will|waits?|stays?|goes|comes)\b", 'I')
+
+
+def addressed_tasks(text, rows):
+    """The tasks a message that opens with a mode is for: those named right after it, else none."""
+    text = CLOSED_BRACKET.sub(" ", OPENING.match(text)[1])
+    mode, words = MODE.match(text), list(task_words(text, rows))
+    if not mode or not words or not ADDRESS.fullmatch(text[mode.end():words[0][1]]):
+        return []
+    tasks = own_tasks(text[mode.end():], rows)
+    if TOLD_OF.match(text, words[len(tasks) - 1][2]):
+        return tasks[:1] if len(tasks) > 1 else []
+    return tasks
+
+
+def message_turn(at, text, tasks, rows):
+    """The turn a message starts in an agent that has `tasks`, or None when it changes nothing in its work: a verdict on
+    its test plan, or word of other tasks only."""
+    opens = MODE.match(OPENING.match(text)[1])
+    if PLAN_VERDICT.match(opens[0]) if opens else PLAN_VERDICT.search(text):
+        return None
+    named = named_tasks(text, rows)
+    if not opens and named and tasks and not set(named) & set(tasks):
+        return None
+    return Turn(at, mode_of(text), addressed_tasks(text, rows) or tasks)
+
+
 def agents_by_task(transcript, rows):
-    """(kind, description, brief, tasks, transcript, time of its last sign of work) of every developer and verifier: its
-    last line, or a message the leader sent it since."""
+    """Every developer, verifier and general agent of this session, with the tasks its spawn names."""
     if not rt.isdir(rt.join(transcript[:-6], "subagents")):
         return []
-    sent = {}
+    sent, names = {}, {}
 
     def message(block, at):
+        told = rt.or_dict(block.get("input"))
         if block.get("name") == "SendMessage":
-            sent[rt.or_dict(block.get("input")).get("to")] = at or 0
+            sent.setdefault(str(told.get("to")), []).append((at or 0, str(told.get("message") or "")[:600]))
+        elif block.get("name") == "Agent" and told.get("name"):
+            names[block.get("id")] = str(told["name"])
         return False
 
-    report_events(transcript, ['"SendMessage"'], message)
+    report_events(transcript, ['"SendMessage"', '"Agent"'], message)
     found = []
-    for kind in (DEVELOPER, "ai-dev-team:reviewer", "ai-dev-team:qc", "general-purpose"):
-        for description, log in spawned_agents(transcript, kind):
-            brief = agent_brief(log)[:600]
-            named = (own_tasks if kind == DEVELOPER else built_tasks)(description, rows) or named_tasks(brief, rows)
-            seen = max(rt.getmtime(log), sent.get(basename(log)[len("agent-"):-len(".jsonl")], 0))
-            found.append((kind, description, brief, named, log, seen))
+    for kind, description, log, spawn in spawned_agents(transcript):
+        if role(kind) not in ("developer", "verifier", "reviewer", "qc", "general-purpose"):
+            continue
+        began, brief = agent_start(log)
+        brief = brief[:600]
+        tasks = ((own_tasks if kind == DEVELOPER else built_tasks)(description, rows)
+                 or addressed_tasks(brief, rows) or named_tasks(brief, rows))
+        told = sent.get(basename(log)[len("agent-"):-len(".jsonl")], []) + sent.get(names.get(spawn, spawn), [])
+        turns = [turn for at, text in sorted(told) for turn in [message_turn(at, text, tasks, rows)] if turn]
+        seen = max([rt.getmtime(log) if os.path.exists(log) else 0, *(turn.at for turn in turns)])
+        turns.insert(0, Turn(seen if began is None else began, mode_of(brief, description), tasks))
+        found.append(Agent(kind, description, log, seen, tasks, turns))
     return found
 
 
 def tasks_without_review(data, root, transcript, running):
-    """(task, round, whether one qc verifies it) of the rows whose DONE gate this session passed and that none of its
-    agents reviews in this round; at most as many as verifiers may still start. Whatever is not sure counts as reviewed.
-    """
+    """(task, round) of the rows whose DONE gate this session passed and that none of its agents verifies in this round;
+    at most as many as verifiers may still start. Whatever is not sure counts as verified."""
     slots = free_verifiers(root, running)
     if not slots or hands_over(data, transcript) or not may_spawn(data, running):
         return []
@@ -2081,46 +2149,49 @@ def tasks_without_review(data, root, transcript, running):
                 or any(review_waits(task, note, rows) for note in notes[passed[-1] if turn > 1 else 0:])
                 or says_docs_only(task, [notes[at] for at in on_it], rows)):
             continue
-        own = [row.line] + [notes[at] for at in on_it]
-        single = any(SINGLE_VERIFIER.search(text) or LIGHT_ROUTE.search(text) for text in own) or any(
-            light_route(note, rows) for note in notes)
         if agents is None:
             agents = agents_by_task(transcript, rows)
-        if not reviewed(task, single, start, agents, [agent.log for agent in running]):
-            missing.append((task, turn, single))
+        if not reviewed(task, start, agents, [agent.log for agent in running]):
+            missing.append((task, turn))
     return missing[:slots]
 
 
-def reviewed(task, single, start, agents, running):
-    """Whether an agent of this session reviews `task`, or did since `start`, or a developer works on it.
+def verifies(kind, mode):
+    """Whether the work of an agent in this mode counts as a check of the code. Of the agents of a run that began before
+    the verifier all but a qc that prepares count, whose modes their briefs did not fix."""
+    return not mode if kind == "verifier" else kind != "qc" or mode != "prepar"
+
+
+def reviewed(task, start, agents, running):
+    """Whether an agent of this session verifies `task`, or did since `start`, or a developer works on it.
 
     The round starts with the developer's last sign of work when that is before the gate note, which may come late or
-    say the gate again."""
-    start = min(start, max((seen for kind, _, _, tasks, _, seen in agents if kind == DEVELOPER and task in tasks),
+    say the gate again. A verifier that runs is at work on what it was last told of the task, whatever list it sent
+    meanwhile; one that ended counts when its spawn or a message to it came in this round, so that the end of its run
+    on the parts before a fix is no verdict on the fix."""
+    start = min(start, max((agent.seen for agent in agents if agent.kind == DEVELOPER and task in agent.tasks),
                            default=start))
-    for kind, description, brief, tasks, log, seen in agents:
-        if tasks and task not in tasks or log not in running and seen < start:
-            continue
-        if kind == DEVELOPER:
-            if tasks and log in running:
+    for agent in agents:
+        kind, at_work = role(agent.kind), agent.log in running
+        if kind == "developer":
+            if at_work and task in agent.tasks:
                 return True
-        elif (kind == "ai-dev-team:reviewer" or VERIFY.search(description)
-              or kind == "general-purpose" and REVIEW_WORD.search(description)
-              or kind == "ai-dev-team:qc" and not PREPARE.search(description)
-              and (single or VERIFY_BRIEF.search(brief))):
+            continue
+        if kind == "general-purpose" and not (VERIFY.search(agent.description) or REVIEW_WORD.search(agent.description)):
+            continue
+        late = kind != "verifier" and agent.seen >= start
+        on_it = [turn for turn in agent.turns if not turn.tasks or task in turn.tasks]
+        turns = [turn for turn in on_it if turn.at >= start or late and turn is agent.turns[-1]]
+        if any(verifies(kind, turn.mode) for turn in turns + on_it[-1:] * at_work):
             return True
     return False
 
 
 def review_missing(data, root, transcript, running):
     """The send-back for those tasks, once per task and round, or None."""
-    asked = [(task, single) for task, turn, single in tasks_without_review(data, root, transcript, running)
+    asked = [task for task, turn in tasks_without_review(data, root, transcript, running)
              if may_block(data, "review:%s:%d" % (task, turn), 1)]
-    if not asked:
-        return None
-    lack = "no qc in Verify mode was" if all(single for _, single in asked) else "no reviewer was"
-    return REVIEW_REASON.format(tasks=", ".join(task for task, _ in asked), lack=lack + " started or resumed",
-                                first=asked[0][0])
+    return REVIEW_REASON.format(tasks=", ".join(asked), first=asked[0]) if asked else None
 
 
 LATE_REASON = (
@@ -2559,8 +2630,8 @@ def final_checks(data, root, transcript, out):
 
 def stop_check(data, out):
     """Stop hook: the leader may not end a turn with agents running and no checkpoint armed, with a task in build
-    whose qc prepares nothing, or with heavy work held for a quiet machine; with or without agents, not with a built
-    task that gets no review or one past its time."""
+    without a verifier that prepares its checks, or with heavy work held for a quiet machine; with or without agents,
+    not with a built task that gets no review or one past its time."""
     transcript = str_or(data.get("transcript_path"), "")
     if not transcript.endswith(".jsonl") or not leading_run(data, True):
         return
@@ -2586,7 +2657,7 @@ def stop_check(data, out):
     # these two have a cap per task, so a stop already sent back cannot loop on them
     checks = [lambda: review_missing(data, root, transcript, agents), lambda: overdue(data, root, transcript)]
     if not again:
-        checks.insert(1, lambda: prepare_qc_missing(data, root, transcript, agents))
+        checks.insert(1, lambda: prepare_missing(data, root, transcript, agents))
     for check in checks:
         try:
             missing = check()
@@ -3071,9 +3142,9 @@ def common_denial(data, root, agent, judged):
             return RETYPE_REASON
         if tool == "Bash" and inline_write_denied(data):
             return WRITE_REASON
-        others = qc_write_denied(data, root) if tool in EDITS + ("NotebookEdit",) else None
+        others = verifier_write_denied(data, root) if tool in EDITS + ("NotebookEdit",) else None
         if others:
-            return QC_WRITE_REASON.format(others=others)
+            return VERIFIER_WRITE_REASON.format(others=others)
     if judged and (tool == "Bash" or tool in EDITS):
         try:
             started = user_chrome_start(data, root)
