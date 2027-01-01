@@ -715,6 +715,13 @@ GIT_LISTS = (["worktree", "list"], ["branch", "--show-current"], ["branch", "--l
 GIT_VALUES = ("-C", "-c", "--git-dir", "--work-tree")
 XARGS_VALUES = ("-n", "-I", "-P", "-L", "-d")
 FIND_ACTS = frozenset(("-delete", "-fprint", "-fprint0", "-fprintf", "-fls"))
+AWK_TEXT = Re(r'"[^"\\]*(?:\\.[^"\\]*)*"', "S")
+AWK_ACTS = Re(r"system\(|\bprintf?\b[^;}\n]{0,400}?(?:>|(?<!\|)\|(?!\|))|\|\s*getline")
+SED_ACTS = Re(r"(?:^|[;{}\n\d$/,!|#])[ \t]*[gpiIemM\d]{0,8}[wW][ \t]+\S")
+SORT_ACTS = Re(r"^(?:-[bcCdfghimMnRrsuVz]*o|--output(?:=|\Z))")
+GIT_ACTS = Re(r"^--output(?:=|\Z)")
+# by program that else only reads: an argument with which it writes a file or runs a command
+ACTS = {"awk": AWK_ACTS, "sed": SED_ACTS, "sort": SORT_ACTS, "git": GIT_ACTS}
 
 
 def _after_options(args, with_value):
@@ -723,6 +730,11 @@ def _after_options(args, with_value):
     while i < len(args) and args[i].startswith("-"):
         i += 2 if args[i] in with_value else 1
     return args[i:]
+
+
+def _acts(name, args):
+    acts = ACTS.get(name)
+    return bool(acts) and any(acts.search(AWK_TEXT.sub('""', arg) if name == "awk" else arg) for arg in args)
 
 
 def _reads(words):
@@ -736,7 +748,7 @@ def _reads(words):
         args = _after_options(args, GIT_VALUES) or [""]
         if args[0] in GIT_NEUTRAL or args[:2] in GIT_LISTS:
             return False
-        return True if args[0] in GIT_READERS else None
+        return True if args[0] in GIT_READERS and not _acts(name, args) else None
     if name == "rule-checks.sh":
         return True if args[:1] == ["board-open"] else None
     if name == "run-heavy.sh":
@@ -746,7 +758,7 @@ def _reads(words):
     if name == "find":
         runs = {basename(run) for arg, run in zip(args, args[1:]) if arg in FIND_RUNS}
         return True if FIND_ACTS.isdisjoint(args) and runs <= READERS else None
-    if name == "awk" and any("system(" in arg for arg in args):
+    if _acts(name, args):
         return None
     return True if name in READERS else False if name in NEUTRAL else None
 

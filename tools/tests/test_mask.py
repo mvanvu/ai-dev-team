@@ -246,6 +246,9 @@ DENIED = {
         "tr '\\0' '\\n' < /proc/12/environ", "ps e", "ps eww -p 12", "ps auxe", "A=1 env", "cat /proc/1/environ | rule-checks.sh mask",
         "env | rule-checks.sh mask", "bash -c env", "cd x; env", "echo \"$(env)\"", "/usr/bin/env",
         "sort < <(env)", "builtin set", "while read l; do echo $l; done < /proc/1/environ", "env | cut -d= -f2",
+        "env | cut -d= -f1", "env | cut -d '=' -f 1 | sort", "env | sed 's/=.*//'", "env | awk -F= '{print $1}'",
+        "printenv | sed 's/=.*//'", "set | grep -o '^[A-Z_]*='", "export -p | cut -d= -f1", "declare -x | sed 's/=.*//'",
+        "env | sort | cut -d= -f1 | head", "{ env; } | cut -d= -f1", "ps eww | cut -d= -f1",
         "env | cut -d= -f1-", "env | sed 's/=.*/x&/'", "{ cat; } < /proc/1/environ",
     ],
     "variable": [
@@ -301,7 +304,8 @@ ALLOWED = [
     'echo \'export GH_TOKEN=$(gh auth token)\' >> "$CLAUDE_ENV_FILE"', '[ -f "$CLAUDE_ENV_FILE" ]', "ls ~/.claude/projects",
     'git commit -m "no call reads ~/.claude/session-env files"', "echo 'unclosed", "case $x in a) ls;; esac",
     "for token in a b; do run \"$token\"; done", "", "f() { ls; }; f",
-    "env | cut -d= -f1", "env | cut -d '=' -f 1 | sort", "env | sed 's/=.*//'", "env | awk -F= '{print $1}'",
+    "compgen -e | grep TOKEN", "env | cut -d= -f1 | wc -l", "env | cut -d= -f1 > /dev/null", "env A=b cut -d= -f1 f",
+    "cut -d= -f1 .env.example", "awk -F= '{print $1}' names.txt",
     "ps aux | awk '{print $2}'", "ps aux | grep vite | awk '/node/ {print $2, $3}' | sort", "declare -a", "declare -A",
     "cat <<'EOF'\n$GH_TOKEN\nEOF", "cat > f <<EOF\n$GH_TOKEN\nEOF", "cat <<EOF\n${#GH_TOKEN} $HOME \\$GH_TOKEN\nEOF",
     "cat ~/.claude/*.json", "cat ~/.claude/plugins/*/a", "cd ~/.claude && cat settings.json", "cat session-env/a", "watch ls",
@@ -333,6 +337,8 @@ class LeakTest(gs.GuardCase):
                         "PASSWORD=plainword; echo $PASSWORD", "P=plainword; pgrep -af $P"):
             self.assertNotIn(TOKEN, text(command))
             self.assertNotIn("plainword", text(command))
+        names = text("env | cut -d= -f1")
+        self.assertTrue("`compgen -e`" in names and "several lines" in names, names)
         for kind in leaks.KINDS:
             shown = leaks.leak_reason((kind, "x"), "/p")
             self.assertIn("BASE-21", shown)

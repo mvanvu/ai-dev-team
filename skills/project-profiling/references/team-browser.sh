@@ -289,6 +289,8 @@ case "${1:-}" in
     # one watcher per profile: a second start that raced this one leaves
     if watcher_alive && [ "$(cat "$watchpid" 2>/dev/null)" != "$$" ]; then exit 0; fi
     echo $$ >"$watchpid"
+    # stop ends this shell alone: without the trap its sleep outlives it, and a foreground one would hold the trap back
+    trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM
     fails=0 last="" seen=$(date +%s)
     while [ -n "$(browser_pid)" ]; do
       now=$(date +%s)
@@ -310,7 +312,7 @@ case "${1:-}" in
           kill_profile; break
         fi
       fi
-      sleep "$poll"
+      sleep "$poll" & wait $!
     done
     [ "$(cat "$watchpid" 2>/dev/null)" != "$$" ] || rm -f "$watchpid"
     exit 0 ;;

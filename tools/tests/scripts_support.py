@@ -12,6 +12,7 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -334,18 +335,19 @@ def web_server(header, body):
     return serve(lambda _: answer("200 OK\r\n" + header, body))
 
 
+# waits until it is killed, in one process: a shell's `sleep` would outlive the shell
+IDLE = (sys.executable, "-c", "import signal; signal.pause()")
+
+
 def fake_browser(tools, key, answering):
-    """A stand-in browser: a shell loop whose arguments carry the profile flag as Chrome's do, and, when it answers,
+    """A stand-in browser: an idle process whose arguments carry the profile flag as Chrome's do, and, when it answers,
     a DevTools endpoint served by this test. The caller kills and reaps it."""
     profile = Path(tools) / "chrome-profiles" / key
     profile.mkdir(parents=True, exist_ok=True)
     if answering:
         port, _ = web_server("Content-Type: application/json", "[]")
         write(profile / "DevToolsActivePort", "%d\n/devtools/browser/x\n" % port)
-    # a loop, not one command: a shell would exec a lone `sleep` and drop the flag from the process's arguments
-    return subprocess.Popen(
-        ["sh", "-c", "while :; do sleep 1; done", "fake-chrome", "--user-data-dir=%s" % profile, "x"]
-    )
+    return subprocess.Popen([*IDLE, "fake-chrome", "--user-data-dir=%s" % profile, "x"])
 
 
 class StopBrowser:
@@ -368,8 +370,8 @@ def launchable_browser(folder, port):
     write(
         chrome,
         "#!/bin/sh\necho \"$@\" >>'%s'\nfor a; do case $a in --user-data-dir=*) p=${a#*=};; esac; done\n"
-        "printf '%d\\n/devtools/browser/x\\n' >\"$p/DevToolsActivePort\"\nwhile :; do sleep 1; done\n"
-        % (launches, port),
+        "printf '%d\\n/devtools/browser/x\\n' >\"$p/DevToolsActivePort\"\nexec '%s' %s '%s' fake-chrome \"$@\"\n"
+        % (launches, port, *IDLE),
     )
     chrome.chmod(0o755)
     return chrome, launches

@@ -1,13 +1,28 @@
 """team-browser.sh with stand-in browsers: the watchdog, and the hidden or shown window."""
+import subprocess
 import sys
 import time
 import unittest
 
 from scripts_support import (
-    StopBrowser, Tmp, err, fake_browser, launchable_browser, read, script, text, web_server,
+    StopBrowser, Tmp, err, fake_browser, launchable_browser, read, script, text, wait_until, web_server,
 )
 
 LINUX = sys.platform.startswith("linux")
+
+
+def ps(*args):
+    return subprocess.run(["ps", *args], stdout=subprocess.PIPE, universal_newlines=True).stdout
+
+
+def sleeps_of(parent):
+    """The `sleep` processes a process has started and that still run."""
+    rows = [line.split() for line in ps("-eo", "pid=,ppid=,comm=").splitlines()]
+    return [row[0] for row in rows if row[1] == parent and row[2].endswith("sleep")]
+
+
+def alive(pid):
+    return ps("-o", "stat=", "-p", pid).strip()[:1] not in ("", "Z")
 
 
 class TeamBrowserTests(unittest.TestCase):
@@ -135,7 +150,12 @@ class TeamBrowserTests(unittest.TestCase):
             self.assertEqual(call(["open", "http://app/third"], False, False).returncode, 0)
             self.assertEqual(run(["stop"]).returncode, 0)
             self.assertIn("mode: headless", text(run(["start"])))
+            watcher = read(t.path() / "tools/chrome-profiles/k.watch.pid").strip()
+            wait_until("the watcher sleeps", lambda: sleeps_of(watcher))
+            sleeps = sleeps_of(watcher)
             self.assertEqual(run(["stop"]).returncode, 0)
+            wait_until("the watcher ends", lambda: not alive(watcher))
+            self.assertEqual([pid for pid in sleeps if alive(pid)], [], "the watcher leaves no sleep behind")
 
 
 if __name__ == "__main__":

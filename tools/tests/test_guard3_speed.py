@@ -448,13 +448,17 @@ class VerifierTests(EndCase):
                 "Here is the review of T1's drafts", "Review the drafts of T1 against the plan", "Verify the plan of T1",
                 "Read the drafts of T1, then verify them against the plan", "You need not verify T1 itself",
                 "Read what the verifier will use to verify T1", "Do not verify T1 yet; read its drafts",
-                "Once T1 is built, verify it", "The list of T1 has a gap. Re-check the plan for it", "Verify T1's drafts"):
+                "Once T1 is built, verify it", "The list of T1 has a gap. Re-check the plan for it", "Verify T1's drafts",
+                "Start verifying the plan of T1", "Re-verify the drafts of T1", "T1 is not built - read its drafts",
+                "Verifying T1 starts after the build", "Once T1 is DONE - verify it"):
             with self.subTest(said):
                 self.assertIn(REVIEW, self.run_of(agents, [(1, said, 9)], built))
         for said in (
                 "Re-check T1", "recheck T1 now", "Review T1", "T1 is DONE on task/t1. Verify it against the plan",
                 "T1 is DONE, now verify it", "Thanks. Please verify T1", "Plan read, thanks.\n- Verify the code of T1",
-                "Review the code of T1", "Mode: Verify T1", "T1 is built; go on and verify it"):
+                "Review the code of T1", "Mode: Verify T1", "T1 is built; go on and verify it",
+                "T1 is DONE - verify it", "T1 is DONE \u2014 verify it", "T1 is DONE \u2013 re-check it", "Re-verify T1",
+                "Start verifying T1", "Start verifying T1, its diff is on task/t1", "Verify T1: drafts are in place"):
             with self.subTest(said):
                 self.assertNotIn(REVIEW, self.run_of(agents, [(1, said, 9)], built))
 

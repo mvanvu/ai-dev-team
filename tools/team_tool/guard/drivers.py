@@ -170,6 +170,22 @@ class _Script:
             self.brackets.append(m.start())
             self.inner.append(opened)
         self.names, self.starters = {}, {}
+        # by bracket, as every string inside the same ones asks for them again
+        self.openings, self.arrows = {}, {}
+
+    def _opening(self, at):
+        """(whether an object literal may open at this bracket, the callee before it or None)."""
+        if at not in self.openings:
+            before = self.bare[max(0, at - 80):at]
+            callee = CALLEE.search(before)
+            self.openings[at] = bool(OBJECT.search(before)), callee and callee[1]
+        return self.openings[at]
+
+    def _after_arrow(self, at, top):
+        """Whether `top` stands in the body of an arrow function inside the bracket at `at`."""
+        if top not in self.arrows:
+            self.arrows[top] = bool(ARROW.search(self.bare[max(at, top - 200):top]))
+        return self.arrows[top]
 
     def goes(self, pos, depth=0):
         """RUN when the string or name at `pos` reaches a call that starts a process, NAMED when it is printed,
@@ -182,15 +198,14 @@ class _Script:
         for _ in range(40):
             if at < 0:
                 break
-            before = bare[max(0, at - 80):at]
+            opens_object, callee = self._opening(at)
             if bare[at] == "{":
-                if not OBJECT.search(before):
+                if not opens_object:
                     break
             elif bare[at] == "(":
-                if ARROW.search(bare[max(at, top - 200):top]):
+                if self._after_arrow(at, top):
                     break
-                callee = CALLEE.search(before)
-                verdict = self._call(callee[1], at, depth) if callee else None
+                verdict = self._call(callee, at, depth) if callee else None
                 if verdict:
                     return verdict
             at, top = self.outer[at], at

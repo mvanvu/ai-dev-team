@@ -554,13 +554,18 @@ NOTE_ITEM = Re(
     r"(?:-\s+)?(?:\d\d:\d\d\s+)?\W*(?:(resume|run)|each open task|only in this context|where to look)\b[^:\n]{0,40}:", "I")
 SENTENCE = Re(r"[.;](?=\s|$)|\n")
 # what a sentence tells to do stands at the start of a part of it, these words before it aside
-PART = Re(r"(?:^|,|:\s|\bthen\b)[\W_]*(?:(?:please|now|next|first|and|so|start|continue|resume|go|on|with|to|you|can|may"
-          r"|should|do)\b[\W_]*)*", "I")
+PART = Re(
+    r"(?:^|,|:\s|\s[-\u2013\u2014]+\s|\bthen\b)[\W_]*(?:(?:please|now|next|first|and|so|start|continue|resume|go|on"
+    r"|with|to|you|can|may|should|do)\b[\W_]*)*", "I")
 NOT_NEXT = r"(?![^,]*\b(?:is|are|was|done|finished|passed|approved|over|ended|closed|complete|waits?|stays?|later|after)\b)"
+NOT_ITS_PART = r"(?!\s+(?:review|gate|row|check))"
 PLANS = Re(
-    rf"(?:phase [1-3]|planning)\b{NOT_NEXT}|plan (?:the|a|an|its|this|that|next)\b"
+    rf"(?:phase [1-3]|(?:finish )?planning|profile (?:the|this|its)|(?:the )?technical design(?: of| for|$))\b{NOT_NEXT}"
+    rf"|plan (?:the|a|an|its|this|that|next)\b|plan t\d+\w*\b{NOT_ITS_PART}{NOT_NEXT}"
+    rf"|research\b{NOT_NEXT}\s+(?!(?:agents?|notes?|reports?|results?|findings?|files?|tasks?|rows?)\b)\w"
+    rf"|update (?:the|its|this|that) (?:plan|spec)\b(?!'){NOT_ITS_PART}"
     r"|(?:write|finish|revise|draft|redo) (?:(?:the|a|an|its|this|that|new|next) )*(?!test |check |e2e )(?:[\w'-]+ )?"
-    r"(?:plan|spec)\b(?!\s+(?:review|gate|row|check))", "I")
+    rf"(?:plan|spec)\b{NOT_ITS_PART}", "I")
 OWN_ROUTE_TOOLS = ("WebSearch", "WebFetch", "AskUserQuestion", "EnterPlanMode",
                    "Agent", "Task", "Workflow", "SendMessage")
 
@@ -2018,7 +2023,8 @@ MODE = Re(r"\b(?:(prepar|plan[ _-](?:review|pass|fail)|threat[ -]model|final[ -]
 OPENING = Re(r"[\W_]*(?:mode\W+)?(.*)", "IS")
 # a message that tells to check the code of a task, not its plan or drafts, and not at a later time
 CHECKS_CODE = Re(
-    r"(?:verify|re-?check|review|qc)\b(?!\W+(?:\S*\d\S*\s+)?(?:(?:the|its|a|this|that)\s+)*(?:\w+\s+)?"
+    r"(?:(?:re-?)?verify|verifying(?![^,:]*\b(?:starts|begins|waits|is)\b)|re-?check|review|qc)\b"
+    r"(?!\W+(?:[^\s:]*\d[^\s:]*\s+)?(?:(?:the|its|a|this|that)\s+)*(?:\w+\s+)?"
     r"(?:plans?|drafts?|them|these|those|spec|threat model|check set)\b)", "I")
 AT_A_LATER_TIME = Re(r"[\W_]*(?:when|once|if|until|after|as soon as)\b", "I")
 # lines of variables a brief may open with, each of any length

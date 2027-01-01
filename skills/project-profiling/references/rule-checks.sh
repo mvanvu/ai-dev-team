@@ -1450,6 +1450,29 @@ verdict_gate() {
   [ -f "$file" ] || { echo "usage: $0 verdict-gate $role <file>: no such file" >&2; return 64; }
   awk -v role="$role" -v file="$file" -v signoff="$signoff" '
     function bad(rule, msg) { print rule " verdict-gate " file ": " msg; status = 1 }
+    # 2 for a line (in lower case) that opens with a severity of blocker to high, 1 for one marked fixed, else 0; a
+    # plain word counts only as a label: "high contrast passes" and "### Major findings" name no finding
+    function finding(line,   marks, label) {
+      gsub(/—|–/, "-", line)
+      if (line ~ /\|[[:space:]*`[]*(blocker|major|critical|high)[]*`[:space:]]*\|/) {
+        gsub(/[*`]/, "", line)
+        if (line ~ /^[[:space:]]*\|[^|]*\|[[:space:]]*(0|none|-)[[:space:]]*\|?[[:space:]]*$/) return 0
+        return line ~ /^[[:space:]]*\|(.*\|)?[[:space:]]*(\[?(blocker|major|critical|high)\]?[[:space:]]*\|[[:space:]]*\[fixed\]|(fixed|\[fixed\])[[:space:]]*(\||$))/ ? 1 : 2
+      }
+      match(line, /^[]#>*_0-9.)+[:space:]-]*/)
+      marks = substr(line, 1, RLENGTH)
+      line = substr(line, RLENGTH + 1)
+      if (match(line, /^\[(blocker|major|critical|high)([^]a-z0-9][^]]*)?\]/)) label = 1
+      else if (!match(line, /^(blocker|major|critical|high)/) || substr(line, RLENGTH + 1, 1) ~ /[a-z0-9]/) return 0
+      line = substr(line, RLENGTH + 1)
+      if (!label) label = line ~ /^[*_`]*([[:space:]]*:|[[:space:]]+-[[:space:]]|[[:space:]]*\[fixed\])/ ||
+        line ~ /[a-z0-9_]\.[a-z0-9]+:[0-9]/ || (marks ~ /\*\*|__/ && line ~ /^(\*\*|__)[[:space:]]*[^[:space:]]/) ||
+        $0 ~ /^[[:space:]]*[-*0-9.]+[[:space:]]*\**(blocker|major|critical|high)/
+      if (!label) return 0
+      sub(/^[*_`:[:space:]-]+/, "", line)
+      if (line ~ /^(none|nothing|0|n-?a|no findings?)([[:space:]]+(left|open|found))?[*_`[:space:]]*([.;,(]|$)/) return 0
+      return line ~ /^\[fixed\]/ ? 1 : 2
+    }
     { low = tolower($0) }
     /^## Rule compliance/ { compliance = 1 }
     /^## Rule check/ { rulecheck = 1 }
@@ -1481,13 +1504,10 @@ verdict_gate() {
     }
     /(^|[^A-Z_])(APPROVED|CHANGES_REQUESTED)([^A-Z_]|$)/ { verdict = verdict " " ($0 ~ /CHANGES_REQUESTED/ ? "changes" : "approved") }
     /QC_(PASS|FAIL|BLOCKED)/ { qcv = 1; if ($0 ~ /QC_PASS/) qcpass = 1 }
-    /\|[[:space:]]*(blocker|major|critical|high)[[:space:]]*\|/ || /^[[:space:]]*[-*0-9.]+[[:space:]]*\**\[?(blocker|major|critical|high)\]?/ ||
-      /^[[:space:]]*\**\[(blocker|major|critical|high)\]/ {
-      serious++
-      if (low !~ /^[-*0-9.[:space:]]*\[?(blocker|major|critical|high)\]?[*[:space:]]*\[fixed\]/ &&
-          low !~ /^[[:space:]]*\|(.*\|)?[[:space:]]*(blocker|major|critical|high)[[:space:]]*\|[[:space:]]*\[fixed\]/ &&
-          low !~ /^[[:space:]]*\|(.*\|)?[[:space:]*`]*(fixed|\[fixed\])[[:space:]*`]*(\||$)/) open++
-    }
+    # the row above a |---| separator is a header, its severities are column names
+    header == NR - 1 && /^[[:space:]]*\|[-:|[:space:]]+$/ { serious--; open -= headeropen }
+    { found = finding(low); if (found) { serious++; if (found == 2) open++ } }
+    found && /^[[:space:]]*\|/ { header = NR; headeropen = found == 2 }
     low ~ /(^|[^a-z])(not run|not driven|unverified)([^a-z]|$)/ { notrun++ }
     role == "developer" && /^[[:space:]]*(\$ |`|- `|[[:space:]]*(run|ran|cmd|command):)/ {
       cmd = $0

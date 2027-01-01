@@ -56,7 +56,9 @@ class StartNudgeTests(gs.GuardCase):
 
     def test_what_counts_as_reading(self):
         for command in ("cat a.md", "sed -n 1,90p a.md 2>/dev/null", "echo a; grep -n x a.md | head", "git -C /r log -5",
-                        'export A=/x\n"$TEAM_BIN/rule-checks.sh" board-open /r', "git diff main"):
+                        'export A=/x\n"$TEAM_BIN/rule-checks.sh" board-open /r', "git diff main",
+                        "awk '$3 > 5 {print $1}' a.md", "awk '{print $1 \" > \" $2}' a.md", "sed -n '/w/p' a.md",
+                        "sed -n '/show me/p' a.md", "sort -t o a.md; cat a.md", "git diff --output-indicator-new=+ main"):
             with self.subTest(command):
                 self.assertIn("Denied at: `" + command.split("\n")[0][:8], self.reason(shell(command)))
         for tool, given in (("Grep", {"pattern": "x"}), ("Glob", {"pattern": "a.md"})):
@@ -78,7 +80,11 @@ class StartNudgeTests(gs.GuardCase):
                 "git -C /r switch task/t1\ngit log -3", "cat a.sh | sh", "git show x | ssh h", "X=`git merge x`; cat a.md",
                 "cat a.md; python3 -m unittest", "ls && make build", "find . -name x -exec chmod +x {} +",
                 "sed -n 1,9p a.md || npm run build", "grep -l x a | xargs kill", "git -C /r pull; git diff",
-                "run-heavy.sh npm test; cat a", "cat \"a"):
+                "run-heavy.sh npm test; cat a", "cat \"a", "awk '{print > \"f\"}' a.md",
+                "awk '{ printf \"%s\", $1 >> \"f\" }' a.md", "awk '{print | \"sh\"}' a.md",
+                "awk '{ \"date\" | getline d; print d }' a.md", "sed -n 'w f' a.md", "sed -n -e '/x/w f' a.md",
+                "sed 's/a/b/gw f' a.md", "sort -o f f; cat f", "cat a.md; sort -uof f", "cat a.md; sort --output=f f",
+                "git diff --output=f", "git log -p --output f"):
             with self.subTest(command):
                 self.passes(shell(command))
 
@@ -151,7 +157,10 @@ class StartNudgeTests(gs.GuardCase):
     def test_a_hand_off_in_the_middle_of_planning_passes(self):
         for said in ("finish the plan of the export, then its gate", "Phase 3, the user approved the spec",
                      "write its spec", "go on with Phase 2 of the export", "Verify is over. Next: draft the export plan",
-                     "plan the next batch, then brief it", "go on planning the export", "**Phase 1**: spec of the export"):
+                     "plan the next batch, then brief it", "go on planning the export", "**Phase 1**: spec of the export",
+                     "finish planning", "T1 done. Plan T3 next", "continue the technical design of the export",
+                     "update the spec with the user's answer", "research three stacks", "profile the repo first",
+                     "T1 is merged \u2014 plan T3"):
             with self.subTest(said):
                 self.passes(rows=TODO + "\n## Notes\n- 10:00 resume: hand-off on box\n  Run: " + said + "\n")
         for said in (
@@ -160,7 +169,10 @@ class StartNudgeTests(gs.GuardCase):
                 "finish the verifier plan review of T1", "write the brief of T1 from the plan", "finish T1 as the spec says",
                 "Phase 3 is done; brief T1", "Phase 2 passed, verify T1", "planning of batch 3 waits; build T1",
                 "do not write the plan again, build T1", "brief T1 before you write the next spec",
-                "T1 waits for Phase 3 of T9; build T2", "write the test plan of T1", "plan review of T1, then merge"):
+                "T1 waits for Phase 3 of T9; build T2", "write the test plan of T1", "plan review of T1, then merge",
+                "plan T1 is approved, build T1", "research is done; brief T1", "profile the repo is done, brief T1",
+                "update the plan row of T1", "update the e2e spec of T1", "research notes of T1 go into its brief",
+                "plan T1 review, then merge", "brief T1, the technical design names its files"):
             with self.subTest(said):
                 self.assertIn("COST-16", self.reason(
                     rows=TODO + "\n## Notes\n- 10:00 resume: hand-off on box\n  Run: " + said + "\n"))

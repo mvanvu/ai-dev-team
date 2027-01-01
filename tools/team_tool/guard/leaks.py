@@ -30,9 +30,7 @@ SESSION_ENV_TOOL = Re(r"/\.claude/+session-env(?:/|\Z)")
 SESSION_ENV_VAR = Re(r"\$(?:CLAUDE_ENV_FILE\b|\{CLAUDE_ENV_FILE\})")
 SECRET_VAR = Re(r"\$(?:(\w+)|\{(\w+)(?!\w|:?\+)[^}]*\})")
 SECRET_WORD = Re(r"\w*" + mask.SECRET_NAME, "I")
-# scripts that keep the names of `NAME=value` lines, and the first columns of a process listing, before its arguments
-NAMES_ONLY = Re(r"s([/|,#])=\.\*\1\1g?")
-FIRST_FIELD = Re(r"\s*\{\s*print\s+\$1\s*;?\s*\}\s*")
+# a script that keeps the first columns of a process listing, before its arguments
 FIRST_FIELDS = Re(r"[^{};\n]*\{\s*print\s+\$[1-7](?:\s*,\s*\$[1-7])*\s*;?\s*\}\s*")
 MARK = Re(r"<masked:(?:%s)>" % "|".join(mask.KINDS))
 OWN_FILES = Re(r".*/tools/(?:team_tool|tests)/(?:.*/)?[^/]*(?:mask|leaks)[^/]*\.py")
@@ -66,7 +64,8 @@ KINDS = {
         'listing through the mask: `{shown} | "{bin}/rule-checks.sh" mask`.'),
     ENVIRONMENT: (
         "a whole environment",
-        "Print the one variable you need when it is no secret (`echo \"$LANG\"`), or only the names (`compgen -e`); "
+        "Print the one variable you need when it is no secret (`echo \"$LANG\"`), or only the names with `compgen -e` "
+        "(a filter such as `cut -d= -f1` lets the further lines of a value of several lines through); "
         "`[ -n \"$NAME\" ]` tells whether a secret is set."),
     VARIABLE: (
         "a secret variable",
@@ -286,24 +285,16 @@ def _masks(part):
     return words[:2] in (["rule-checks.sh", "mask"], ["tool", "mask"], ["run", "mask"])
 
 
-def _cuts(part, kind, columns):
-    """Whether a command keeps only the names of an environment, or the `columns` of a process listing before its
-    arguments."""
+def _cuts(part):
+    """Whether a command keeps only the columns of a process listing before its arguments. No filter does the like for
+    an environment: the further lines of a value have no name to cut at."""
     name, args = (basename(part.words[0]), part.words[1:]) if part.words else ("", [])
-    if name in ("awk", "gawk"):
-        if kind == ENVIRONMENT:
-            return args[:1] == ["-F="] and len(args) == 2 and bool(FIRST_FIELD.fullmatch(args[1]))
-        return columns and len(args) == 1 and bool(FIRST_FIELDS.fullmatch(args[0]))
-    if kind != ENVIRONMENT:
-        return False
-    if name == "cut":
-        return sorted(_letters(args, "bcdf")) == [("d", "="), ("f", "1")]
-    return name == "sed" and len(args) == 1 and bool(NAMES_ONLY.fullmatch(args[0]))
+    return name in ("awk", "gawk") and len(args) == 1 and bool(FIRST_FIELDS.fullmatch(args[0]))
 
 
 def _hidden(part, kind, columns=False):
     """Whether nothing of a part's output reaches the screen: it is counted, thrown away, cut or masked."""
-    return any(at.to_null or _counts(at) or (kind == ARGUMENTS and _masks(at)) or _cuts(at, kind, columns)
+    return any(at.to_null or _counts(at) or (kind == ARGUMENTS and (_masks(at) or (columns and _cuts(at))))
                for at in [part, *_after(part)])
 
 

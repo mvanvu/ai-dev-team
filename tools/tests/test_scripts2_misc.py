@@ -242,6 +242,33 @@ class VerdictGate(Case):
             with self.subTest(final):
                 self.assertEqual(self.gate(self.verdict("fix", tail="APPROVED T1\n", final=final))[0], 0)
 
+    def test_a_finding_counts_in_any_case_and_dress(self):
+        at = " src/a.ts:3 \u2014 x"
+        for found in ("### [major]" + at, "[Major]" + at, "## [BLOCKER]" + at, "- [Critical]" + at, "1. **[High]**" + at,
+                      "**Major**" + at, "### Major:" + at, "- Major" + at, "#### blocker \u2014 the list is lost",
+                      "**High:** none of the keys is hidden", "| Major |" + at + " | open |", "| **major** |" + at + " |",
+                      "| [Critical] |" + at + " |", "> [major]" + at, "- [Major, D79]" + at, "| F1 | Blocker | x |"):
+            with self.subTest(found):
+                code, out = self.gate(self.verdict("passed", tail=found + "\n"))
+                self.assertEqual(code, 1, out)
+                self.assertIn("1 blocker/major/critical/high", out)
+        for found in ("### [major] [fixed]" + at, "### [Major] [FIXED]" + at, "**Major** [fixed]" + at,
+                      "### Major: [fixed]" + at, "| Major |" + at + " | Fixed |", "| **major** | [fixed]" + at + " |"):
+            with self.subTest(found):
+                code, out = self.gate(self.verdict("passed", tail=found + "\n"))
+                self.assertEqual(code, 0, out)
+        self.assertEqual(self.gate("APPROVED\n### [Major]" + at + "\n" + self.TAIL, "reviewer", "05_review_T1.md")[0], 1)
+
+    def test_a_severity_word_that_names_no_finding(self):
+        for line in ("### Major findings", "### Major", "**Critical**: none", "### Blocker: 0", "- Major: none left.",
+                     "High contrast passes.", "- High contrast passes", "- Higher widths pass", "No [major] is open.",
+                     "| Blocker | Major | Minor |\n|---|---|---|\n| 0 | 0 | 2 |", "| Major | 0 |", "### [minor] x",
+                     "Major parts were read: src/a.ts",
+                     "`[major] src/a.ts:3 - x` is how a finding is written"):
+            with self.subTest(line):
+                code, out = self.gate(self.verdict("passed", tail=line + "\n"))
+                self.assertEqual(code, 0, out)
+
     def test_a_sign_off_has_no_parts_and_the_old_files_keep_their_forms(self):
         report = "## Rule check\n| a | b |\nAPPROVED\n"
         self.assertEqual(self.gate(report, name="05_sign-off.md")[0], 0)
