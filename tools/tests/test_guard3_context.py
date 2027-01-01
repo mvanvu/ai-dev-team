@@ -349,7 +349,10 @@ class ContextLimitTest(gs.GuardCase):
                 self.addCleanup(clear_env)
                 _, _, refused = self.sized_refusal("test-off-" + name)
                 self.assertEqual(refused("d1", DEV, 155, model=HAIKU, event=told), "")
-                self.assertIn("past ~160k", refused("d1", DEV, 165, model=HAIKU, event=told))
+                said = refused("d1", DEV, 165, model=HAIKU, event=told)
+                self.assertIn("past ~160k", said)
+                for reason in (said, guard.rules.CONTEXT_WORKFLOW_REASON):
+                    self.assertIn("or stops where automatic compaction is off", reason)
                 self.assertEqual(refused("d1", DEV, 170, model=HAIKU, event=told), "", "one refusal only")
                 spawn = agent_tool("developer", "Build T7 export", "x")
                 _, lead = gs.sized_run("test-off-small-" + name, 155)

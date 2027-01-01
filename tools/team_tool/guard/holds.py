@@ -1,11 +1,12 @@
 """COST-36: text that reserves the machine, or holds heavy work until the machine is free or another session has
 measured.
 
-`holds` reads a text sentence by sentence. A hold is said in one phrase (`_ENGLISH`, `_VIETNAMESE`: wait for a free
-machine, keep it quiet), or in two parts within a sentence or two neighbours: the machine is busy or somebody else
-measures (`_TAKEN`), and work is held (`_HELD`). What passes: a hold that is negated, over or refused, one that names
-the gate of run-heavy.sh or the user's order, a conflict over one database or stack, and wording that is only quoted
-or explained. The queue of run-heavy.sh excuses a wait for a busy machine, never one for somebody's measuring.
+`holds` judges each sentence by itself; what reads as a hold only together with another sentence passes. A hold is said
+in one phrase (`_ENGLISH`, `_VIETNAMESE`: wait for a free machine, keep it quiet), or in two parts: the machine is busy
+or somebody else measures (`_TAKEN`), and work is held (`_HELD`). What passes: a hold that is negated, over or refused,
+one that names the gate of run-heavy.sh or the user's order, a conflict over one database or stack, and wording that is
+only quoted or explained. The queue of run-heavy.sh excuses a wait for a busy machine, never one for somebody's
+measuring.
 """
 
 from unicodedata import normalize
@@ -54,7 +55,7 @@ _CLOCK = r"(?:about |around )?\d\d?[:h]\d\d"
 # Each pattern has the words it is judged by in the group `hit`.
 _ENGLISH = tuple(Re(pattern) for pattern in (
     # a hold until the machine is free; before the quiet-machine nouns, so that the wait is what a negation is read for
-    rf"(?P<hit>\b(?:{_WAIT}|until|till) (?:[^\s;]+ ){{0,14}}?{_MACHINE} "
+    rf"(?P<hit>\b(?:{_WAIT}|until|till) (?:(?!{_WAIT} )[^\s;]+ ){{0,14}}?{_MACHINE} "
     rf"(?:is |are |gets |becomes |goes |to be |to become |has been |being )?(?:[a-z]+ )?{_FREE})\b",
     # "when the machine is free" holds only the work the sentence starts then
     rf"(?P<hit>\b{_LINK} (?:[^\s,;]+ ){{0,8}}?{_MACHINE} {_GETS}{_ADVERB}{_FREE})\b(?! or not\b)"
@@ -92,6 +93,7 @@ _ENGLISH = tuple(Re(pattern) for pattern in (
     r"(?:quiet|idle|free|silent|undisturbed|alone))\b",
     rf"(?P<hit>\b{_MACHINE} (?:must|should|has to|have to|needs to|need to|is to|shall|will have to) "
     rf"(?:be|stay|remain|keep) {_ADVERB}(?:{_FREE}|undisturbed))\b",
+    rf"\b{_LOAD}\b[^;]{{0,60}}? so (?:that )?(?P<hit>(?:the |this )?{_MACHINE} (?:stays|remains) {_ADVERB}{_FREE})\b",
     rf"(?P<hit>\b(?:reserve|reserves|reserved|reserving|book|books|claim|claims) (?:this |the |our |whole "
     rf"|entire )*{_MACHINE})",
     r"(?P<hit>\bblock (?:this |the |our |whole |entire )+machine for)\b",
@@ -195,6 +197,7 @@ _VIETNAMESE = tuple(Re(pattern) for pattern in (
     rf"(?P<hit>\b(?:chạy|báo|{_NANG})\b[^;]*? {_KHI} {_VAI}{{0,3}}?{_MAY} {_FILLER}{_YEN})\b",
     rf"(?P<hit>\b(?:chạy|{_NANG}) {_VAI}{{0,4}}?(?:trên|ở|lúc) {_MAY} {_FILLER}{_YEN})\b",
     rf"(?P<hit>\b{_MAY} (?:phải|cần|nên) {_VAI}{{0,2}}?{_YEN})\b",
+    rf"(?P<hit>\b{_NANG}\b[^;]{{0,60}}? cho (?:{_YEN} {_MAY}|{_MAY} {_YEN}))\b",
     r"(?P<hit>(?<!vui lòng )(?<!xin )\bgiữ (?:chỗ |riêng |nguyên )?máy(?! (?:chủ|in|ảo|khách|quét|pos|ảnh)))\b",
     rf"(?P<hit>\b(?:chờ|đợi|cần|giữ|trong|hết|có) {_VAI}{{0,3}}?(?:khoảng|giai đoạn|thời gian|lúc) yên"
     r"(?: tĩnh| lặng)?)\b",
@@ -242,6 +245,8 @@ _TAKEN = tuple(Re(pattern) for pattern in (
     rf"(?P<hit>\b{_KIA} (?:đang |còn |vẫn )*(?:(?:cần|dùng|giữ|chiếm|mượn) máy|cần (?:yên|im lặng)))\b",
     rf"(?P<hit>\b{_MAY} (?:đang |còn |vẫn |quá |rất )*(?:bận|nặng tải|quá tải|chưa rảnh|không rảnh))\b",
     rf"(?P<hit>\bvì (?:đang |còn |vẫn )+{_DO})",
+    r"(?P<hit>\b(?:other|another|two|several) (?:sessions?|leaders?) (?:works?|runs?|uses?|are working|is working) "
+    rf"(?:[^\s,;:]+ ){{0,2}}?on (?:this|the) {_MACHINE})",
 ))
 # what an agent's report tells of its own run
 _WAS_TAKEN = tuple(Re(pattern) for pattern in (
@@ -256,10 +261,6 @@ _WAS_TAKEN = tuple(Re(pattern) for pattern in (
     rf"(?P<hit>\b{_MACHINE} was (?:still |too |already |very |fully )?"
     r"(?:busy|loaded|taken|in use|occupied|under load|not (?:yet )?(?:free|idle|quiet)))\b",
 ))
-# others at work on the machine are a fact of every run: only a hold in the same sentence takes them as its reason
-_SHARED = (Re(
-    r"(?P<hit>\b(?:other|another|two|several) (?:sessions?|leaders?) (?:works?|runs?|uses?|are working|is working) "
-    rf"(?:[^\s,;:]+ ){{0,2}}?on (?:this|the) {_MACHINE})"),)
 # work held to spare a measurement: the negation is part of the reason
 _SPARED = Re(
     r"\b(?:not to|to avoid|want to|so (?:that )?(?:i|we|they|it) (?:do|does|did|would|will) not|don't|afraid to) "
@@ -280,7 +281,8 @@ _FOR_APPROVAL = (
 # "no tests were added" tells of the tests, "no tests are started" holds them
 _TOLD = (
     r"(?! (?:(?:were|was|are|is|has|have|had|may|can|will)\b(?! (?:be |been )?(?:run|started|allowed))|fail\w*|errors?"
-    r"|warnings?|exists?|changes?|changed|needed|cover\w*|use\w*|affected|of yours|files?|cases?|data)\b)")
+    r"|warnings?|exists?|waits?|stops?|pauses?|changes?|changed|needed|cover\w*|use\w*|affected|of yours|files?"
+    r"|cases?|data)\b)")
 _HELD = tuple(Re(pattern) for pattern in (
     rf"(?P<hit>\b(?:no|nothing) (?:(?!need\b|reason\b)[a-z]+ ){{0,2}}?{_LOAD})\b{_TOLD}",
     # "do not run the full suite" splits the work with qc, whoever measures
@@ -335,10 +337,12 @@ _NO_REASON = Re(
     r"|\b(?:later|afterwards|meanwhile|wait\w*|on hold|held|on purpose|deliberately|quiet|busy|under load"
     r"|(?:much|high|heavy) load|(?:other|another) (?:session|leader)|chờ|đợi|để sau|lúc này|tạm|bận"
     r"|phiên kia|bên kia)\b")
-_OTHER_OWNER = Re(r"\bqc\b|\bcost-\d")
-# measuring that is a named task of the run holds back no work of others
-_RAN_NONE = Re(r"\bran no\b")
-_MEASURED_BY = Re(r"\bbeing (?:measured|benchmarked|profiled) by\b")
+_OTHER_OWNER = Re(r"\bqc\b")
+# the held work has a reason of its own, whoever uses the machine
+_OWN_REASON = Re(
+    r"\bcost-\d|\breview\b|\bduyệt\b|\bvì chưa\b"
+    r"|\b(?:before|until|for) (?:the |t\d+)(?!.*\b(?:session|leader|machine|measur|benchmark))"
+    r".*\b(?:build|review|tests?|reviewed)\b")
 _PRONOUN = Re(r" (?:them|these|those)$")
 _PLURAL_LOAD = Re(r"\b(?:tests|builds|suites|runs|jobs|benchmarks)\b")
 # a held part these words follow is only sent through the queue, or not run a second time
@@ -353,14 +357,15 @@ _NO_NEED = Re(
     r"|(?:đã|vốn) (?:đạt|xanh|qua|pass)|(?:on|for) (?:the )?files (?:that )?(?:nobody|no one) (?:has )?changed)\b"
     r"(?: (?:when|while|if|khi|nếu) (?:[^\s,;:.]+ ){1,2}(?:(?:is|are) unchanged|(?:did|has|have) not changed?|chưa đổi))?"
     r"(?:\W*$|[.!?]\W| là tính năng\b)")
-# only takes that exemption away, so it can be wide
-_HOLDS_REST = Re(
-    rf"(?P<hit>\b(?:{_WAIT}|leave|keep|stays?|stop\w*|off|later|until|till|chờ|đợi|hoãn|dừng|ngừng|giữ|khoan|tạm"
-    r"|để (?:lại )?sau)\b)")
 # "không có việc nào bị giữ lại …": nothing is held
 _KHONG_NAO = Re(
     r"\bkhông (?:(?:có|còn) )?(?:[^\s,;:.]+ ){0,3}?(?:nào|gì) (?:(?:đang|còn|bị|phải|được) ){1,3}$")
-_EXCEPT = Re(r"\b(?:trừ|ngoài|chỉ|except|besides)\b")
+# a negated wait, which the words of a hold can begin within or take in: "nothing is held until …"
+_NO_WAIT = Re(
+    r"(?:\bnothing (?:(?:is|has to|needs to|must|gets) )?"
+    r"|(?:\bnot|n't|\bnever|\bno longer) (?:(?:have|need) to )?)(?:be )?"
+    rf"{_WAIT} (?:until|till|for)\b|\bholds? nothing (?:until|till)\b")
+_EXCEPT = Re(r"\b(?:trừ|ngoài|chỉ|except|besides|but (?:the|for))\b")
 
 _NOT = Re(
     r"\b(?:never|not|no|nor|neither|nobody|without|cannot|(?:do|does|did|is|are|was|were|wo|ca|must|need|should"
@@ -421,11 +426,7 @@ _NOT_NOW = Re(r"\b(?:fine|ok|okay|once|was|were|earlier|yesterday|no problem|any
 _FULL = Re(r"\b(?:machine|máy)\b[^;.]{0,30}?\b(?:9\d|100) ?%")
 _QUEUED = Re(r"\bqueued?\b|\bxếp hàng\b|\bhàng đợi\b|\brun-heavy\.sh\b")
 _MEASURING = Re(r"\b(?:measur|benchmark|profil|perf run)|\bđo\b")
-_BUSY = Re(r"\b(?:busy|loaded|taken|in use|occupied|under load|free|idle|quiet|bận|tải|rảnh)\b")
-_OWN_REASON = Re(
-    r"\bcost-\d|\breview\b|\bduyệt\b|\bvì chưa\b"
-    r"|\b(?:before|until|for) (?:the |t\d+)(?![^;]*\b(?:session|leader|machine|measur|benchmark))"
-    r"[^;]*\b(?:build|review|tests?|done|ready|reviewed)\b")
+_BUSY = Re(r"\b(?:busy|loaded|taken|in use|occupied|under load|free|idle|quiet|on (?:this|the)|bận|tải|rảnh)\b")
 # what a full gate in the next sentence explains: a wait for a free machine, never a quiet or a reserved one
 _FREE_WAIT = Re(r"\b(?:free|idle|unloaded|clear|busy|loaded|load|rảnh|trống|bận|tải)\b")
 _MORE_THAN_FREE = Re(r"\b(?:quiet|silent|undisturbed|reserv\w*|keep\w*|leave|yên|giữ)\b")
@@ -516,7 +517,7 @@ _MENTIONS = Re(
     r"|writes?|briefed|saw|traded|den(?:y|ies|ied)|refus\w+|reject\w+|forbid\w*|allow\w*|pass(?:es|ed)?|match\w*"
     r"|blocks?|blocked|patterns?|quot\w+|test cases?|guard|rules?|ví dụ|câu|chữ|cụm từ)\b")
 _NEW_BLOCK = Re(r"^\s*(?:[-*+>|#]|\d+[.)]\s|[a-z][.)]\s|```|$)")
-_SENTENCE = Re(r"(?<=[.!?])[\"”)*]*\s+|;\s+|\s\|\s|(?<=\|)\s")
+_SENTENCE = Re(r"(?<=[.!?])[\"”)*]*\s+|\s\|\s|(?<=\|)\s")
 _LITERAL_BREAK = Re(r"\\[nrt]")
 _CODE_JOIN = Re(r"[\"`]\s*(?:\+\s*)?[\"`]|(?<!\w)'\s*\+\s*'|(?<!\w)'|'(?!\w)|[\"`+]")
 _MARKS = Re(r"\*+|(?<!\w)_+|_+(?!\w)")
@@ -543,14 +544,14 @@ def _blocks(text):
 
 
 def _sentences(block):
+    """Each sentence as its clauses between semicolons."""
     for sentence in _SENTENCE.split(block):
         sentence = " ".join(_MARKS.sub("", sentence).split())
         while len(sentence) > _LONGEST:
-            cut = sentence.rfind(" ", 1, _LONGEST)
-            cut = cut if cut > 0 else _LONGEST
-            yield sentence[:cut]
+            cut = max(sentence.rfind("; ", 1, _LONGEST) + 1 or sentence.rfind(" ", 1, _LONGEST), 0) or _LONGEST
+            yield sentence[:cut].split("; ")
             sentence = sentence[cut:].lstrip()
-        yield sentence
+        yield sentence.split("; ")
 
 
 def _without_mentions(sentence):
@@ -581,17 +582,21 @@ def _unexplained(sentence):
 
 
 def _read(text, code, past):
-    """(paragraph number, sentence as judged) of every sentence; with `past` one that tells of the past is empty."""
+    """(paragraph number, clauses as judged) of every sentence; with `past` one that tells of the past is left out."""
+    def judged(clause):
+        if not code:
+            clause = " ".join(_without_mentions(clause).split())
+        clause = _TAG.sub("", clause)
+        told = _HAD.search(clause) or past and _PAST.search(clause)
+        return "" if told else _unexplained(clause)
+
     for number, block in enumerate(_blocks(text)):
-        for sentence in _sentences(block):
-            if not code:
-                sentence = " ".join(_without_mentions(sentence).split())
-            sentence = _TAG.sub("", sentence)
-            told = _HAD.search(sentence) or past and _PAST.search(sentence)
-            yield number, "" if told else _unexplained(sentence)
+        for clauses in _sentences(block):
+            yield number, [clause for clause in map(judged, clauses) if clause]
 
 
 def _negated(before, hit):
+    before = before.rpartition(";")[2]
     clause = before[max([m.end() for m in _CLAUSE.finditer(before)], default=0):]
     listed = _LISTED.match(before)
     if listed and not _NEW_SUBJECT.search(before[listed.end():]):
@@ -609,8 +614,10 @@ def _negated(before, hit):
 def _lifted(sentence, m, to_user):
     """Whether the matched words are negated or the user's own order."""
     before, after = sentence[:m.start("hit")], sentence[m.end("hit"):]
+    no_wait = _NO_WAIT.search(sentence, max(m.start("hit") - 30, 0), m.end("hit"))
     return bool(
         _negated(before, m["hit"]) or _KHONG_NAO.search(before) and not _EXCEPT.search(after)
+        or no_wait and no_wait.end() > m.start("hit") and not _EXCEPT.search(after)
         or _NOBODY_AFTER.match(after) or _ORDERED.search(before)
         or _ORDER_AFTER.search(after)
         or to_user and _YOU_ORDERED.search(sentence))
@@ -641,41 +648,30 @@ def _part(patterns, sentence, to_user):
                  if not _lifted(sentence, m, to_user)), None)
 
 
-def _held_work(patterns, sentence, to_user, report, context, rest_held):
+def _held_work(patterns, sentence, to_user, report):
     def own_reason(after):
         return report and _REASON_AFTER.search(after) and not _part(_TAKEN + _WAS_TAKEN, after, to_user) and (
             _OTHER_OWNER.search(after) or not _NO_REASON.search(after))
 
     return next((m["hit"].strip() for pattern in patterns for m in pattern.finditer(sentence)
-                 for after in [sentence[m.end("hit"):]]
+                 for after in [sentence[m.end("hit"):].partition(";")[0]]
                  if not _lifted(sentence, m, to_user) and not _TO_QUEUE.search(after)
-                 and (rest_held or not _NO_NEED.search(after))
-                 and not own_reason(after)
-                 and (not _PRONOUN.search(m["hit"]) or _PLURAL_LOAD.search(context))), None)
+                 and not _NO_NEED.search(after) and not _OWN_REASON.search(after) and not own_reason(after)
+                 and (not _PRONOUN.search(m["hit"]) or _PLURAL_LOAD.search(sentence))), None)
 
 
-def _in_two_parts(sentence, others, to_user, report, rest_held):
-    """The words of a hold for which `sentence` gives the reason, while it or one of `others` holds the work. With a
-    busy machine as the reason, a sentence about the queue tells what run-heavy.sh does. Another sentence can hold the
-    work for a reason of its own. `rest_held`: what follows holds all work but the one named."""
-    if _FULL.search(sentence):
-        return None
+def _in_two_parts(sentence, to_user, report):
+    """The words of a hold whose reason and held work `sentence` names in two places. With a busy machine as the
+    reason, a word on the queue tells what run-heavy.sh does."""
     taken = _part(_TAKEN + _WAS_TAKEN * report, sentence, to_user)
     spared = _SPARED.search(sentence)
-    reason = taken or spared and spared[0] or _part(_SHARED, sentence, to_user)
-    busy = not spared and (not taken or bool(_BUSY.search(taken)) and not _MEASURING.search(taken))
-    if not reason or busy and _QUEUED.search(sentence):
+    reason = taken or spared and spared[0]
+    busy = not spared and bool(taken and _BUSY.search(taken)) and not _MEASURING.search(taken)
+    if (not reason or _FULL.search(sentence) or _GATE.search(sentence) or _one_stack(sentence)
+            or busy and (_QUEUED.search(sentence) or _QUEUE_WAITS.search(sentence))):
         return None
-    context = " ".join([sentence] + others)
-    others = [s for s in others if taken and not _FULL.search(s) and not _OWN_REASON.search(s)
-              and not (report and _RAN_NONE.search(s) and _MEASURED_BY.search(sentence))
-              and not (busy and _QUEUED.search(s))]
-    for held_in in [sentence] + others:
-        held = _held_work(_HELD + _NOT_RUN * report, held_in, to_user, report, context, rest_held)
-        both = sentence + " " + held_in
-        if held and not _GATE.search(both) and not (busy and _QUEUE_WAITS.search(both)) and not _one_stack(both):
-            return "%s … %s" % (reason, held)
-    return None
+    held = _held_work(_HELD + _NOT_RUN * report, sentence, to_user, report)
+    return held and "%s … %s" % (reason, held)
 
 
 def _at_gate(sentence, hit):
@@ -689,32 +685,30 @@ def _plain(text):
     return normalize("NFC", text).replace("’", "'").replace("\xa0", " ").lower()
 
 
-def holds(text, code=False, to_user=False, title="", report=False):
+def holds(text, code=False, to_user=False, report=False):
     """The words of every hold in `text`. `code`: a script, whose quotes only delimit its prompts. `to_user`: a message
-    to the user, where "you" is the user and the past can be told. `title`: the summary sent with the text, which can
-    hold the work for a reason the text gives. `report`: an agent's report, which also tells what it did not run."""
+    to the user, where "you" is the user and the past can be told. `report`: an agent's report, which also tells what
+    it did not run."""
     text = _plain(text)
     if code:
         text = _CODE_JOIN.sub("", _LITERAL_BREAK.sub("\n", text))
     if not _HINT.search(text):
         return []
     read = list(_read(text, code, to_user or report))
-    titles = [sentence for _, sentence in _read(_plain(title), False, to_user) if sentence]
-    period_over = any(
-        not _WAIT_BEFORE.search(s[:m.start()]) for _, s in read for m in _PERIOD_OVER.finditer(s))
+    period_over = any(not _WAIT_BEFORE.search(clause[:m.start()]) for _, clauses in read for clause in clauses
+                      for m in _PERIOD_OVER.finditer(clause))
     found = []
-    for n, (block, sentence) in enumerate(read):
-        if not sentence or not _HINT.search(sentence):
+    for n, (block, clauses) in enumerate(read):
+        sentence = "; ".join(clauses)
+        if not _HINT.search(sentence):
             continue
-        near = [(b, s) for b, s in read[max(n - 1, 0):n] + read[n + 1:n + 2] if s]
-        hit = next((m["hit"].strip() for pattern in _ENGLISH + _VIETNAMESE for m in pattern.finditer(sentence)
-                    if not _excused(sentence, m, to_user, period_over) and not _at_gate(sentence, m["hit"])), None)
-        if hit and _REQUESTED.search(sentence) and any(_REFUSED.search(s) for _, s in [(block, sentence)] + near):
+        near = [(b, clause) for b, others in read[max(n - 1, 0):n + 2] for clause in others]
+        hit = next((m["hit"].strip() for clause in clauses for pattern in _ENGLISH + _VIETNAMESE
+                    for m in pattern.finditer(clause)
+                    if not _excused(clause, m, to_user, period_over) and not _at_gate(clause, m["hit"])), None)
+        if hit and _REQUESTED.search(sentence) and any(_REFUSED.search(s) for _, s in near):
             continue
-        rest_held = any(b == block and (_part([_HOLDS_REST], s, to_user) or _held_work(_HELD, s, to_user, False, s, False))
-                        for b, s in read[n + 1:n + 3])
-        hit = hit or _in_two_parts(
-            sentence, [s for b, s in near if b == block] + titles, to_user, report, rest_held)
+        hit = hit or _in_two_parts(sentence, to_user, report)
         if not hit:
             continue
         full = any(b == block and _READING.search(s) and not _GENERAL.search(s) and not _NOT_NOW.search(s)

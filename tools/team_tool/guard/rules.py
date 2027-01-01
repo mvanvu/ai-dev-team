@@ -491,18 +491,20 @@ def hangup_marker_touched(data):
 # COST-16: an agent past its context limit
 
 CONTEXT_REASON = (
-    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~{limit}k, and Claude Code soon compacts it into "
-    "a summary. Start no new step: finish only an edit you are in the middle of, write your notes or report file in full "
-    "now (done, left with the next step first, failing; in task notes as the `## Hand-over` section, replaced, its "
+    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~{limit}k, and the session soon is compacted into "
+    "a summary, or stops where automatic compaction is off. Start no new step: finish only an edit you are "
+    "in the middle of, write your notes or report file in full now (done, left with the next step first, failing; "
+    "in task notes as the `## Hand-over` section, replaced, its "
     "time and round first; and `unverified: tree not compiled since <step>` when it applies), then end with "
     "`HANDOVER T<id>` and the notes path as your final message; the leader briefs a fresh agent from the notes. A "
     "developer outside a fix round whose finished part is proven and leaves the tree green returns `SPLIT T<id>` "
     "instead, with each part left and its files. Only this call was refused; the next ones go through, also after a "
     "compaction.")
 CONTEXT_WORKFLOW_REASON = (
-    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~{limit}k, and Claude Code soon compacts it into "
-    "a summary. Read nothing more: return your structured answer now, with what you verified so far. Name what you were "
-    "asked to review and did not get to (files, or a part of the dimension) in its `notReviewed` field, or in the "
+    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~{limit}k, and the session soon is compacted into "
+    "a summary, or stops where automatic compaction is off. Read nothing more: return your structured answer now, with "
+    "what you verified so far. Name what you were asked to review and did not get to (files, or a part of the "
+    "dimension) in its `notReviewed` field, or in the "
     "answer's text when it has none; a verdict you could not reach is `uncertain`. Another agent takes the rest from "
     "that answer, so write no notes file and no hand-over message. Only this call was refused; the next ones go "
     "through.")
@@ -1367,10 +1369,8 @@ def held_words(data):
             found += holds(script, code=True)
         return found
     if tool == "Agent" or tool in MESSAGES:
-        titles = [text for key in ("description", "summary", "reason") for text in strings_in(ti.get(key))]
-        texts = [text for key in ("prompt", "message") for text in strings_in(ti.get(key))]
-        return ([hit for text in texts for hit in holds(text, title=" ".join(titles))]
-                + [hit for text in titles for hit in holds(text)])
+        keys = ("prompt", "message", "description", "summary", "reason")
+        return [hit for key in keys for text in strings_in(ti.get(key)) for hit in holds(text)]
     if tool == "Bash":
         command = command_of(data)
         if not any(word in command + cwd_or(data) for word in (".ai-dev-team", "TEAM_WS", "scratchpad")):
