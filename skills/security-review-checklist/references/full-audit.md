@@ -14,7 +14,7 @@ A deployment control outside the repo (proxy, CDN, IAM, broker ACL, headers) tha
 
 | State | Meaning | Severity |
 |---|---|---|
-| `confirmed` | traced in source, shown locally, and survived a second reviewer's attempt to refute it | yes |
+| `confirmed` | traced in source, shown locally, and survived a second verifier's attempt to refute it | yes |
 | `needs_validation` | grounded in source, blocked on one named fact; carries a safe check the owner can run | no |
 | `rejected` | disproved; kept with the reason | no |
 
@@ -24,7 +24,7 @@ Severity: **critical** — an unauthenticated actor gets code execution, the who
 1. **Map** without running anything, with `file:line`: entry points (HTTP, RPC, messages, files, CLI, config, CI, cloud events, model input, deep links, IPC), principals and how each authenticates, authorization and tenant scope, privilege changes, revocation and recovery, sinks; which controls live outside the repo; offline tests usable for proof.
 2. **Coverage table**: surface × boundary × class (§4). Every cell ends `covered`, `candidate`, `needs_validation`, `blocked`, `deferred` or `out_of_scope` — none dropped silently.
 3. **Hunt** each cell from an invariant: the principal and what it controls → the control that should stop it → every path after that control (sibling, legacy, batch, retry, cancel, error, migration routes to the same effect; compare controls for equivalence, not presence) → edge input (empty, zero, negative, max, duplicate, odd encoding, stale, revoked, reordered, concurrent, dependency down). A high or critical root cause → search its variants.
-4. **Refute**: a fresh reviewer who did not raise the candidate tries to disprove it from source and local evidence.
+4. **Refute**: a fresh verifier that did not raise the candidate tries to disprove it from source and local evidence.
 5. **Gaps**: list what the plan missed; hunt it or mark it `deferred` with the reason.
 6. **Report** (§5).
 

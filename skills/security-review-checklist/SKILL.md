@@ -1,6 +1,6 @@
 ---
 name: security-review-checklist
-description: "Threat-model template and vulnerability checklist (OWASP, API Top 10, MASVS, authn/authz, secrets, dependencies, automated abuse) with finding format; full audits and pen-test reviews in its references. Used by the reviewer."
+description: "Threat-model template and vulnerability checklist (OWASP, API Top 10, MASVS, authn/authz, secrets, dependencies, automated abuse) with finding format; full audits and pen-test reviews in its references. Used by the verifier."
 ---
 
 # Security review checklist

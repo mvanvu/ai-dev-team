@@ -6,7 +6,7 @@
 <radialGradient id="rev" cx="0.38" cy="0.35" r="0.75"><stop offset="0" stop-color="#B9C8FF"/><stop offset="1" stop-color="#6C83F0"/></radialGradient>
 <radialGradient id="qc" cx="0.38" cy="0.35" r="0.75"><stop offset="0" stop-color="#FFB3C7"/><stop offset="1" stop-color="#F0607F"/></radialGradient>
 </defs>
-<!-- Leader (gold hub) and the three agents: developer (top), reviewer (bottom right), qc (bottom left). -->
+<!-- Leader (gold hub) and the agents: developer (top), verifier (bottom: review right, tests left). -->
 <rect width="1024" height="1024" rx="224" fill="url(#bg)"/>
 <g stroke="#9FB3E8" stroke-opacity="0.45" stroke-width="28" stroke-linecap="round"><line x1="512" y1="532" x2="512" y2="222"/><line x1="512" y1="532" x2="780.5" y2="687"/><line x1="512" y1="532" x2="243.5" y2="687"/></g>
 <circle cx="512" cy="222" r="112" fill="url(#dev)"/>
