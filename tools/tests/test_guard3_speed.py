@@ -128,8 +128,7 @@ class SpeedTests(gs.GuardCase):
         self.quiet(REVIEW, gate("POLISH-ui"), rows="| POLISH-ui | x | review | 0 |\n")
         self.quiet(REVIEW, gate(), [OTHER], size=330)
         self.asked(REVIEW, gate(), [OTHER], size=270)
-        for extra in ({"stop_hook_active": True}, {"last_assistant_message": "🔄 next: T2"},
-                      {"last_assistant_message": "⏳ waits"}, {"background_tasks": WORKFLOW},
+        for extra in ({"last_assistant_message": "🔄 next: T2"}, {"last_assistant_message": "⏳ waits"}, {"background_tasks": WORKFLOW},
                       {"session_id": "test-speed-plain"}, {"size": 270}):
             with self.subTest(extra):
                 self.quiet(REVIEW, gate(), **extra)
@@ -171,11 +170,13 @@ class SpeedTests(gs.GuardCase):
                       eta(7) + f"- {ago(20)} held for user: T2 design\n"):
             with self.subTest(notes):
                 self.quiet(LATE, notes, [], T2)
-        for status in ("done", "done (push held)", "blocked", "dropped"):
+        hold = f"- {ago(40)} T2 blocked: needs user\n"
+        self.quiet(LATE, eta(7) + hold, [], T2)
+        self.asked(LATE, eta(7) + hold + f"- {ago(30)} user answered T2, goes on\n", [], T2)
+        for status in ("done", "done (push held)", "blocked", "dropped", "✅", "finished", "complete", "committed"):
             with self.subTest(status):
                 self.quiet(LATE, eta(7), [], T2.replace("in progress", status))
-        for extra in ({"stop_hook_active": True}, {"last_assistant_message": "🔄 next: T2"}):
-            self.quiet(LATE, eta(7), [], T2, **extra)
+        self.quiet(LATE, eta(7), [], T2, last_assistant_message="🔄 next: T2")
 
     def test_times_around_midnight(self):
         day = time.localtime()
@@ -203,6 +204,74 @@ class SpeedTests(gs.GuardCase):
         gs.write(tasks, text.replace(f"T2 {ago(8)}", f"T2 {ago(6)}"))
         again = stop(lead)
         self.assertTrue(LATE in again and REVIEW not in again, "a new time that passed too: " + again)
+
+    def test_both_checks_also_hold_on_a_stop_already_sent_back(self):
+        notes = f"\n## Notes\n{gate()}eta: ~{ago(-9)} (T2 {ago(8)})\n"
+        sent_back = {"stop_hook_active": True}
+        for agents in ([], [OTHER]):
+            got = self.end(notes, agents, **sent_back)
+            self.assertTrue(REVIEW in got and LATE in got, got)
+        self.assertNotIn("no checkpoint", got)
+        _, _, lead = gs.batch_run("test-speed-active", ROWS + notes)
+        forget("test-speed-active")
+        self.assertIn(REVIEW, stop(lead))
+        for _ in range(4):
+            self.assertEqual(stop(gs.with_(lead, sent_back)), "", "no loop")
+        forget("test-speed-active")
+        self.assertIn(REVIEW, stop(gs.with_(lead, sent_back)))
+        for _ in range(4):
+            self.assertEqual(stop(gs.with_(lead, sent_back)), "", "no loop")
+
+    def test_a_half_held_for_its_sibling_is_asked_for_in_ordinary_wordings(self):
+        for status in ("in progress", "review", "in review"):
+            rows = f"| T1a | list, part 1 | {status} | 0 |\n| T1b | part 2 | in progress | 0 |\n| T2 | x | todo | 0 |\n"
+            for note in ("reviewed together with T1b", "will be reviewed once T1b is done", "review starts with T1b",
+                         "waits for its other half", "T1b is next", "one reviewer for both when T1b is DONE"):
+                with self.subTest((status, note)):
+                    self.asked("T1a passed", f"- {ago(9)} T1a DONE gate ok; {note}\n", [], rows)
+            for note in ("T1a is reviewed after T1b", "T2 review (opus): APPROVED, T1a still waits",
+                         "T1b review started; T1a comes later", "T1b at 60%, T1a joins it later",
+                         "running: T1b (developer), T1a built", "T1b spawn: developer, after T1a",
+                         "held for user: push of T1a", f"eta: ~{ago(-60)} (T1a {ago(-20)}, T1b {ago(-30)})"):
+                with self.subTest((status, note)):
+                    self.asked("T1a passed", gate("T1a") + f"- {ago(5)} {note}\n", [], rows)
+            for description in ("Build T1b, second half of T1a", "Build T1b (joins T1a)", "Build T2, uses the kit of T1a"):
+                with self.subTest((status, description)):
+                    self.asked("T1a passed", gate("T1a"), [(DEV, description, "x", True)], rows)
+            self.quiet(REVIEW, gate("T1a") + gate("T1b"), [(DEV, "Build T1a, T1b", "x", True)], rows)
+        self.asked("T1 passed", f"- {ago(9)} T1 DONE, DONE gate ok. T2 re-check: APPROVED, T2 done\n")
+        self.asked("T1, T2 passed", f"- {ago(9)} T1, T2 DONE gate ✓\n")
+
+    def test_only_a_gate_that_passed_counts_and_for_its_own_task(self):
+        rows = T1.replace("review", "in progress") + "| T4 | x | in progress | 0 |\n| T5 | x | todo | 0 |\n"
+        for note in ("T5 can start, T4 DONE gate ok", "T5 waits for T4; T4 DONE, DONE gate ok",
+                     "T4 DONE gate: accepted", "T4 DONE gate round 2: ok"):
+            with self.subTest(note):
+                self.asked("T4 passed", f"- {ago(9)} {note}\n", [], rows)
+        for note in ("T1 DONE gate failed: guard ✓, rule table missing", "T1 DONE gate sent back, guard ✓, table open",
+                     "DONE gate T1: guard ✓, table ✗", "T5 DONE gate ok"):
+            with self.subTest(note):
+                self.quiet(REVIEW, f"- {ago(9)} {note}\n", [], rows)
+        self.quiet(REVIEW, gate() + f"- {ago(5)} T1 sent back: no table\n", [], rows)
+        for status in ("review ✓", "review r1: passed", "review 2/3, approved", "in review (APPROVED)"):
+            with self.subTest(status):
+                self.quiet(REVIEW, "", rows=T1.replace("review", status))
+
+    def test_holds_routes_and_odd_rows(self):
+        hold = f"- {ago(40)} T1 blocked: needs user\n"
+        self.quiet(REVIEW, hold)
+        self.asked(REVIEW, hold + f"- {ago(30)} user answered T1, goes on\n" + gate())
+        light = f"- {ago(30)} T1 route: light tier\n" + gate()
+        self.quiet(REVIEW, light, [(QC, "QC T1", "x", True)])
+        self.asked("no qc in Verify mode", light)
+        self.asked(REVIEW, "\n| ID | Covers |\n|---|---|\n| T1 | AC-1 |\n\n" + gate())
+        for row in ("T1 [security]", "T1 (security)", "T1 security", "T1 / T2"):
+            with self.subTest(row):
+                _, _, lead = gs.batch_run("test-speed-odd", T1.replace("T1", row) + "\n## Notes\n" + gate())
+                forget("test-speed-odd")
+                got = [stop(lead) for _ in range(4)]
+                self.assertLessEqual(sum(REVIEW in one for one in got), 1, got)
+                self.assertEqual(REVIEW in got[0], "[" in row or "(" in row, got[0])
 
 
 if __name__ == "__main__":
