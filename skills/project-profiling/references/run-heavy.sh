@@ -6,7 +6,8 @@
 # Usage: $TEAM_BIN/run-heavy.sh <command> [args...]
 #        $TEAM_BIN/run-heavy.sh --status      print every slot (free, or the command, directory, start time and RAM
 #                               need), CPU and RAM against the start gate, the I/O and disk gates, why the first waiter
-#                               waits and the waits of the last 60 minutes (ALARM: callers starve)
+#                               waits and the waits of the last 60 minutes (ALARM: callers starve); commands are cut
+#                               to 120 bytes, --status --whole prints them in full
 # Start: at once while no other heavy command runs. Beside others, when all of these hold: the CPU was busy for less
 #        than MAX_LOAD % of the last START_GAP s (waiting for I/O counts as idle); RAM in use + this command's need +
 #        what each running one may still grow to its own need is at most MAX_LOAD % of the total; and the last start is
@@ -465,6 +466,13 @@ survey() {
     reserve "$n" "$u"
   done
 }
+whole_lines=0
+# A line of self_line with its command cut, so that a list of test files does not fill the reader's context.
+shown_line() {
+  local command=${1%  [*}
+  if [ "$whole_lines" -eq 1 ] || [ "$command" = "$1" ]; then printf '%s\n' "$1"; return; fi
+  printf '%s  [%s\n' "$(cut_to 120 "$command" ' ...')" "${1##*  [}"
+}
 slot_lines() {
   local i=1 n=1 last
   for last in $held; do n=$last; done
@@ -473,7 +481,7 @@ slot_lines() {
   [ -n "$slots" ] || [ "$busy" -eq 0 ] || last=$(( n + 1 ))
   while [ "$i" -le "$last" ] || [ "$i" -le "$n" ]; do
     case "$held" in
-      *" $i "*) echo "slot $i/$last: $(owner_line "$i")" ;;
+      *" $i "*) echo "slot $i/$last: $(shown_line "$(owner_line "$i")")" ;;
       *) [ "$i" -le "$last" ] && echo "slot $i/$last: free" ;;
     esac
     i=$(( i + 1 ))
@@ -501,11 +509,13 @@ mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; 
 # A waiter's ticket counts while its process lives and refreshed it in the last 10 s.
 ticket_live() { kill -0 "$2" 2>/dev/null && [ $(( $3 - $(mtime "$1") )) -le 10 ]; }
 flat() { printf '%s' "$1" | tr '[:cntrl:]' ' '; }
-# At most 80 bytes of $1 on one line. The last character goes when the cut may have split it: half of one makes tools
-# in a UTF-8 locale take the whole output for binary.
-short() {
-  flat "$1" | LC_ALL=C sed -e 's/^\(.\{80\}\)..*$/\1/' -e 't cut' -e b -e ':cut' -e $'s/[\300-\377][\200-\277]*$//'
+# At most $1 bytes of $2 on one line, then $3 when it was cut. The last character goes when the cut may have split it:
+# half of one makes tools in a UTF-8 locale take the whole output for binary.
+cut_to() {
+  flat "$2" | LC_ALL=C sed -e "s/^\(.\{$1\}\)..*\$/\1/" -e 't cut' -e b -e ':cut' -e $'s/[\300-\377][\200-\277]*$//' \
+    -e "s/\$/${3:-}/"
 }
+short() { cut_to 80 "$1"; }
 self_line() { printf '%s  [%s, since %s, needs %s MB]\n' "$1" "$(flat "$PWD")" "$(date +%H:%M:%S)" "$need_mb"; }
 # Line 1: command, directory, start time, RAM need; line 2: the wrapper's pid. The command stays whole: rule-checks.sh disk
 # keeps the build output of a worktree whose path it finds there.
@@ -779,6 +789,7 @@ size_run() {
 }
 
 if [ "$1" = "--status" ]; then
+  [ "${2:-}" != --whole ] || whole_lines=1
   status
   exit 0
 fi
@@ -822,7 +833,7 @@ if disk_low; then
   disk_start=$(date +%s)
   while disk_low; do
     if [ $(( $(date +%s) - disk_start )) -ge "$disk_wait_s" ]; then
-      echo "run-heavy: disk still under ${disk_min} GB free, not started: $shown" >&2
+      echo "run-heavy: disk still under ${disk_min} GB free, not started: $(cut_to 120 "$shown" " ...")" >&2
       echo "run-heavy: report BLOCKED (qc: QC_BLOCKED) with reason \`disk\` and delete nothing yourself (COST-22)" >&2
       exit 76
     fi
@@ -947,13 +958,13 @@ on_signal() {
 }
 
 timed_out() {
-  echo "run-heavy: timed out after ${run_s}s and was stopped: $shown" >&2
+  echo "run-heavy: timed out after ${run_s}s and was stopped: $(cut_to 120 "$shown" " ...")" >&2
   echo "run-heavy: report it as hung (which test or step was running), do not rerun it unchanged" >&2
 }
 
 conclude() {
   if [ "$oom" -eq 1 ]; then
-    echo "run-heavy: killed at the ${max_gb} GB memory cap (heavy_max_gb), exit 137: $shown" >&2
+    echo "run-heavy: killed at the ${max_gb} GB memory cap (heavy_max_gb), exit 137: $(cut_to 120 "$shown" " ...")" >&2
     echo "run-heavy: report it; lower the command's workers, or the user sets heavy_max_gb in local.md (else the cap is the RAM free at the start)" >&2
     exit 137
   fi

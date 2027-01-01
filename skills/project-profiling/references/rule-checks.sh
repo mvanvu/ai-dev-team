@@ -808,7 +808,7 @@ disk_check() {
   local min_mb="${AI_DEV_TEAM_DISK_MIN_MB:-100}"
   printf '%s' "$min_mb" | grep -Eq '^[0-9]+$' || min_mb=100
   DISK_MIN_KB=$((min_mb * 1024))
-  DISK_HEAVY=$("$(dirname "$0")/run-heavy.sh" --status 2>/dev/null | grep -E '^slot [0-9]+/[0-9]+: ' | grep -Ev ': free$' || true)
+  DISK_HEAVY=$("$(dirname "$0")/run-heavy.sh" --status --whole 2>/dev/null | grep -E '^slot [0-9]+/[0-9]+: ' | grep -Ev ': free$' || true)
   while IFS= read -r line; do
     case "$line" in
       "worktree "*) disk_worktree "$repo" "$wt" "$head" || status=1; wt="${line#worktree }"; head="" ;;

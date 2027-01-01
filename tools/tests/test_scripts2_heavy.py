@@ -526,6 +526,24 @@ class RunHeavy(HeavyCase):
             with self.subTest(what):
                 self.assertEqual(re.findall(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", shown), [], repr(shown))
 
+    def test_run_heavy_cuts_long_commands_where_they_are_shown(self):
+        files = ["test/some/folder/part_%03d_test.dart" % n for n in range(300)] + ["last/worktree"]
+        owner = os.path.join(self.t, "heavy.lock.owner")
+        running = self.spawn(["sh", "-c", "sleep 60", "sh"] + files)
+        wait_until("it runs", lambda: os.path.exists(owner) and "last/worktree" in read(owner))
+        waiting = err_of(self.heavy(["true"]))
+        status, whole = out_of(self.heavy(["--status"])), out_of(self.heavy(["--status", "--whole"]))
+        self.reap(running)
+        for shown in (waiting, status):
+            held = next(line for line in shown.split("\n") if "slot 1/1: " in line)
+            command, _, place = held.partition("  [")
+            self.assertIn("sh -c sleep 60 sh test/some/folder/part_000_test.dart", command)
+            self.assertTrue(command.endswith(" ..."), command)
+            self.assertLessEqual(len(command), 120 + len("  slot 1/1:  ..."))
+            self.assertRegex(place, r"^/.*, since [0-9:]{8}, needs \d+ MB\]$")
+            self.assertLess(len(shown), 1500)
+        self.assertIn("last/worktree  [", whole, "the clean-up looks for a worktree's path in the whole command")
+
     def test_run_heavy_shows_and_stores_no_token_of_a_command(self):
         token = "gh" + "p_" + "Ab3x" * 9
         owner = os.path.join(self.t, "heavy.lock.owner")
