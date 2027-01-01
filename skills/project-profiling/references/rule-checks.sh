@@ -59,9 +59,9 @@
 #                           COST-16   context size (input + cache tokens of the last turn) and turn count of every
 #                           agent of the newest leader session of the project (default: current dir) whose
 #                           transcript changed in the last <minutes> (default 30); `HANDOVER` past the
-#                           hand-over point (the compact limit of Claude Code less the room for it; none with a
-#                           200K window); an agent of a Workflow run (`workflow …`) takes no message: the
-#                           guard ends it itself
+#                           hand-over point (the compact limit of Claude Code less the room for it; none where
+#                           it compacts a 200K window); an agent of a Workflow run (`workflow …`) takes no
+#                           message: the guard ends it itself
 #   run-cost [project dir] [since]
 #                           COST-40   not a check: tokens (fresh input, cache write, cache read, output), turns and
 #                           wall time of the leader and every agent, summed per agent, per task (T<n>, FR-<n>, C-<n> in

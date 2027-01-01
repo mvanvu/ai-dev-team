@@ -337,6 +337,30 @@ class ContextLimitTest(gs.GuardCase):
                     end = {"hook_event_name": "Stop", "last_assistant_message": "T3 merged"}
                     self.assertNotIn("past ~", gs.in_process(gs.with_(lead, end)))
 
+    def test_a_200k_window_that_never_compacts_is_handed_over(self):
+        told = {"model": HAIKU, "context_window": {"context_window_size": 200_000}}
+        settings = os.path.join(gs.scratch(), "settings.json")
+        gs.write(settings, '{"autoCompactEnabled": false}')
+        for env in ({"DISABLE_AUTO_COMPACT": "1"}, {"DISABLE_COMPACT": "1"},
+                    {"CLAUDE_CONFIG_DIR": os.path.dirname(settings)}):
+            name = next(iter(env))
+            with self.subTest(name), mock.patch.dict(os.environ, env):
+                launcher()
+                self.addCleanup(clear_env)
+                _, _, refused = self.sized_refusal("test-off-" + name)
+                self.assertEqual(refused("d1", DEV, 155, model=HAIKU, event=told), "")
+                self.assertIn("past ~160k", refused("d1", DEV, 165, model=HAIKU, event=told))
+                self.assertEqual(refused("d1", DEV, 170, model=HAIKU, event=told), "", "one refusal only")
+                spawn = agent_tool("developer", "Build T7 export", "x")
+                _, lead = gs.sized_run("test-off-small-" + name, 155)
+                self.assertEqual(gs.in_process(gs.with_(gs.with_(lead, told), spawn)), "")
+                _, lead = gs.sized_run("test-off-lead-" + name, 165)
+                lead = gs.with_(lead, told)
+                self.assertIn("past ~160k", gs.in_process(gs.with_(lead, spawn)))
+                end = {"hook_event_name": "Stop", "last_assistant_message": "T3 merged"}
+                self.assertIn("past ~160k", gs.in_process(gs.with_(lead, end)))
+                self.assertEqual(gs.in_process(gs.with_(lead, spawn)), "", "the reminder lifts the refusal")
+
     def test_an_absurd_window_leaves_the_other_rules_on(self):
         _, lead = gs.sized_run("test-absurd", 40)
         who = gs.with_(lead, {"agent_id": "a1", "agent_type": DEV})

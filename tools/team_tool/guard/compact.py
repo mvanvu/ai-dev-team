@@ -243,8 +243,10 @@ def compact_limit(model, window, project, leader, log):
     return min(size - MARGIN, int(size * share / 100)) if share else size - MARGIN
 
 
-def hand_over_at(*conversation):
+def hand_over_at(model, window, project, leader, log):
     """The context size at which a conversation hands over: the room for it before the compact limit. None where that
-    is under `FIRST_POINT` (a 200K window): there the conversation goes on through its compactions."""
-    at = compact_limit(*conversation) - HAND_OVER_ROOM
-    return at if at >= FIRST_POINT else None
+    is under `FIRST_POINT` (a 200K window): there the conversation goes on through its compactions. Without automatic
+    compaction it would stop, so there an early point counts too, once it leaves two such rooms to work in."""
+    at = compact_limit(model, window, project, leader, log) - HAND_OVER_ROOM
+    least = 2 * HAND_OVER_ROOM if _switched_off(_settings(project)) else FIRST_POINT
+    return at if at >= least else None

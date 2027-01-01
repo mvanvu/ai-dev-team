@@ -353,9 +353,10 @@ _NO_NEED = Re(
     r"|(?:đã|vốn) (?:đạt|xanh|qua|pass)|(?:on|for) (?:the )?files (?:that )?(?:nobody|no one) (?:has )?changed)\b"
     r"(?: (?:when|while|if|khi|nếu) (?:[^\s,;:.]+ ){1,2}(?:(?:is|are) unchanged|(?:did|has|have) not changed?|chưa đổi))?"
     r"(?:\W*$|[.!?]\W| là tính năng\b)")
+# only takes that exemption away, so it can be wide
 _HOLDS_REST = Re(
-    r"^(?:(?:and|but|then|please|so|hãy|cứ|thì|còn)[ ,]+)*(?:wait|hold|pause|stop|leave|keep|defer|postpone|chờ|đợi|hoãn"
-    r"|dừng|ngừng|giữ|để|khoan)\b")
+    rf"(?P<hit>\b(?:{_WAIT}|leave|keep|stays?|stop\w*|off|later|until|till|chờ|đợi|hoãn|dừng|ngừng|giữ|khoan|tạm"
+    r"|để (?:lại )?sau)\b)")
 # "không có việc nào bị giữ lại …": nothing is held
 _KHONG_NAO = Re(
     r"\bkhông (?:(?:có|còn) )?(?:[^\s,;:.]+ ){0,3}?(?:nào|gì) (?:(?:đang|còn|bị|phải|được) ){1,3}$")
@@ -710,7 +711,8 @@ def holds(text, code=False, to_user=False, title="", report=False):
                     if not _excused(sentence, m, to_user, period_over) and not _at_gate(sentence, m["hit"])), None)
         if hit and _REQUESTED.search(sentence) and any(_REFUSED.search(s) for _, s in [(block, sentence)] + near):
             continue
-        rest_held = any(b == block and _HOLDS_REST.match(s) for b, s in read[n + 1:n + 3])
+        rest_held = any(b == block and (_part([_HOLDS_REST], s, to_user) or _held_work(_HELD, s, to_user, False, s, False))
+                        for b, s in read[n + 1:n + 3])
         hit = hit or _in_two_parts(
             sentence, [s for b, s in near if b == block] + titles, to_user, report, rest_held)
         if not hit:
