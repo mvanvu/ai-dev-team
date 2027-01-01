@@ -74,6 +74,8 @@ OPEN_END = re.compile(r"\b(todo|wip|in progress)\W*\Z")
 SAID = re.compile("[:()\\[\\],;\u2014\u2013\u2192]")
 
 HOLD = re.compile(r"\b(held for (the )?user|blocked: needs user|waiting on user|needs your decision)\b", re.IGNORECASE)
+# a further line of a note that is a hold of its own
+OPENS_HOLD = re.compile(rf"[\W_]*(?:{STAMP}\b)?[\W_]*{HOLD.pattern[2:]}", re.IGNORECASE)
 DECISION = re.compile(r"\b(?:USER|REQ)-\d+|\bD\d+\b|\b[Uu]ser (?:has )?(?:chose|decided|approved|wants|said)\b")
 MARKER = re.compile(r"\bbug candidate\b|\bworktree route\b|\bmerged unfinished\b", re.IGNORECASE)
 
@@ -1083,17 +1085,63 @@ def print_rows(lines, open_rows):
         print(line + doubt)
 
 
+def newest_notes(blocks, resume):
+    """The timeline notes after the `resume:` note, or without one the last ten: what no later note sums up."""
+    timed = [n for n, b in enumerate(blocks) if b.kind == TIMED]
+    return set(timed[-10:] if resume is None else (n for n in timed if n > resume))
+
+
+def holds_of(lines, blocks, board, unsure):
+    """([(line number, text)], line numbers): what waits for the user, in the order of the board and shortened to the part
+    that says so, and the holds that name finished tasks only. Those of the task rows and of the `resume:` note, which are
+    printed whole, are left out."""
+    last = {b.key: n for n, b in enumerate(blocks) if b.key is not None}
+    newest = newest_notes(blocks, last.get("resume"))
+    rows = [r for r in board.rows if r.status is not None]
+    of_over = naming(r.id for r in rows if r.finished())
+    of_open = naming(r.id for r in rows if not r.finished())
+    headings = [(n, line) for n, line in enumerate(lines) if line.startswith("#")]
+    held, settled = [(n, told(lines[n])) for n in unsure if HOLD.search(lines[n])], []
+    for n, block in enumerate(blocks):
+        if (block.key or "").startswith("resume") or last.get(block.key, n) != n or "phase0:" in block.body[0]:
+            continue
+        heading = next((line for at, line in reversed(headings) if at < block.at), "")
+        found = [at for at, line in enumerate(block.body)
+                 if (OPENS_HOLD.match if at else HOLD.search)(line) or not at and HOLD.search(heading)]
+        if not found:
+            continue
+        whole = "\n".join(block.body)
+        if n not in newest and names_one(of_over, whole) and not names_one(of_open, whole):
+            settled.append(block.at)
+        else:
+            held.append((block.at, told(*(line for at, line in enumerate(block.body) if at >= found[0] or not at))))
+    return sorted(held), settled
+
+
+def told(head, *more):
+    """A hold in one line: its beginning, and all from the sentence on that says it waits for the user."""
+    head = head.strip(SPACE).removeprefix("- ")
+    says = HOLD.search(head)
+    if says and says.start() > 60:
+        begins = max(head.rfind(end, 0, says.start()) + 2 for end in (". ", "; ", ": "))
+        begins = max(begins, says.start() - 100)
+        head = f"{head[:40]} \u2026 {head[begins:]}" if begins > 60 else head
+    elif not says and more and len(head) > 60:
+        head = head[:60]
+    return " \u2026 ".join([head, *(line.strip(SPACE) for line in more if line.strip(SPACE))])
+
+
 def print_notes(blocks, open_rows, finished_rows):
     last = {b.key: n for n, b in enumerate(blocks) if b.key is not None}
     resume = last.get("resume")
     texts = ["\n".join(b.body).rstrip(SPACE) for b in blocks]
     timed = [n for n, b in enumerate(blocks) if b.kind == TIMED]
-    newest = timed[-10:]
+    newest = newest_notes(blocks, resume)
     of_over = naming(r.id for r in finished_rows)
     of_open = naming(r.id for r in open_rows)
 
     def after(n):
-        return n in newest if resume is None else n > resume
+        return n in newest
 
     past = []
     for row in open_rows:

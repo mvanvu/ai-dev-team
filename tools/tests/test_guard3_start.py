@@ -70,6 +70,28 @@ class StartNudgeTests(gs.GuardCase):
         self.passes({"tool_name": "Agent", "tool_input": {
             "subagent_type": gs.VERIFIER, "model": "opus", "description": "Verify T1", "prompt": "Verify T1"}})
 
+    def test_a_call_that_acts_is_no_reading(self):
+        for command in (
+                "git merge --no-edit task/t1 | tail -3", "npm test 2>&1 | tail -5", "git fetch && git status --short",
+                "git commit -m \"$(cat <<'E'\nfix\nE\n)\"", "/b/rule-checks.sh end-clean --fix /r | tail -20",
+                "kill $(cat /r/pid)", "kill \"$(cat /r/pid)\"", "/b/rule-checks.sh light-start /r | head",
+                "git -C /r switch task/t1\ngit log -3", "cat a.sh | sh", "git show x | ssh h", "X=`git merge x`; cat a.md",
+                "cat a.md; python3 -m unittest", "ls && make build", "find . -name x -exec chmod +x {} +",
+                "sed -n 1,9p a.md || npm run build", "grep -l x a | xargs kill", "git -C /r pull; git diff",
+                "run-heavy.sh npm test; cat a", "cat \"a"):
+            with self.subTest(command):
+                self.passes(shell(command))
+
+    def test_a_call_that_only_reads_is_reading_in_any_dress(self):
+        for command in (
+                "# the board\ncat a.md", "(cd /r && git --no-pager log -5) | cat", "X=1 cat a.md", "timeout 5 cat a.md",
+                "cat a.md 2>&1 | sort | uniq -c | tail -5", "echo \"== a; b\"; sed -n '1,9p' a.md; echo; ls /r || true",
+                "for f in a b; do cat $f; done", "head -5 $(ls *.md)", "git -C \"/r x\" -c color.ui=never diff | wc -l",
+                "find . -name '*.md' -exec grep -l x {} +", "cat <<'E'\nx\nE\ncat a.md", "{ cat a; }",
+                "run-heavy.sh --status; df -h /; git -C /r worktree list; git log -3"):
+            with self.subTest(command):
+                self.assertIn("COST-16", self.reason(shell(command)))
+
     def test_under_the_room_and_past_the_hand_over_point_it_passes(self):
         self.passes(grown=ROOM - 1)
         self.passes(grown=300)
@@ -128,13 +150,28 @@ class StartNudgeTests(gs.GuardCase):
 
     def test_a_hand_off_in_the_middle_of_planning_passes(self):
         for said in ("finish the plan of the export, then its gate", "Phase 3, the user approved the spec",
-                     "write its spec"):
+                     "write its spec", "go on with Phase 2 of the export", "Verify is over. Next: draft the export plan",
+                     "plan the next batch, then brief it", "go on planning the export", "**Phase 1**: spec of the export"):
             with self.subTest(said):
                 self.passes(rows=TODO + "\n## Notes\n- 10:00 resume: hand-off on box\n  Run: " + said + "\n")
-        for said in ("Verify T1, its plan is approved", "fix round of T1"):
+        for said in (
+                "Verify T1, its plan is approved", "fix round of T1", "verify T1, write the brief, then update the board",
+                "T1 finished Phase 3 plan gate; next: verify T1", "redo the board row of T1", "write the board row, then T1",
+                "finish the verifier plan review of T1", "write the brief of T1 from the plan", "finish T1 as the spec says",
+                "Phase 3 is done; brief T1", "Phase 2 passed, verify T1", "planning of batch 3 waits; build T1",
+                "do not write the plan again, build T1", "brief T1 before you write the next spec",
+                "T1 waits for Phase 3 of T9; build T2", "write the test plan of T1", "plan review of T1, then merge"):
             with self.subTest(said):
                 self.assertIn("COST-16", self.reason(
                     rows=TODO + "\n## Notes\n- 10:00 resume: hand-off on box\n  Run: " + said + "\n"))
+
+    def test_only_the_next_step_of_a_hand_off_tells_planning(self):
+        note = TODO + "\n## Notes\n- 10:00 resume: hand-off on box\n  **Run**: build T1\n"
+        for line in ("**Where to look**: Phase 3 of the plan", "**Each open task**: T1: its developer may write the plan anew"):
+            with self.subTest(line):
+                self.assertIn("COST-16", self.reason(rows=note + "  " + line + "\n"))
+        self.passes(rows=note + "- 10:10 resume add: first write the spec of the export\n")
+        self.passes(rows=TODO + "\n## Notes\n- 10:00 resume: hand-off on box\n  write the spec of the export\n")
 
     def test_other_sessions_pass(self):
         self.passes(switch=False)

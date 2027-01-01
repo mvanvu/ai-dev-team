@@ -545,18 +545,29 @@ START_REASON = (
 GO_ON = frozenset(
     "command message name args ai dev team on continue resume go keep going hangs up please the run work next "
     "tiếp tục làm đi chạy nhé".split())
-READS = Re(
-    r"(?:^|[;&|(\n])\s*(?:(?:cat|sed|head|tail|less|awk|grep|egrep|rg|find|ls|jq|wc)\s"
-    r"|git\s+(?:-C\s+\S+\s+)?(?:log|show|diff|status|blame)\b|\S*rule-checks\.sh[\"']?\s+board-open\b)")
 OWN_ROUTE_FILE = Re(
     r"(?:plan-phases|request-research)\.md|(?:spec-writing|technical-design)/|project-profiling/SKILL\.md")
 OWN_ROUTE_WRITE = Re(r"(?:^|/)(?:0[12]_(?!tasks)[\w.-]+|project-profile)\.md$")
 OWN_ROUTE_SHELL = Re(r">\s*[\"']?[^\s\"']*(?:0[12]_(?!tasks)[\w.-]+|project-profile)\.md")
-# a `resume:` note whose next step is planning
-PLANS_NEXT = Re(
-    r"\bphase [1-3]\b|\bplanning\b|\b(?:write|finish|revise|draft|redo)\b[^.;\n]{0,40}\b(?:plan|spec|board)\b", "I")
+# the items of a `resume:` note (hand-off.md §1): only the first two kinds tell the next step
+NOTE_ITEM = Re(
+    r"(?:-\s+)?(?:\d\d:\d\d\s+)?\W*(?:(resume|run)|each open task|only in this context|where to look)\b[^:\n]{0,40}:", "I")
+SENTENCE = Re(r"[.;](?=\s|$)|\n")
+# what a sentence tells to do stands at the start of a part of it, these words before it aside
+PART = Re(r"(?:^|,|:\s|\bthen\b)[\W_]*(?:(?:please|now|next|first|and|so|start|continue|resume|go|on|with|to|you|can|may"
+          r"|should|do)\b[\W_]*)*", "I")
+NOT_NEXT = r"(?![^,]*\b(?:is|are|was|done|finished|passed|approved|over|ended|closed|complete|waits?|stays?|later|after)\b)"
+PLANS = Re(
+    rf"(?:phase [1-3]|planning)\b{NOT_NEXT}|plan (?:the|a|an|its|this|that|next)\b"
+    r"|(?:write|finish|revise|draft|redo) (?:(?:the|a|an|its|this|that|new|next) )*(?!test |check |e2e )(?:[\w'-]+ )?"
+    r"(?:plan|spec)\b(?!\s+(?:review|gate|row|check))", "I")
 OWN_ROUTE_TOOLS = ("WebSearch", "WebFetch", "AskUserQuestion", "EnterPlanMode",
                    "Agent", "Task", "Workflow", "SendMessage")
+
+
+def told_to(pattern, sentence):
+    """Whether a sentence tells its reader to do what the pattern names; one that only mentions it does not."""
+    return any(pattern.match(sentence, part.end()) for part in PART.finditer(sentence))
 
 
 def leaves_light_start(name, given):
@@ -583,7 +594,13 @@ def row_to_brief(root):
 def plans_next(root):
     """Whether the newest `resume:` note hands over planning, which no call of this session shows yet."""
     from ..snippets.start import read_board as read_start
-    return bool(PLANS_NEXT.search("\n".join((read_start(rt.join(root, BOARD)) or ((), ()))[1])))
+    found = read_start(rt.join(root, BOARD))
+    step, told = False, []
+    for line in found.resume if found else ():
+        item = NOTE_ITEM.match(line)
+        step = bool(item[1]) if item else step
+        told += SENTENCE.split(line) if step else []
+    return any(told_to(PLANS, sentence) for sentence in told)
 
 
 def writes_file(command):
@@ -597,11 +614,10 @@ def start_nudge(data, root):
     briefing an agent is refused one reading call, once per session. Returns the deny text, or None."""
     tool, given = data.get("tool_name"), tool_input(data)
     command = command_of(data) if tool == "Bash" else ""
-    if tool not in ("Read", "Grep", "Glob") and not (
-            READS.search(command) and not writes_file(command)):
-        return None
     marker = rt.join(rt.gettempdir(), "%s%s-start" % (CONTEXT_PREFIX, session(data)))
-    if os.path.exists(marker) or not row_to_brief(root):
+    if tool not in ("Read", "Grep", "Glob", "Bash") or os.path.exists(marker):
+        return None
+    if tool == "Bash" and (not shell.reads_only(command) or writes_file(command)) or not row_to_brief(root):
         return None
     transcript = str_or(data.get("transcript_path"), "")
     before, calls = start_of_run(transcript)
@@ -2000,6 +2016,11 @@ VERIFY = Re(r"\bverify\b", 'I')
 MODE = Re(r"\b(?:(prepar|plan[ _-](?:review|pass|fail)|threat[ -]model|final[ -]review|full[ -]audit|sign[ -]?off)\w*"
           r"|(?:verify|re-?check|review|qc)\b)", 'I')
 OPENING = Re(r"[\W_]*(?:mode\W+)?(.*)", "IS")
+# a message that tells to check the code of a task, not its plan or drafts, and not at a later time
+CHECKS_CODE = Re(
+    r"(?:verify|re-?check|review|qc)\b(?!\W+(?:\S*\d\S*\s+)?(?:(?:the|its|a|this|that)\s+)*(?:\w+\s+)?"
+    r"(?:plans?|drafts?|them|these|those|spec|threat model|check set)\b)", "I")
+AT_A_LATER_TIME = Re(r"[\W_]*(?:when|once|if|until|after|as soon as)\b", "I")
 # lines of variables a brief may open with, each of any length
 EXPORTS = Re(r"(?:[\s`]*(?:export[ \t][^\n]*|```\w*[ \t]*)(?:\n|\Z))*")
 # the modes that neither write a task's check set nor verify its code
@@ -2180,14 +2201,15 @@ def addressed_tasks(text, rows):
 def message_turn(at, text, tasks, rows, before=""):
     """The turn a message starts in an agent that has `tasks` and worked in the mode `before`, or None when it
     changes nothing in its work: a verdict on its test plan, or word of other tasks only. An agent that verifies no code
-    yet still does none after a message that names no mode."""
+    yet still does none until a sentence tells it to."""
     opens = MODE.match(OPENING.match(text)[1])
     if PLAN_VERDICT.match(opens[0]) if opens else PLAN_VERDICT.search(text):
         return None
     named = named_tasks(text, rows)
     if not opens and named and tasks and not set(named) & set(tasks):
         return None
-    keeps = before in NO_CHECK_SET and all(found[1] for found in MODE.finditer(text))
+    keeps = before in NO_CHECK_SET and not any(
+        told_to(CHECKS_CODE, said) and not AT_A_LATER_TIME.match(said) for said in SENTENCE.split(text))
     return Turn(at, mode_of(text) or (before if keeps else ""), addressed_tasks(text, rows) or tasks)
 
 

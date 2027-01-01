@@ -9,16 +9,21 @@ import shutil
 import signal
 import socket
 import subprocess
+import time
+from collections import namedtuple
 
 from . import arg
-from .board import SPACE, TIMED, board_rows, notes_read, places, print_rows, text_lines, unsure_lines
+from .board import SPACE, TIMED, board_rows, holds_of, notes_read, places, print_rows, text_lines, unsure_lines
 
 MOST = 12_000
 # what each part gets when all are long; a part that needs less leaves the rest to the others
 SHARES = (("resume", 5_600), ("rows", 2_600), ("rules", 2_000))
+# the least the rows keep when the holds for the user need room
+ROWS_LEAST = 1_400
 WIDTHS = (3000, 2000, 1400, 1000, 700, 500, 350, 250, 180, 120)
 FETCH_SECONDS = 20
 VERSION_SECONDS = 10
+END_SECONDS = 2
 GB = 1 << 30
 
 HAND_OFF = re.compile(r"\bresume:\s*(hand-off|pause)\s+on\s+([\w.-]+)", re.IGNORECASE)
@@ -59,14 +64,25 @@ class Started:
         try:
             out = self.child.communicate(timeout=self.seconds)[0]
         except subprocess.TimeoutExpired:
-            if hasattr(os, "killpg"):
-                with contextlib.suppress(OSError):
-                    os.killpg(self.child.pid, signal.SIGKILL)
-            self.child.kill()
+            self.end()
             self.child.wait()
             self.child.stdout.close()
             return None
         return out.decode("utf-8", "replace").strip() if self.child.returncode == 0 else None
+
+    def end(self):
+        """Ends it with all it started, by a signal git removes its lock files on, and after a while by one that no
+        program can ignore."""
+        if hasattr(os, "killpg"):
+            with contextlib.suppress(OSError):
+                os.killpg(self.child.pid, signal.SIGTERM)
+                last = time.monotonic() + END_SECONDS
+                while time.monotonic() < last:
+                    self.child.poll()
+                    os.killpg(self.child.pid, 0)
+                    time.sleep(0.02)
+                os.killpg(self.child.pid, signal.SIGKILL)
+        self.child.kill()
 
 
 def git(root, *args, seconds=VERSION_SECONDS):
@@ -173,9 +189,13 @@ def shared(wants, room):
     return gets
 
 
+# the lines of the open rows, those of the newest `resume:` note with its additions and the line numbers of these notes,
+# those of timeline notes written after it, and the two results of `holds_of`
+Found = namedtuple("Found", "rows resume at newer held settled")
+
+
 def read_board(path):
-    """(rows, resume, line numbers of the resume notes, newer): the lines of the open rows, those of the newest
-    `resume:` note with its additions, and the line numbers of timeline notes written after it. None without a board."""
+    """What the board holds for the start, or None without a board."""
     try:
         with open(path, "rb") as fh:
             lines = text_lines(fh.read().decode("utf-8", "replace"))
@@ -190,12 +210,13 @@ def read_board(path):
     if unsure:
         rows.append(f"may be tasks and are no row: board {places(sorted(unsure)[-12:])}")
     _, blocks = notes_read(lines, board, unsure)
+    held, settled = holds_of(lines, blocks, board, unsure)
     newest = max((n for n, b in enumerate(blocks) if b.key == "resume"), default=None)
     if newest is None:
-        return rows, [], [], []
+        return Found(rows, [], [], [], held, settled)
     notes = [blocks[newest]] + [b for b in blocks[newest + 1:] if b.key == "resume add"]
-    return (rows, [line for b in notes for line in b.body], [b.at for b in notes],
-            [b.at for b in blocks[newest + 1:] if b.kind == TIMED])
+    return Found(rows, [line for b in notes for line in b.body], [b.at for b in notes],
+                 [b.at for b in blocks[newest + 1:] if b.kind == TIMED], held, settled)
 
 
 def same_host(name):
@@ -205,7 +226,7 @@ def same_host(name):
 def next_step(found, pull):
     if found is None:
         return "no board here, so no run to go on with: Phase 0 as written, then the user's request"
-    _, resume, _, newer = found
+    resume, newer = found.resume, found.newer
     first = "what the upstream line says, then " if pull else ""
     told = HAND_OFF.search(resume[0]) if resume else None
     if not resume:
@@ -224,6 +245,18 @@ def next_step(found, pull):
     return f"{first}Phase 0 as written ({why}), then the one the `resume:` note names"
 
 
+def left_out(found):
+    """The last line: what the board holds besides, and where the holds for the user are."""
+    if found is None:
+        return "nothing else: no board"
+    held, settled = len(found.held), found.settled
+    said = [f"besides the {held} hold{'s' if held > 1 else ''} above"] if held else []
+    if settled:
+        said.append(f"holds for the user on finished tasks only: board {places(settled)}")
+    return "not shown: the board's other notes ({}): rule-checks.sh board-open \"$TEAM_WS\"".format(
+        "; ".join(said) or "no hold for the user among them")
+
+
 def light_start(args):
     usage = "light-start <repo> <team bin>"
     repo, team_bin = arg(args, 0, usage), arg(args, 1, usage)
@@ -240,19 +273,30 @@ def light_start(args):
         caps_line(root, state), upstream, version.text() or "plugin: version not read (plugin-update.sh version failed)",
         "next step: " + next_step(found, pull),
     ]
-    rows, resume, at, _ = found or ([], [], [], [])
+    rows, resume, at, _, held, _ = found or Found([], [], [], [], [], [])
     rules = [line.rstrip(SPACE) for line in read_text(f"{state}/user-rules.md").splitlines()]
     parts = {"rows": rows or ["none"], "resume": resume or ["none"], "rules": rules if any(rules) else ["none"]}
-    # the board's other notes are left out by design, so their place is always named
-    tail = "not shown: the board's other notes (holds for the user, decisions): rule-checks.sh board-open \"$TEAM_WS\""
-    titles = {"rows": "open rows:", "resume": "the newest `resume:` note:", "rules": "user rules:"}
-    wants = {name: sum(size_of(line) + 1 for line in lines) for name, lines in parts.items()}
-    room = MOST - sum(size_of(line) + 2 for line in (*head, tail, *titles.values()))
-    gets = shared(wants, room)
-    rest = {"rows": "rule-checks.sh board-open \"$TEAM_WS\"", "resume": f"02_tasks.md from {places(at)} on" if at else "",
+    # the newest first, as the last lines are the ones left out
+    holds = [f"line {n + 1}: {text}" for n, text in reversed(held)] or ["none"]
+    tail = left_out(found)
+    titles = {"rows": "open rows:", "held": "held for the user, still open:", "resume": "the newest `resume:` note:",
+              "rules": "user rules:"}
+    rest = {"rows": "rule-checks.sh board-open \"$TEAM_WS\"", "held": "board " + places([n for n, _ in held] or [0]),
+            "resume": f"02_tasks.md from {places(at)} on" if at else "",
             "rules": "$TEAM_STATE/user-rules.md, before a brief it touches"}
+    wants = {name: sum(size_of(line) + 1 for line in lines) for name, lines in parts.items()}
+    # the holds take what the note and the rules leave, then room of the rows; their line numbers always fit
+    wanted = sum(size_of(line) + 1 for line in holds)
+    least = min(wanted, size_of(rest["held"]) + 40)
+    room = MOST - least - sum(size_of(line) + 2 for line in (*head, tail, *titles.values()))
+    gets = shared(wants, room)
+    spare = room - sum(gets.values())
+    taken = min(max(0, wanted - least - spare), max(0, gets["rows"] - ROWS_LEAST))
+    gets["rows"] -= taken
+    gets["held"] = least + spare + taken
+    parts["held"] = holds
     print("\n".join(head))
-    for name in ("rows", "resume", "rules"):
+    for name in titles:
         print(f"\n{titles[name]}")
         print("\n".join(fit(parts[name], gets[name], rest[name])))
     print(f"\n{tail}")

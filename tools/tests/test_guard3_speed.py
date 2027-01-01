@@ -441,6 +441,23 @@ class VerifierTests(EndCase):
         self.assertNotIn(REVIEW, self.run_of(
             [dev, (gs.VERIFIER, "Verify T1", True, 58, 1)], [drafts], built), "one that verifies goes on verifying")
 
+    def test_a_mode_word_inside_a_sentence_starts_no_verifying(self):
+        agents, built = [(DEV, "Build T1", False, 60, 12), (gs.VERIFIER, "Plan review T1", True, 58, 1)], gate(minutes=11)
+        for said in (
+                "Read the drafts of T1 and review them against the plan", "The qc's drafts of T1 are ready: read them",
+                "Here is the review of T1's drafts", "Review the drafts of T1 against the plan", "Verify the plan of T1",
+                "Read the drafts of T1, then verify them against the plan", "You need not verify T1 itself",
+                "Read what the verifier will use to verify T1", "Do not verify T1 yet; read its drafts",
+                "Once T1 is built, verify it", "The list of T1 has a gap. Re-check the plan for it", "Verify T1's drafts"):
+            with self.subTest(said):
+                self.assertIn(REVIEW, self.run_of(agents, [(1, said, 9)], built))
+        for said in (
+                "Re-check T1", "recheck T1 now", "Review T1", "T1 is DONE on task/t1. Verify it against the plan",
+                "T1 is DONE, now verify it", "Thanks. Please verify T1", "Plan read, thanks.\n- Verify the code of T1",
+                "Review the code of T1", "Mode: Verify T1", "T1 is built; go on and verify it"):
+            with self.subTest(said):
+                self.assertNotIn(REVIEW, self.run_of(agents, [(1, said, 9)], built))
+
     def test_prepare_verify_and_re_check_by_one_agent(self):
         dev, prepared = (DEV, "Build T1", False, 60, 12), (gs.VERIFIER, "Prepare T1", False, 58, 50)
         built = gate(minutes=11)

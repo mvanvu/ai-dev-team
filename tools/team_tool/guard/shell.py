@@ -704,6 +704,74 @@ def _joined_segments(tokens):
     return out
 
 
+READERS = frozenset("cat sed head tail less awk grep egrep fgrep rg find ls jq wc".split())
+GIT_READERS = ("log", "show", "diff", "status", "blame", "grep")
+# commands that print little and change nothing
+NEUTRAL = frozenset(
+    ": [ [[ basename cd column cut date df dirname done du echo export false fi for free hostname id nl nproc pgrep "
+    "printf ps pwd read realpath set sort stat test tr true uname uniq uptime which }".split())
+GIT_NEUTRAL = ("rev-parse", "merge-base", "rev-list", "ls-files")
+GIT_LISTS = (["worktree", "list"], ["branch", "--show-current"], ["branch", "--list"])
+GIT_VALUES = ("-C", "-c", "--git-dir", "--work-tree")
+XARGS_VALUES = ("-n", "-I", "-P", "-L", "-d")
+FIND_ACTS = frozenset(("-delete", "-fprint", "-fprint0", "-fprintf", "-fls"))
+
+
+def _after_options(args, with_value):
+    """`args` from the first one on that is no option, nor the value of one."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in with_value else 1
+    return args[i:]
+
+
+def _reads(words):
+    """True for a simple command that prints what files hold, False for one that does nothing much, None for one that
+    may act."""
+    at = command_at(words)
+    if not 0 <= at < len(words):
+        return None if at < 0 else False
+    name, args = basename(words[at]), words[at + 1:]
+    if name == "git":
+        args = _after_options(args, GIT_VALUES) or [""]
+        if args[0] in GIT_NEUTRAL or args[:2] in GIT_LISTS:
+            return False
+        return True if args[0] in GIT_READERS else None
+    if name == "rule-checks.sh":
+        return True if args[:1] == ["board-open"] else None
+    if name == "run-heavy.sh":
+        return False if args == ["--status"] else None
+    if name == "xargs":
+        return _reads(_after_options(args, XARGS_VALUES))
+    if name == "find":
+        runs = {basename(run) for arg, run in zip(args, args[1:]) if arg in FIND_RUNS}
+        return True if FIND_ACTS.isdisjoint(args) and runs <= READERS else None
+    if name == "awk" and any("system(" in arg for arg in args):
+        return None
+    return True if name in READERS else False if name in NEUTRAL else None
+
+
+def reads_only(command, depth=0):
+    """True for a command that prints what files hold and does nothing else, False for one that does not even that, None
+    for one that may act or cannot be read. What a pipe or a substitution takes in is not printed by it."""
+    reads = False
+    for _, line in statements(command):
+        text, inner = split_substitutions(line)
+        if inner and (depth > 3 or any(reads_only(body, depth + 1) is None for body in inner)):
+            return None
+        tokens = line_tokens(text.replace("= __SUBST__ ", "=x "))
+        if tokens is None:
+            return None
+        for joint, words in _joined_segments(tokens):
+            if joint.rstrip("&").endswith(("<", ">")):
+                continue
+            kind = _reads(words)
+            if kind is None:
+                return None
+            reads = reads or kind and not (joint.endswith(("|", "|&")) and not joint.endswith("||"))
+    return reads
+
+
 def command_at(tokens):
     """Index of the program word of one simple command, past `VAR=x`, shell keywords and wrappers such as `env`,
     `sudo`, `nice`, `timeout <time>` (any path) with their options; -1 when it cannot be read (`env -S`, whose

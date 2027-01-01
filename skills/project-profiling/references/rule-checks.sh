@@ -91,7 +91,8 @@
 #   light-start [repo]      not a check: prints, in at most 12 KB, what a session that goes on after a hand-off needs
 #                           before its first brief: the team paths as one export line, the caps of this machine, upstream
 #                           (after a `git fetch`, the one thing it changes), the plugin version, the next step, the open
-#                           rows, the newest `resume:` note and the user rules; what is cut names the lines to read
+#                           rows, the holds for the user, the newest `resume:` note and the user rules; what is cut names
+#                           the lines to read
 #   prune-caches [repo]     COST-22   not a check: runs the package managers' own prune of entries no project uses
 #                           (pnpm store prune, uv cache prune, npm cache verify), each only when installed; skips
 #                           all while a team heavy command runs (an install outside run-heavy.sh is not seen);

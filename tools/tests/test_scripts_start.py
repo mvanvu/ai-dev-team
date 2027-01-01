@@ -63,6 +63,48 @@ class LightStartTests(unittest.TestCase):
         for folder in (tree, repo / ".ai-dev-team"):
             self.assertIn(f"TEAM_STATE='{repo}/.ai-dev-team' ", self.start(folder))
 
+    HOLDS = "held for the user, still open:"
+    NONE = "no hold for the user among them"
+
+    def test_open_holds_are_shown_with_their_lines(self):
+        before = "- 09:00 Needs your decision: delete the old table?\n- waiting on user: which colour\n"
+        out = self.start(self.project(TWO_TASKS + before + RESUME + "- 10:05 held for user: the push\n")[1])
+        assert_shows(out, [
+            f"{self.HOLDS}\nline 11: 10:05 held for user: the push\nline 8: waiting on user: which colour\n"
+            "line 7: 09:00 Needs your decision: delete the old table?\n", "besides the 3 holds above"], [self.NONE])
+        out = self.start(self.project()[1])
+        assert_shows(out, [f"{self.HOLDS}\nnone\n", self.NONE], [])
+
+    def test_a_hold_is_found_wherever_it_stands(self):
+        for note, shown in (
+                ("- 09:00 T1 verified\n  Held for user: the deploy\n", "line 7: 09:00 T1 verified \u2026 Held for user: the deploy"),
+                (f"- 09:00 T1 {'x' * 900}; held for user: the key\n", "\u2026 held for user: the key"),
+                ("- hand-off: ready; waiting on user: the key\n", "waiting on user: the key"),
+                ("- [ ] T9 todo, needs your decision: a or b\n", "needs your decision: a or b"),
+                ("\n## Held for user\n- the deploy of T1\n", "the deploy of T1")):
+            with self.subTest(note[:30]):
+                holds = self.start(self.project(TWO_TASKS + note)[1]).partition(self.HOLDS)[2].partition("\n\n")[0]
+                self.assertIn(shown, holds)
+
+    def test_a_settled_hold_is_named_and_not_shown(self):
+        out = self.start(self.project(TWO_TASKS + "- held for user: the colour of T2\n" + RESUME)[1])
+        assert_shows(out, [f"{self.HOLDS}\nnone\n", "on finished tasks only: board line 7"],
+                     ["the colour of T2", self.NONE])
+
+    def test_many_holds_take_nothing_from_the_note_and_the_rules(self):
+        rows = "".join(f"| T{n} | {'z' * 500} | todo |\n" for n in range(1, 40))
+        note = RESUME + "".join(f"  {n} {'x' * 190}\n" for n in range(28))
+        rules = "".join(f"- USER-{n} {'r' * 180}\n" for n in range(9))
+        holds = "".join(f"- 09:00 held for user: Q{n} {'y' * 700}\n" for n in range(40))
+        table = "| ID | Task | Status |\n|---|---|---|\n" + rows + "\n## Notes\n"
+        out = self.start(self.project(table + holds + note + "- held for user: last\n", rules)[1])
+        assert_shows(out, [note.rstrip("\n"), rules.rstrip("\n"), "held for user: last\n", "held for user: Q39 ",
+                           "| T1 | ", "more lines left out: board lines 29 from 44 on, then ", "the 41 holds above"], [])
+        # a note past its usual size leaves the holds their line numbers
+        long = RESUME + "".join(f"  {n} {'x' * 190}\n" for n in range(90))
+        out = self.start(self.project(TWO_TASKS + holds + long, rules)[1])
+        assert_shows(out, [rules.rstrip("\n"), "more lines left out: board lines 28 from 7 on, then ", "  40 xxx"], [])
+
     def test_when_phase_0_runs_as_written(self):
         newer = "- 10:05 T1 briefed again\n"
         for board, why in (
@@ -152,6 +194,22 @@ class LightStartTests(unittest.TestCase):
                 return
             time.sleep(0.05)
         self.fail("the child still runs")
+
+    def test_a_slow_fetch_leaves_no_lock_file(self):
+        origin, repo = self.project()
+        self.commit(origin, "b")
+        # git runs this hook while it holds the lock files of the refs it is about to write
+        hook = repo / ".git/hooks/reference-transaction"
+        write(hook, "#!/bin/sh\n[ \"$1\" != prepared ] || { touch .git/held; sleep 20; }\n")
+        hook.chmod(0o755)
+        self.assertIsNone(start.git(str(repo), "fetch", "--quiet", seconds=2).text())
+        self.assertTrue((repo / ".git/held").exists(), "the locks were held")
+        self.assertEqual([str(p) for p in (repo / ".git").rglob("*.lock")], [])
+
+    def test_a_command_that_ignores_the_first_signal_is_ended_too(self):
+        began = time.time()
+        self.assertIsNone(start.Started(["sh", "-c", "trap '' TERM; while :; do sleep 1; done"], 0.3).text())
+        self.assertLess(time.time() - began, 6)
 
 
 if __name__ == "__main__":
