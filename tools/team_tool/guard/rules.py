@@ -1551,22 +1551,18 @@ class BoardRow:
 
     `open` is None when the table or the row does not tell the status and the counts of fix rounds and quick passes
     for sure, else whether the task is in its first build. `task` is False in a table without statuses, such as one of
-    requirements.
+    requirements. `cells` maps the lower-case column names to the row's cells, empty when the two do not fit.
     """
 
-    def __init__(self, id, open, line, task):
+    def __init__(self, id, cells, line, task):
         self.id = id
-        self.open = open
+        self.cells = cells
+        self.open = first_build(cells)
         self.line = line
         self.task = task
 
 
-def first_build(header, cells):
-    if len(header) != len(cells):
-        return None
-    row = {}
-    for name, cell in zip(header, cells):
-        row.setdefault(name.lower(), cell)
+def first_build(row):
     if "status" not in row:
         return None
     fresh = row["status"].lower().startswith(("todo", "in progress", "in-progress", "in_progress", "building"))
@@ -1602,8 +1598,10 @@ def read_board(root):
         header = header or headers.get(len(cells))
         if header and header[0] == "ID":
             remark = ID_WITH_REMARK.match(cells[0])
-            rows.append(BoardRow(remark[1] if remark else cells[0], first_build(header, cells), line,
-                                 "status" in map(str.lower, header)))
+            named = {}
+            for name, cell in zip(header, cells) if len(header) == len(cells) else ():
+                named.setdefault(name.lower(), cell)
+            rows.append(BoardRow(remark[1] if remark else cells[0], named, line, "status" in map(str.lower, header)))
     return rows, notes
 
 
@@ -1799,6 +1797,11 @@ SIGN_OFF = Re(r"\bsign[- ]?off\b", 'I')
 MAX_VERIFIERS = Re(r"^max_verifiers:\s*(\d+)", 'M')
 
 
+def light_route(note, rows):
+    """Whether the note puts the whole run, not one task, on the light tier."""
+    return bool(LIGHT_ROUTE.search(note)) and not named_tasks(note, rows) and not TASK_SHAPED.search(note)
+
+
 def qc_accounted(root, task, rows, notes):
     """Whether the run's files say that `task` has its qc or gets none beside the developer.
 
@@ -1816,10 +1819,9 @@ def qc_accounted(root, task, rows, notes):
     if any(row.id == task and SINGLE_VERIFIER.search(row.line) for row in rows):
         return True
     for note in notes:
-        named = named_tasks(note, rows)
-        if not named and LIGHT_ROUTE.search(note) and not TASK_SHAPED.search(note):
+        if light_route(note, rows):
             return True
-        if task not in named:
+        if task not in named_tasks(note, rows):
             continue
         if SINGLE_VERIFIER.search(note) or NO_QC_SLOT.search(note):
             return True
@@ -1842,16 +1844,24 @@ def free_verifiers(root, running):
     return max(0, (int(cap[1]) if cap else 3) - busy)
 
 
+def hands_over(data, transcript):
+    """Whether the turn hands off or reports, by what its message opens with."""
+    return (final_text(data, transcript).lstrip().startswith(("🏁", "🔄", "✅", "⏳"))
+            or hangup_state(data) == "handoff")
+
+
+def may_spawn(data, running):
+    """Whether the leader could start an agent now; a Workflow run starts its own."""
+    return not any(agent.meta.get("type") == "workflow" for agent in running) and drain_denied(data) is None
+
+
 def tasks_without_qc(data, root, transcript, running):
     """The tasks a running developer builds for the first time while no qc was spawned for them.
 
     At most as many as verifiers may still start. Whatever does not tell its task or mode for sure counts as fine, as
     does a turn that hands off, reports, or could not spawn.
     """
-    if (final_text(data, transcript).lstrip().startswith(("🏁", "🔄", "✅", "⏳"))
-            or hangup_state(data) == "handoff"
-            or any(agent.meta.get("type") == "workflow" for agent in running)
-            or drain_denied(data) is not None):
+    if hands_over(data, transcript) or not may_spawn(data, running):
         return []
     asked = read_blocks(data).split()
     rows, notes = read_board(root)
@@ -1889,6 +1899,232 @@ def prepare_qc_missing(data, root, transcript, running):
     else:
         built, each = ", ".join(asked) + " are being built and have", "each of these tasks"
     return PREPARE_QC_REASON.format(built=built, each=each, first=asked[0])
+
+
+REVIEW_REASON = (
+    "ai-dev-team leader guard (dev-team Phase 4 step 2): {tasks} passed the DONE gate and {lack} for this round, with "
+    "a verifier slot free. Start the verifiers of {tasks} now, in this turn; a finished row is not held for a sibling "
+    "row or the other half of its job. When it does have to wait, write why as a board note: `- HH:MM {first} review "
+    "waits: <reason>`. Asked once per task and round.")
+GATE = Re(
+    r"\bDONE gate\b(?:[\s:]+(?:[A-Za-z]+-?\d\S*[\s:]+)?(?:ok|passed)\b|[^.;|\u2717\u2718\u274c]{0,60}?[\u2713\u2714\u2705])"
+    r"(?![^\n]*\b(?:sent|goes) back\b)", 'I')
+BUILT_STATUS = Re(r"(?:todo|in[ _-]?progress|building|fix\w*|review)\b", 'I')
+IN_REVIEW = Re(r"review\b(?! *\W? *(?:passed|ok|done|approved)\b)", 'I')
+REVIEW_WAITS = Re(r"\breview waits:\s*\w", 'I')
+REVIEW_WORD = Re(r"\b(?:review\w*|re-?check\w*)\b", 'I')
+REVIEW_SURE = Re(
+    r"\b(?:APPROVED|CHANGES_REQUESTED|QC_PASS|QC_FAIL)\b|\b(?:[Rr]e-?checks|reviewed|qc in [Vv]erify mode"
+    r"|[Rr]eview\w* (?:\([^)]*\) )?(?:spawned|started|resumed) at \d\d?:\d\d)\b")
+REVIEW_HELD = Re(r"\b(?:held|hold\w*|together|needs?)\b", 'I')
+VERIFY = Re(r"\bverify\b", 'I')
+VERIFY_BRIEF = Re(r"\bverify\b(?:\W{1,4}[A-Z]+-?\d[\w-]*)?\W{1,4}mode\b|\bmode\b\W{0,6}verify\b", 'I')
+PREPARE = Re(r"\bprepar\w*", 'I')
+DOCS_ONLY = Re(r"\bdocs?[ -]only\b", 'I')
+DOCS = Re(r"\bdocs?\b", 'I')
+BATCH_BUILD = Re(r"^\W*build_mode\W+batch\b", 'M')
+STAMP = Re(r"[\s*-]*(?:(?:\d{4}-)?\d\d-\d\d )?([01]\d|2[0-3]):([0-5]\d)\b")
+DAY = 1440
+
+
+def minutes_since(hour, minute):
+    """Minutes from the last HH:MM on the clock until now; one up to 2 minutes ahead is another clock, not yesterday's."""
+    clock = rt.localtime(rt.now())
+    gone = (clock.hour * 60 + clock.min - int(hour) * 60 - int(minute)) % DAY
+    return 0 if gone >= DAY - NOTE_SLACK else gone
+
+
+def gate_passed(note, rows):
+    """The tasks whose DONE gate the note records as passed: those between its words and its mark, else those its
+    sentence gives before it."""
+    found = GATE.search(note)
+    if not found:
+        return []
+    return named_tasks(found[0], rows) or built_tasks(re.split(r"\. ", note[:found.start()])[-1], rows)
+
+
+def review_noted(note, single):
+    """Whether a note on a task says that its review runs or was given."""
+    note = NOT_YET.sub("", note)
+    return bool(REVIEW_SURE.search(note)) or any(
+        (REVIEW_WORD.search(clause) or single and QC_WORD.search(clause) and not PREPARE.search(clause))
+        and QC_AT_WORK.search(clause) and not QC_LATER.search(clause) and not REVIEW_HELD.search(clause)
+        for clause in re.split(r"[.;,|\u2014]", note))
+
+
+def held_for_user(task, rows, notes):
+    from ..snippets.board import HOLD
+    return any(HOLD.search(text) for text in [row.line for row in rows if row.id == task]
+               + [note for note in notes if HOLD.search(note) and task in named_tasks(note, rows)])
+
+
+def agents_by_task(transcript, rows, kinds):
+    """(kind, description, brief, tasks, transcript, time of its last sign of work) of every agent of those `kinds`: its
+    last line, or a message the leader sent it since."""
+    if not rt.isdir(rt.join(transcript[:-6], "subagents")):
+        return []
+    sent = {}
+
+    def message(block, at):
+        if block.get("name") == "SendMessage":
+            sent[rt.or_dict(block.get("input")).get("to")] = at or 0
+        return False
+
+    report_events(transcript, ['"SendMessage"'], message)
+    found = []
+    for kind in kinds:
+        for description, log in spawned_agents(transcript, kind):
+            brief = agent_brief(log)[:600]
+            try:
+                seen = rt.getmtime(log)
+            except Fail:
+                seen = rt.now()
+            name = basename(log)[len("agent-"):-len(".jsonl")]
+            found.append((kind, description, brief, built_tasks(description, rows) or named_tasks(brief, rows), log,
+                          max(seen, sent.get(name, 0))))
+    return found
+
+
+def tasks_without_review(data, root, transcript, running):
+    """(task, round, whether one qc verifies it) of the rows past their DONE gate that no verifier reviews in this
+    round; at most as many as verifiers may still start. Whatever is not sure counts as reviewed.
+    """
+    slots = free_verifiers(root, running)
+    if not slots or hands_over(data, transcript) or not may_spawn(data, running):
+        return []
+    if BATCH_BUILD.search(read_optional(rt.join(root, ".ai-dev-team/project-profile.md")) or ""):
+        return []
+    asked = read_blocks(data).split()
+    rows, notes = read_board(root)
+    gates, mentions = {}, {}
+    for at, note in enumerate(notes):
+        for task in named_tasks(note, rows):
+            mentions.setdefault(task, []).append(at)
+        for task in gate_passed(note, rows):
+            gates.setdefault(task, []).append(at)
+    light = any(light_route(note, rows) for note in notes)
+    agents, missing = None, []
+    for row in rows:
+        task, passed = row.id, gates.get(row.id, [])
+        status = row.cells.get("status", "")
+        turn = max(1, len(passed))
+        on_it = mentions.get(task, [])
+        if (not (IN_REVIEW.match(status) or passed and BUILT_STATUS.match(status) and on_it[-1:] == passed[-1:])
+                or sum(other.id == task for other in rows) > 1 or "review:%s:%d" % (task, turn) in asked):
+            continue
+        own = [notes[at] for at in on_it]
+        if (task.startswith("POLISH-") or own_row(task, notes, "leftover") or held_for_user(task, rows, notes)
+                or DOCS.search(row.cells.get("tags", "") + " " + row.cells.get("owner", ""))
+                or any(map(DOCS_ONLY.search, [row.line] + own))
+                or any(REVIEW_WAITS.search(notes[at]) for at in on_it if len(passed) < 2 or at > passed[-2])):
+            continue
+        single = light or any(map(SINGLE_VERIFIER.search, [row.line] + own))
+        since = passed[-1] if passed else 0
+        if any(review_noted(text, single) for text in [status] + [notes[at] for at in on_it if at >= since]):
+            continue
+        if agents is None:
+            agents = agents_by_task(transcript, rows, (DEVELOPER, "ai-dev-team:reviewer", "ai-dev-team:qc",
+                                                       "general-purpose"))
+        if not reviewed(root, task, single, notes[since] if passed else "", agents, [a.log for a in running]):
+            missing.append((task, turn, single))
+    return missing[:slots]
+
+
+def reviewed(root, task, single, gate, agents, running):
+    """Whether an agent of this session or a review file shows a review of `task` since the note `gate` ("": ever)."""
+    stamp = STAMP.match(gate)
+    start = (rt.now() // 60 - minutes_since(*stamp.groups())) * 60 if stamp else 0
+    built = [seen for kind, _, _, tasks, _, seen in agents if kind == DEVELOPER and task in tasks]
+    # the time of day alone would put the gate of an earlier day after its own review
+    while built and start - DAY * 60 >= max(built) - 600:
+        start -= DAY * 60
+    for kind, description, brief, tasks, log, seen in agents:
+        if tasks and task not in tasks or log not in running and seen < start:
+            continue
+        if kind == DEVELOPER:
+            if tasks and log in running:
+                return True
+        elif kind == "ai-dev-team:reviewer":
+            return True
+        elif VERIFY.search(description) or kind == "general-purpose" and REVIEW_WORD.search(description):
+            return True
+        elif kind == "ai-dev-team:qc" and not PREPARE.search(description) and (single or VERIFY_BRIEF.search(brief)):
+            return True
+    ws = rt.join(root, ".ai-dev-team/workspace")
+    return any("review_" in name and task in leading_parts(name.split("review_", 1)[1].split(".")[0])
+               and rt.getmtime(rt.join(ws, name)) >= start for name in rt.listdir(ws))
+
+
+def review_missing(data, root, transcript, running):
+    """The send-back for those tasks, once per task and round, or None."""
+    asked = [(task, single) for task, turn, single in tasks_without_review(data, root, transcript, running)
+             if may_block(data, "review:%s:%d" % (task, turn), 1)]
+    if not asked:
+        return None
+    lack = "no qc in Verify mode was" if all(single for _, single in asked) else "no reviewer was"
+    return REVIEW_REASON.format(tasks=", ".join(task for task, _ in asked), lack=lack + " started or resumed",
+                                first=asked[0][0])
+
+
+LATE_REASON = (
+    "ai-dev-team leader guard (COST-34, COST-35): past the time the board's `eta:` line gives: {tasks}. In this turn "
+    "rewrite that line with new times and tell the user, in one line, what the time goes to, the speed-up you apply "
+    "now and the new finish. Asked once per task and time.")
+LATE_AFTER = 5
+# further back than this, a time of day reads as one still to come
+LATE_MAX = 360
+ETA = Re(r"\beta[*_]*:[\s*_]*~?\d\d?:\d\d\b(?:\W*\(((?:[^()]|\([^()]*\))*))?", 'I')
+ETA_OWN = Re(r"[\s>*_-]*eta[*_]*:", 'I')
+ETA_BASIS = Re(r"\bbasis:", 'I')
+DUE = Re(r"[*_`]*[ \t]+~?([01]\d|2[0-3]):([0-5]\d)\b")
+NOT_RUNNING = Re(r"\W*(?:done|dropped|merged|cancel\w*|blocked|held|on hold|paused|deferred|superseded)\b", 'I')
+
+
+def due_times(line, rows):
+    """{task: (hour, minute)} of an `eta:` line, by its bracket up to the basis."""
+    bracket = ETA_BASIS.split(ETA.search(line)[1] or "")[0]
+    times = {}
+    for task, _, end in task_words(bracket, rows):
+        due = DUE.match(bracket, end)
+        if due:
+            times[task] = due.groups()
+    return times
+
+
+def overdue_tasks(data, root, transcript):
+    """(task, `HH:MM`) of the open rows past the time the newest `eta:` line gives them.
+
+    The line edited in place stands anywhere among the notes, so a dated note that gives an ETA counts as newer when
+    it was written after that time or gives the task one that is not past.
+    """
+    if hands_over(data, transcript):
+        return []
+    rows, notes = read_board(root)
+    lines = [note for note in notes if ETA.search(note)]
+    if not lines:
+        return []
+    line = ([note for note in lines if ETA_OWN.match(note)] or lines)[-1]
+    dated = next((note for note in reversed(lines) if STAMP.match(note)), None)
+    written = minutes_since(*STAMP.match(dated).groups()) if dated else DAY
+    newer = due_times(dated, rows) if dated else {}
+
+    def late(due):
+        return LATE_AFTER < minutes_since(*due) <= LATE_MAX
+
+    found = []
+    for task, due in due_times(line, rows).items():
+        status = [row.cells.get("status", "") for row in rows if row.id == task]
+        if (late(due) and written > minutes_since(*due) and late(newer.get(task, due))
+                and all(text and not NOT_RUNNING.match(text) for text in status)
+                and not held_for_user(task, rows, notes)):
+            found.append((task, ":".join(due)))
+    return found
+
+
+def overdue(data, root, transcript):
+    """The send-back for those tasks, once per task and time, or None."""
+    asked = [pair for pair in overdue_tasks(data, root, transcript) if may_block(data, "late:%s@%s" % pair, 1)]
+    return LATE_REASON.format(tasks=", ".join("%s %s" % pair for pair in asked)) if asked else None
 
 
 def resumes_workflow(data):
@@ -2287,7 +2523,8 @@ def final_checks(data, root, transcript, out):
 
 def stop_check(data, out):
     """Stop hook: the leader may not end a turn with agents running and no checkpoint armed, with a task in build
-    whose qc prepares nothing, or with heavy work held for a quiet machine."""
+    whose qc prepares nothing, or with heavy work held for a quiet machine; with or without agents, not with a built
+    task that gets no review or one past its time."""
     transcript = str_or(data.get("transcript_path"), "")
     if not transcript.endswith(".jsonl") or not leading_run(data, True):
         return
@@ -2306,22 +2543,24 @@ def stop_check(data, out):
         elif not agents:
             final_checks(data, root, transcript, out)
         return
-    if not agents:
-        if held:
-            out.block(held)
+    if not agents and not held:
+        if final_checks(data, root, transcript, out):
             return
-        if not final_checks(data, root, transcript, out) and handoff_nudge(data, transcript, out):
+        if handoff_nudge(data, transcript, out):
             keep_steps_for_hand_off(data, root, transcript)
-        return
+            return
     reasons = [held] if held else []
-    if not checkpoint_armed(transcript):
+    if agents and not checkpoint_armed(transcript):
         reasons.append("%s Running: %s." % (CHECKPOINT_REASON, join_names(agents, 6)))
-    try:
-        missing = prepare_qc_missing(data, root, transcript, agents)
-    except Exception:
-        missing = None  # an unreadable agent file never lifts the checkpoint rule
-    if missing:
-        reasons.append(missing)
+    for check in (lambda: review_missing(data, root, transcript, agents),
+                  lambda: prepare_qc_missing(data, root, transcript, agents),
+                  lambda: overdue(data, root, transcript)):
+        try:
+            missing = check()
+        except Exception:
+            continue  # an unreadable agent file never lifts the checkpoint rule
+        if missing:
+            reasons.append(missing)
     if reasons:
         out.block("\n\n".join(reasons))
 

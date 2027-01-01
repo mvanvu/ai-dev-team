@@ -771,7 +771,7 @@ BUILT = "| T1 | list | in progress | 0 |\n| T2 | form | todo | 0 |\n| T1-b | x |
 
 
 def turn_end(sid, rows, notes, agents, extra):
-    """`agents` are (kind, description, brief, running)."""
+    """`agents` are (kind, description, brief, running) and, for one that ended earlier, the minutes since then."""
     root, tr, lead = batch_run(sid, "%s\n## Notes\n%s\n" % (rows, notes))
     write(os.path.join(root, ".ai-dev-team/local.md"), "max_agents: 5\nmax_verifiers: 4\n")
     armed = jline({"type": "assistant", "timestamp": iso(time.time()), "message": {"content": [
@@ -779,13 +779,15 @@ def turn_end(sid, rows, notes, agents, extra):
     size = extra.get("size")
     size = size if isinstance(size, int) else 40
     write(tr, skill_load() + armed + usage(size))
-    for i, (kind, description, brief, running) in enumerate(agents):
+    for i, (kind, description, brief, running, *ended) in enumerate(agents):
         file = os.path.join(os.path.dirname(tr), "lead/subagents/agent-a%d" % i)
         meta = {"agentType": kind, "description": description, "requestShape": "background"}
         if not running:
             meta["finished"] = True
         write(file + ".meta.json", jdump(meta))
         write(file + ".jsonl", jline({"type": "user", "timestamp": iso(time.time()), "message": {"content": brief}}))
+        if ended:
+            os.utime(file + ".jsonl", (time.time() - ended[0] * 60,) * 2)
     stop = {"hook_event_name": "Stop", "last_assistant_message": "T1 builds."}
     try:
         os.remove(os.path.join(tempfile.gettempdir(), "ai-dev-team-final-" + sid))
