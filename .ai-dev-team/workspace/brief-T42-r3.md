@@ -1,0 +1,10 @@
+# T42 round 3 — the skip of passed tests in its small form
+Decided by the user (D46). The present script (test_once.py, test_store.py, dart_inputs.py, test_report.py, 1,248 lines) follows imports to find what a test depends on; two reviews each found inputs it missed. That analysis is removed, not repaired.
+
+- R1 The key is the whole state of the repository: every tracked file as it is on disk, every untracked file git does not ignore, and what decides a run outside git: the command with its arguments and folder, the toolchain version, the resolved packages (lock file and the generated package map), ignored files a test can read such as env files, and the environment variables that reach the run. Any difference, also in a text file, means everything runs. Two worktrees in the same state share results.
+- R2 Only passed test files are recorded, each by itself, so a run stopped at its time limit keeps what had passed. Red, skipped and flaky (red, then green on the same state) ones are never recorded. The state is read before and after the run; if it changed meanwhile, nothing is recorded.
+- R3 Tests that can reach a server, the network or the clock always run. Judge by a simple, cautious look at the text of the test file and the local helpers it names; in doubt it runs. No deep import analysis: when a cautious rule cannot be simple, run more.
+- R4 It prints what ran, what was skipped and from which run (time, folder), so a proof stays honest; `--full` runs everything, `--why` explains. A runner it does not know runs exactly as given. Exit code and output of the runner pass through.
+- R5 Two writers at once and a damaged store never give a false pass; entries older than 7 days do not count.
+- R6 Keep the shortened queue lines of run-heavy.sh (done, untouched). Remove code, tests and files that are no longer used. Aim: about 300 to 400 lines in all, without dropping R1 to R5.
+- R7 Rewrite the sentence for COST-10 in the notes to fit (leader places it after approval; resource-budget.md is T41's).

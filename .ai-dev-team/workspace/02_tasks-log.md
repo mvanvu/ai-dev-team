@@ -248,3 +248,190 @@
 - 13:40 spawn T31: developer, model sonnet because it is a small removal, effort low, dev 1/8.
 - 13:43 T31 scope: the user decided to remove everything about QR (13:43); the phone preview stays and gives an address to type. Same developer, same row.
 - 13:45 T31 DONE: DONE gate ok (files in scope, proof runs in the notes).
+- eta: ~09:00 (review of the guard's quick pass and T16 side by side until 08:35, whole suite and last review 08:55)
+- 13:45 spawn T31 review: reviewer, model opus because a script under references/ changes and it serves files on the network, effort high, verifiers 1/6.
+- 13:47 T31 review (opus): CHANGES_REQUESTED, 1 major, 5 minor, verdict gate ok. Round 1 with all six to the same developer (99k).
+- 13:50 T31 round 1 DONE, DONE gate ok; the same reviewer re-checks the new diff.
+- 13:51 T31 re-check: APPROVED, six findings closed, one new minor listed in the digest. verdict gate ok. Uncommitted: the user was not asked for a commit or push yet.
+- 15:21 T31 commit and push to master approved by the user; version stays 1.0.112.
+- 17:17 T32 own row: user
+- 17:17 route: light tier
+- 17:17 T32 opened: the user ordered the fix now. Two sessions held their tests and measuring for each other for about two hours although the machine had room; the 90 % rule existed and was not followed. No commit or push asked.
+- 17:17 T32 single-verifier: one opus reviewer after DONE, as the repository CLAUDE.md asks; no app to walk.
+- 17:17 spawn T32: developer, model opus because the guard changes, effort medium, dev 1/8.
+- 17:17 T32 scope: the user wants the guard strict. Added to the brief: brief files and notes, ScheduleWakeup prompts, the Stop check, Vietnamese wordings.
+- 17:21 proposal on qc's e2e per batch and one total run on the same build (user, 17:20): critique by a reviewer, model opus because it judges conflicts between rules, verifiers 1/6. Nothing is built before the user answers; T32 goes on.
+- 17:24 the user extends the e2e proposal: the e2e build stays usable for a manual retest through a launcher command; test variables prepared beforehand in a git-ignored .env.test. Same reviewer critiques the extension; still waits for the user's answer on the whole proposal.
+- 17:25 e2e proposal final: proposal-e2e.md, waits for the user's yes.
+- 17:26 the user dropped the e2e proposal (proposal-e2e.md). Nothing waits on the user.
+- 17:26 T32 commit and push to master approved by the user. Order: DONE gate, opus review beside the whole suite, fixes, version 1.0.113 (the guard ships), commit, push, message to the other local sessions.
+- 17:35 T32 DONE, 122 guard tests ok by its report. Spawn T32 review: reviewer, model opus because hooks/ and the guard change, effort high, verifiers 1/6; the whole suite runs beside it in parts.
+- 17:38 T32 review (opus): CHANGES_REQUESTED, 4 major, 6 minor, verdict gate ok. T32 round 1/3 with all ten: a fresh developer, model opus because the guard changes, effort medium (the first one is at 217k); brief-T32-round1.md. dev 1/8.
+- 17:53 T32 round 1 DONE (replay of 138 calls: 46 refused, 0 missed, 0 wrongly refused by its report; version 1.0.113 set). The same reviewer re-checks, the whole suite runs on the final code.
+- 17:55 T32 re-check: CHANGES_REQUESTED, nine of ten closed, 1 new major (a stated gate reading or queue is refused), 4 minor. T32 round 2/3 to the same developer, model opus, although at 221k: a small edit in the file it just wrote, and the user waits. Guard suite 126 OK on the round 1 code.
+- 17:57 T32 round 2 DONE (15 red first, then green). The reviewer re-checks the diff; guard suite runs on it.
+- 17:59 T32 re-check round 2: APPROVED, two new minors listed in the digest; verdict gate ok. Suites on the final code: guard 126 OK; accounts, scripts and the rest 273 OK (1 skipped) on round 1, unchanged by round 2. T32 done; commit and push 1.0.113.
+- 18:00 T33 own row: user
+- 18:00 route: light tier
+- 18:00 T33 single-verifier: one opus reviewer after DONE, as the repository CLAUDE.md asks; no app to walk.
+- 18:01 T33 spawn: developer, model opus because the guard changes, effort medium; brief-T33.md. eta: ~18:35
+- 18:05 resume: pause on vu-dev-MS-7D90
+  Run: paused by the user while T33 was starting. 1.0.113 (T32) is pushed; master is 1 commit ahead (the board commit "Open T33"). Uncommitted: only team files (board, decisions.md, 04_dev_T33.md). No code changed, no agent runs, no stack, no worktree. The user is annoyed that 1.0.113 went out with leftovers and wants all five items done fast.
+  T33: in progress, round 0, no code yet. Next: a fresh developer (opus, medium) on brief-T33.md, told to read 04_dev_T33.md first; rules BASE, COST, COST-36, the repository CLAUDE.md, D44, D37; task base 8ff6a5a79a9a2be41949d43680e7d49af17cd66a. It reports as soon as it is done and runs the guard tests, check_plugin and plugin validate.
+  Beside it the leader runs the tests outside the guard: python3 -m unittest discover -s tools/tests -p 'test_[!g]*.py' through run-heavy.sh (stopped at the pause, no result). At DONE one opus reviewer, fixes, then version 1.0.114 only when all five items are closed, commit, push to master (the user's order for the resource task covers it), message to the other local sessions, digest (rewrite the T32 entry's Open line), end-clean --fix, report.
+  Plugin: 1.0.113 is downloaded on this machine, the paused session ran 1.0.112. The e2e proposal is dropped, do not raise it.
+  To the user: Vietnamese, short, plain; say what is still not caught and why.
+- 09:06 T33 spawn: a fresh developer goes on from the Paused step of 04_dev_T33.md, model opus because the guard changes, effort medium; the tests outside the guard run beside it. eta: ~09:40
+- 09:16 T33 DONE: 130 guard tests OK by its report; the other files 273 OK (1 skipped), run by the leader. Spawn T33 review: reviewer, model opus because hooks/ and the guard change, effort high, verifiers 1/6. eta: ~09:40
+- 09:19 T33 review (opus): CHANGES_REQUESTED, 1 major (new pattern refuses ordinary text), 5 minor; verdict gate ok. Round 1/3 with all of them and one wrong refusal the leader met, same developer (183k), its seven points went by message (the guard refused the brief file for its example sentences). eta: ~09:45
+- 09:26 T33 round 1 DONE: 133 guard tests OK by its report. The same reviewer re-checks.
+- 09:27 T33 re-check: CHANGES_REQUESTED, the six findings closed, 2 new majors (the own-reason excuse too wide in reports; active refusal wording refused), minors; verdict gate ok. T33 round 2/3 with every plausible wording left: a fresh developer, model opus because the guard changes, effort high (the first one is at 239k). eta: ~09:55
+- 09:40 T33 round 2 DONE: 133 guard tests OK by its report. The same reviewer re-checks, the leader runs the guard suite beside it.
+- 09:44 T33 re-check round 2: APPROVED, 5 minors; verdict gate ok; guard suite 133 OK, run by the leader. Quick pass 1 with the two the reviewer advises and one old gap, same developer (184k). eta: ~10:00
+- 09:52 T33 quick pass DONE: 133 guard tests OK on the final code by its report. The same reviewer checks the diff (204k, a short look).
+- 09:55 T33 quick pass APPROVED, one minor listed in the report (a text that lists what the guard refuses). T33 done; commit and push 1.0.114.
+- 14:12 T34 own row: user
+- 14:12 T34 no qc slot: script change proven by its own tests, one opus reviewer as the repository CLAUDE.md asks
+- 14:12 T34 spawn: developer, model opus because the script deletes files, effort medium, dev 1/8. eta: ~14:30
+- 14:18 T34 DONE: 56 script tests OK by its report. Spawn review: model opus because a script changes, effort medium, verifiers 1/6. Whole suite beside it.
+- 14:26 T34 APPROVED (opus), 3 minors left as they are and listed in the report; whole suite 407 OK (1 skipped), check_plugin ok, validate ok. T34 done, not committed: the user has not asked.
+- 15:54 T35 own row: user
+- 15:54 T35 no qc slot: guard and rule text proven by their own tests, one opus reviewer as the repository CLAUDE.md asks
+- 15:54 T35 measured by the leader: one background `playwright-mcp --extension --port N --shared-browser-context`, three client processes one after another, one tab all the way (a counter in the page went 1, 2, 3), also after a client deleted its session; tab closed after.
+- 15:54 T35 spawn: developer, model opus because the guard changes, effort medium, dev 1/8. eta: ~16:30
+- 16:08 T35 DONE: 412 tests OK (1 skipped) by its report. Spawn review: model opus because the guard changes, effort high, verifiers 1/6. eta: ~16:30
+- 16:10 T35 review (opus): CHANGES_REQUESTED, 2 major (a client whose help text shows the server command is refused; inline Python passes), 4 minor; verdict gate ok. Round 1/3 with all six, same developer (197k). eta: ~16:40
+- 16:22 T35 round 1 DONE: 412 tests OK (1 skipped) by its report, DONE gate ok. The same reviewer re-checks. eta: ~16:35
+- 16:24 T35 re-check: CHANGES_REQUESTED, the six findings closed, 3 new majors from the rewrite (first variable of a Python block, create_subprocess_*, any object with a command key), 2 minor; verdict gate ok. Round 2/3: a fresh developer, model opus because the guard changes, effort high (the first one is at 250k). eta: ~16:50
+- 16:31 T35 round 2 DONE by its report (guard scripts 9 OK, browser scripts 8 OK), DONE gate ok. The same reviewer re-checks, the leader runs the whole suite in parts beside it. eta: ~16:45
+- 16:39 T35 re-check round 2: APPROVED (opus), 2 minors left and listed in the digest; verdict gate ok. Whole suite in four parts: 412 run, OK, 1 skipped; check_plugin, validate and plugin details ok. T35 done, not committed: the user has not asked.
+- 16:41 T35 commit and push to master with version 1.0.115 approved by the user (16:41)
+- 16:42 T36 own row: user
+- 16:42 T36 cause: a project's SessionStart hook writes the token's value into CLAUDE_ENV_FILE, so every Bash call of that session carries it in its process arguments and any `ps` of any session prints it. Design waits for the hook documentation (can a hook replace a tool's output?).
+- 16:44 T36 measured by the leader on Claude Code 2.1.358 with fake tokens: a PostToolUse hook's updatedToolOutput replaces what the model sees for Bash (exit 0) and Read; for a Bash call with another exit code PostToolUseFailure runs, but its updatedToolOutput is ignored. The transcript file held the original in at least one place. So: masking plus refusals before the call.
+- 16:44 T36 no qc slot: proven by its own tests and a replay in a throwaway session, one opus reviewer as the repository CLAUDE.md asks
+- 16:44 T36 spawn: developer, model opus because the guard changes, effort high (security), dev 1/8. eta: ~17:35
+- 17:03 T36 DONE by its report, DONE gate ok (three live sessions with fake tokens masked). Spawn review: model opus because hooks/ and the guard change, effort high; the leader runs the whole suite in parts beside it. eta: ~17:35
+- 17:09 T36 review (opus): CHANGES_REQUESTED, 5 major, 6 minor; verdict gate ok. Guard suite: 2 failures of 137 (test_guard3_final, rm path cases that start with env). Round 1/3 with all of it: a fresh developer, model opus because the guard changes, effort high (the first one is at 246k). eta: ~17:55
+- 17:09 T36 ruling by the leader: the refusal to write a masked marker back runs wherever the masking runs, also outside team sessions, or the masking itself could overwrite a real token; named to the user before the push.
+- 17:26 T36 round 1 DONE by its report, DONE gate ok. The same reviewer re-checks, the leader runs the whole suite in parts beside it. eta: ~17:45
+- 17:31 T36 re-check: APPROVED (opus), 7 minors; verdict gate ok. Suites so far: units and mask 60, swap 61, guard 137, accounts 81, scripts 39 + 24 OK; heavy still running. Quick pass 1 with the four wrong refusals, same developer. Commit and push approved by the user (17:31). eta: ~17:50
+- 17:40 T36 quick pass APPROVED (opus); whole suite again on the final code: 402 OK (1 skipped) without the heavy file, that one still running. T36 done; commit and push 1.0.116 after it.
+- 15:56 T37 own row: user — stop the constant context hand-overs, quickly
+- 15:56 T37 no qc slot: proven by its own tests, one opus reviewer as the repository CLAUDE.md asks
+- 15:56 T37 spawn: developer, model opus because the guard changes, effort medium, dev 1/8
+- 15:59 T37 DONE by its report, DONE gate ok. Spawn review: model opus because the guard changes, effort high; the leader runs the whole suite beside it
+- 16:01 T37 review (opus): CHANGES_REQUESTED, 4 major, 8 minor, all in the rule text around SPLIT; verdict gate ok. Round 1/3 with all of it, same developer (~105k); suite stopped, reruns on the final code
+- 16:03 T37 round 1 DONE by its report, 12 of 12 fixed, DONE gate ok. The same reviewer re-checks, the leader runs the whole suite beside it
+- 16:04 T37 re-check: APPROVED (opus), 2 new minors; verdict gate ok. Quick pass 1 with both, rule text only, same developer
+- 16:05 T37 quick pass 1 DONE; two sentences as the reviewer proposed, checked by the leader on the diff. Whole suite still running
+- 16:11 T37 done: whole suite 438 OK (1 skipped), check_plugin and plugin validate ok. Uncommitted; commit, 1.0.117 and push wait on the user
+- 16:58 user: do both proposals now, then commit and push once with T37 (1.0.117 approved)
+- 16:58 T38 own row: user — mutation cap and round limit
+- 16:58 T38 no qc slot: rule text only, one reviewer as the repository CLAUDE.md asks
+- 16:58 T38 spawn: developer, model sonnet because it is a small rule-text change, effort medium, dev 1/8
+- 17:07 T38 DONE by its report, DONE gate ok. Spawn review: model sonnet because rule text only, effort medium; the leader runs the whole suite in four parts beside it
+- 17:09 T38 review (sonnet): CHANGES_REQUESTED, 4 major, 5 minor; verdict gate ok. Round 1/3 with all of it and the leader's rulings on the end states, same developer (~89k)
+- 17:10 suite in four parts: guard 138, accounts and units 141 (1 skipped), scripts 39 + 24 OK; heavy 34 of 35, one flaky test that reads a waiter before its need is recorded, not touched by T37 or T38; its fix joins T38 round 1
+- 17:12 T38 round 1 DONE by its report, 9 of 9 fixed and the flaky test (20 of 20), DONE gate ok; one sentence on mutations in fix rounds set by the leader. The same reviewer re-checks, the heavy test file reruns beside it
+- 17:15 T38 re-check: APPROVED (sonnet), 3 minors; verdict gate ok. Two fixed by the leader as one-line text; quick pass 1 for the third and the version bump, same developer
+- 17:16 T38 done: every part of the suite OK on the final code; commit and push 1.0.117 with T37
+- 11:21 T39 own row: user — speed: kit split at plan time, wide runs once, no holding of finished rows; approved with T40
+- 11:21 T40 own row: user — speed: two Stop checks (review missing, overdue without a new ETA)
+- 11:21 T39 no qc slot: rule text only, one opus reviewer for both rows as the repository CLAUDE.md asks
+- 11:21 T40 no qc slot: guard proven by its own tests, the same reviewer
+- 11:21 parallel: T39 ∥ T40 — files disjoint. Commit approved by the user, push not. dev 2/3, verifiers 0/4, disk 94G
+- 11:21 T39 spawn: developer, model sonnet because rule text only, effort medium. T40 spawn: developer, model opus because the guard changes, effort medium
+- 11:27 T39 DONE by its report, DONE gate ok. Spawn review at once: model sonnet because rule text only, effort medium, verifiers 1/4
+- 11:27 T43 no qc slot: guard proven by its own tests, one opus reviewer as the repository CLAUDE.md asks
+- 11:27 eta: ~16:15 (T42 13:00, T43 13:30, T44 14:35, T41 15:25, T45 16:05; basis: rows that share files one after another, each with its review)
+- 11:28 T39 review (sonnet): CHANGES_REQUESTED, 2 major, 4 minor; verdict gate ok. Round 1/3 with all six, same developer (~90k)
+- 11:29 T44 no qc slot: proven by its own tests, one opus reviewer as the repository CLAUDE.md asks
+- 11:29 T44 changed by the user before its start: the merged agent keeps the name reviewer
+- 11:29 T44 final word of the user: the merged agent is named verifier, reviewer and qc both go
+- 11:30 T39 round 1 DONE by its report, 6 of 6 fixed, DONE gate ok. The same reviewer re-checks
+- 11:32 T39 re-check: APPROVED (sonnet); verdict gate ok. T39 done, committed locally as 7aadccf, not pushed
+- 11:32 T44 flow set by the user: review the code first, test the parts that pass, report the rest for a fix, repeat (brief REQ-2)
+- 11:34 T40 DONE by its report, DONE gate ok, committed locally as fc53257. Spawn review at once: model opus because the guard changes, effort high, verifiers 1/4
+- 11:34 known: two speed limits of test_guard3_scripts.py (2 s) fail at load ~15, also without T40; they run again with the whole suite
+- 11:34 T43 spawn: developer, model opus because the guard changes, effort medium, dev 2/3, own worktree task/t43 from fc53257 (T40 is in review on the same files), disk 92G
+- 11:35 T43 was not spawned: the leader is at 259k, past its limit. Brief (REQ-1 to REQ-5) and worktree are ready: /tmp/claude-1000/s/375826193960/scratchpad/wt-t43, branch task/t43 from fc53257; lost after a reboot, then make it again. Next session: spawn it first (developer, opus, medium)
+- 11:40 T40 review (opus): CHANGES_REQUESTED, 4 major, 5 minor; verdict gate ok. Round 1/3 with all nine, same developer (185k); findings in review-T40.md. Ruling: both checks also run while stop_hook_active is on, each still once per key
+- 11:45 T40 round 1 DONE by its report, 9 of 9, DONE gate ok, committed locally as 9497c2b. The same reviewer re-checks, the leader runs the guard tests beside it
+- 11:47 T40 re-check round 1 (opus): CHANGES_REQUESTED, 1 new major, 4 minor; verdict gate ok. Round 2/3, same developer (218k, far from the compact limit of about 368k; the user wants no limits of our own). Ruling: the agents of the session decide, not the wording of notes
+- 11:49 guard tests on 9497c2b: 151 run, 2 red, the two speed cases of test_guard3_scripts.py (3.9 to 5.7 s against 2 s, load 12; CPU time is as long as wall time, so it is no waiting). Red without T40 too; cause open: slower cores under full load, or a slow spot for a 45 KB text of repeated starts
+- 11:54 T40 round 2 DONE by its report, DONE gate ok, committed locally as 618d963. The same reviewer re-checks (178k). COST-8 in the ledger: edits by scratch scripts
+- 12:21 eta: ~16:30 (T42 13:00, T43 13:40, T44 14:45, T41 15:35, T45 16:15; basis: the rows share files and run one after another, each with its review)
+- 12:31 eta: ~16:40 (T42 13:20, T43 13:40, T44 14:50, T41 15:45, T45 16:25; basis: T42 needs a fix round and a re-check)
+- 12:41 eta: ~16:40 (T42 13:20, T43 13:45, T44 14:50, T41 15:45, T45 16:25; basis: unchanged, the finish part takes about 15 minutes)
+- 12:57 eta: ~16:40 (T42 13:35, T43 13:45, T44 14:50, T41 15:45, T45 16:25; basis: T42's hand-back moved to 13:15, then its re-check; T44 waits only for T43)
+- 13:05 eta: ~16:55 (T42 13:40, T43 14:00, T44 15:05, T41 16:00, T45 16:40; basis: T43 needs a fix round of about 30 minutes and a re-check)
+- 13:16 eta: ~16:55 (T42 14:25, T43 14:00, T44 15:05, T41 16:00, T45 16:40; basis: a second round for T42, which only T41 waits for)
+- 13:22 eta: ~16:35 (T43 13:40, T42 14:25, T44 and T46 15:00, T41 15:50, T45 16:25; basis: T44 split into two halves side by side)
+- 13:36 eta: ~16:35 (T43 13:55 merged, T42 14:25, T44 14:30, T46 14:45, T41 15:45, T45 16:25; basis: T44 has one fix round and a re-check beside T46)
+- 11:57 T40 re-check round 2: APPROVED (opus), 3 minors, now REQ-6 of T43 (same files); verdict gate ok. T40 done at 618d963, not pushed. Worktree of T43 moved forward to 618d963
+- 12:21 T43 single-verifier: guard code and rule text, no screen or server; one opus reviewer after DONE
+- 13:42 eta: ~15:45 (T43 13:55, T42 14:25, T46 14:30, T41 14:40, T47 15:05, T45 15:35; basis: T41 starts now instead of after T42 and T46)
+- 11:25 T41 no qc slot: proven by its own tests, one opus reviewer as the repository CLAUDE.md asks
+- 11:27 T43 own row: user — no hand-over limits of the plugin's own; starts when T40 is done (same guard files), T41 after it
+- 11:29 T44 own row: user — one agent for review and qc; after T43 (same guard and rule files), before T41 (which shortens the result)
+- 12:21 resume: hand-off on rainy-Lenovo-IdeaPad-S145-15IWL, leader past its limit. presence: here. No agent, no background run. Project files all committed on master, nothing pushed; only team files are uncommitted.
+  Run: T39 (7aadccf) and T40 (618d963) done. T42 built (00e7385), review open. T43, T44, T41, T45 planned, in this order.
+  Spawn both in the first turn: 1. T42 review: reviewer, opus, high (a wrong skip hides a red test), commit 00e7385, brief-T42.md, 04_dev_T42.md; look above all for inputs missing from the content key, two writers, results recorded for a red or cut run, the date the key does not see. Then place the sentence for COST-10 from the notes in resource-budget.md (3 bytes free: trim). 2. T43: developer, opus, medium, brief-T43.md REQ-1 to REQ-6, worktree /tmp/claude-1000/s/375826193960/scratchpad/wt-t43 (branch task/t43, at 00e7385); if it is gone: git worktree prune and a new one. Of rule-checks.sh only its agent-context part.
+  Then: T44 after T43 is merged (brief-T44.md; the merged agent is named verifier, flow per part in REQ-2; T40's checks match reviewer and qc in agents_by_task and reviewed). T41 (brief-T41.md). T45 (REQ-3 of T42, script under ## Left in 04_dev_T42.md). Last: the whole suite once in parts, version 1.0.118, digest in history.md, ask for the push.
+  Rulings: a change under lib/ reruns almost everything, so the skip alone does not solve the waiting; weigh in T45 and, if needed, a new row what shortens those runs (bundled load, fewer related files per change) and tell the user plainly. Checks decide by agents and states, not by the wording of notes.
+  User's orders of today: fastest possible development loop; token use at the start of sessions solved at the root; hand-over limit follows the compact limit of Claude Code (measured median 368k); reviewer and qc become verifier. Local commits approved, push not. The vr-restaurant leader got four scheduling changes at 11:20; after the push its user updates the plugin there.
+  Open: the leftovers line (two speed cases of test_guard3_scripts.py, cause unknown).
+- 12:41 T43 HANDOVER at 292k: REQ-1 to REQ-6 written, final checks open. What is left is proof only (text cut of 33 bytes, checks, self-review, tables): one fresh sonnet developer on the same row, no split; then one opus review
+- 12:51 T43 DONE (finish part, sonnet), DONE gate ok, committed on branch task/t43; review by a fresh opus reviewer. To judge there: the leader has one point only, and a settings change is seen up to 15 minutes late
+- 13:05 T43 review (opus): CHANGES_REQUESTED, 3 major, 4 minor; verdict gate run. Round 1/3 with a fresh opus developer (the builder is past its limit, the finish part ran on sonnet and this is guard logic); then the same reviewer
+- 13:17 T43 round 1 DONE, DONE gate ok, committed on task/t43; the same reviewer re-checks. Measured: real work starts at 116k/200k (p50/p90, 851 developers), so no hand-over below a point of 250k
+- 13:18 T43 re-check round 1 (opus): CHANGES_REQUESTED, 1 new major (automatic compaction off on a 200K window), 1 minor; verdict gate run. Round 2/3, same developer (209k; its limit is 290k and two small findings are left)
+- 13:19 T44 split before its start, files disjoint: T44 text, T46 code; shared names in brief-T44-contract.md. Both start when T43 is merged
+- 13:19 T46 own row: split — the guard, scripts and tests half of T44
+- 13:19 T46 no qc slot: guard and script code without a screen; one opus verifier pass after DONE, for both halves together
+- 13:19 T44 single-verifier: rule text only; verified together with T46
+- 13:21 T43 round 2 DONE, DONE gate ok, committed on task/t43; the same reviewer re-checks the small diff
+- 13:22 T43 reviewer handed over at 250k without a verdict; a fresh opus reviewer finishes the re-check
+- 13:23 T43 re-check round 2 (opus): CHANGES_REQUESTED, 1 major (harmless follow-up sentences refused, 21 of 35), 2 minor; verdict gate run. Round 3/3, escalation, fresh opus developer (no Fable policy set for this run). Ruling on REQ-5: each sentence is judged by itself; a hold that is only readable by joining sentences passes. Three rounds of patterns across sentences each broke the other side
+- 13:25 T46: its first proof holds (modes told by spawns, messages and running state). Three details of the verdict file added to brief-T44-contract.md, T44 told
+- 13:26 T43 round 3: each sentence by itself works (35 of 35 harmless messages pass). Rulings: rules.py:1370 may drop the title argument; exceptions beside a hold stay as in 00e7385
+- 13:31 T44 DONE, DONE gate ok, committed on task/t44; review now by a fresh opus reviewer (opus: these texts steer every later run and no check may get lost), beside T46's build; the seam to T46 is checked after the merge
+- 13:34 T43 round 3 DONE, DONE gate ok, committed on task/t43; the reviewer of round 2 re-checks under the ruling (one sentence by itself)
+- 13:35 T43 re-check round 3 (opus): the listed major is fixed; verdict gate run. One new defect, not serious by gates item 11, so no round 4: T43 open past the round limit: tools/team_tool/guard/holds.py:342, the bare words "review" and "duyệt" (and "until the build there is done") after the held work excuse a plain hold; the reviewer tried a small cure (review-T43.md, Round 3). To the user and the report
+- 13:35 T43: merge check runs on task/t43 with master merged in, all guard and script test files
+- 13:36 T44 review (opus): CHANGES_REQUESTED, 4 major, 7 minor; verdict gate run. Round 1/3, fresh opus developer (the builder is at 233k). The minor on review-coverage with two verdict files goes to T46, which owns the script
+- 13:40 T44 round 1 DONE, DONE gate ok, committed on task/t44; re-check by a fresh opus reviewer (the first one is at 218k)
+- 13:41 T46 DONE, DONE gate ok, committed on task/t46; open: two lines for the verifier in holds.py after T43's merge. Review by a fresh opus reviewer
+- 13:42 T44 re-check round 1: APPROVED (opus), 1 minor (rule-packs.md BASE-46 wording), fixed in T41, which edits these texts; verdict gate run. T44 done on task/t44 at 85f6a18, merged with T46
+- 13:42 T41 split before its start: T41 texts (REQ-3, REQ-4, the text of REQ-1), worktree wt-t41 from task/t44; T47 code (REQ-1 command, REQ-2 guard) after T46
+- 13:42 T47 own row: split — the command and guard half of T41
+- 13:42 T41 single-verifier: rule text only, one opus reviewer after DONE
+- 13:42 T47 single-verifier: script and guard code without a screen, one opus reviewer after DONE
+- 13:44 T43 merge check, whole suite on task/t43 with master: 501 tests, 499 pass, 1 skipped; red only the two speed subtests of test_a_server_start_among_odd_text_is_read_fast (2.19 s against 2 s, already on the leftovers line, red before T40 too); check_plugin ok. Merged into master, T43 done
+- 13:47 T46 review (opus): CHANGES_REQUESTED, 4 major, 5 minor; verdict gate run. task/t44 and master merged into task/t46, so the fix runs on both halves together. Round 1/3, fresh opus developer (the builder is at 267k); holds.py joins the round
+- 13:59 T46 round 1 DONE, DONE gate ok, committed on task/t46 (holds T44 too); the same reviewer re-checks, the whole suite runs beside it as merge check
+- 14:04 T46 re-check round 1: APPROVED (opus), 2 minors (R1, R2 in review-T46.md), put into brief-T41.md under T47, which edits the same files; verdict gate run. Merge of T44 and T46 into master waits only for the whole suite
+- 14:07 T46 merge check, whole suite on task/t46 (T43, T44, T46): 518 tests OK, 1 skipped, the known-red speed case green this time; merged into master as c70b1bd, there test_scripts_once 27 OK, check_plugin and plugin validate ok. T44 and T46 done and merged
+- 14:08 parallel: T41 ∥ T47 — files disjoint, each in its own worktree
+- 14:08 T41 spawn: developer, model opus because these texts steer every run, effort medium, dev 1/3, verifiers 0/4, disk 93G, worktree wt-t41
+- 14:08 T47 spawn: developer, model opus because guard code, effort medium, dev 2/3, verifiers 0/4, disk 93G, worktree /tmp/claude-1000/s/232240066088/scratchpad/wt-t47
+- 14:17 T41 DONE, DONE gate ok but for COST-8 (self-attested, first edit at about 150k tokens; cannot be undone, accepted by the leader and put in the ledger), committed on task/t41 as c8697b5
+- 14:17 T41 spawn: reviewer, model opus because these texts steer every run, effort high, dev 1/3, verifiers 1/4, disk 93G
+- 14:22 verdict gate T41: ✓ (review-T41.md, all 19 files read; review-coverage has no task base here, compared by hand) — CHANGES_REQUESTED, 4 major, 6 minor, one of them the leader's (.claude/CLAUDE.md)
+- 14:22 T41 round 1: fresh developer, model opus (first one stands at 236k), effort medium, dev 2/3, verifiers 0/4, disk 93G
+- 14:25 T41 round 1 DONE, DONE gate ok (COST-8 as accepted before), committed on task/t41 as b53574b; re-check by the same reviewer, opus, verifiers 1/4
+- 14:25 T41 re-check round 1: APPROVED (opus), no open finding, verdict gate run. Done on task/t41 at b53574b; its merge waits for T47
+- 14:26 T47 DONE, DONE gate ok (context 268k; first edit at about 160k, in the ledger as COST-8), committed on task/t47 as acc0a96
+- 14:26 T47 spawn: reviewer, model opus because guard code, effort high, dev 0/3, verifiers 1/4, disk 93G
+- 14:31 verdict gate T47: ✓ (review-T47.md, all 10 files read) — CHANGES_REQUESTED, 1 major, 4 minor
+- 14:31 T47 round 1: fresh developer, model opus because guard code (first one stands at 268k), effort medium, dev 1/3, verifiers 0/4, disk 93G
+- 14:37 T45 single-verifier: a measurement and, if proven, a script without a screen, proven by its own tests; one opus reviewer after DONE
+- 14:50 T47 round 1 DONE, DONE gate ok, committed on task/t47 as 5ffe628; re-check by the same reviewer, opus, verifiers 1/4; the leader runs test_guard3_scripts.py beside it, as shell.py changed
+- 14:52 test_guard3_scripts.py on task/t47: 7 of 9 green, only the known-red speed case fails; alternated three times with master at load 3, both fail it alike (7.5 to 12 s each), so T47 does not cause it; its cure stays in the leftovers
+- 14:56 verdict gate T47: ✓ — re-check APPROVED (opus), 3 minors L1 to L3 into the leftover batch. T41 and T47 merged into master; check_plugin, plugin validate and the related files ok there. T47 done
+- 14:56 POLISH-guard single-verifier: guard and script code without a screen, one opus reviewer after DONE
+- 14:56 POLISH-guard spawn: developer, model opus because guard code, effort medium, dev 3/3, verifiers 0/4, disk 92G, worktree wt-polish, branch task/polish
+- 14:57 T45: first pair measured, separate 611 s for 1,869 tests, bundled 471 s but one of two entries did not load (498 tests missing); time per test alike, loading about a tenth. The long series is stopped, a short check decides; due 15:20
+- 14:59 user: the plugin itself is very slow (REQ-9): measured, draft in qa-artifacts/SPEED/draft-process.md, critique running; a proposal follows, nothing is built before the user decides
+- 15:01 REQ-9 proposal P1 to P3 (draft-process.md, second version) sent to the user; decided, see D49
