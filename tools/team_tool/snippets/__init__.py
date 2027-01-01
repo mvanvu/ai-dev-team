@@ -8,7 +8,7 @@ from importlib import import_module
 USAGE = (
     "usage: ai-dev-team-tool snippet <e2e-lint | comments | fan-out | agent-context | run-cost | review-groups | "
     "end-clean-procs | compact-board | board-open | archive-entry | close-batch | lost-rows | marketplace | repo-url | "
-    "installed-version | url-quote | keep-session | user-chrome> [args...]"
+    "installed-version | url-quote | keep-session | user-chrome | light-start> [args...]"
 )
 
 # snippet name: (module, function, whether it takes arguments)
@@ -23,6 +23,7 @@ SNIPPETS = {
     "end-clean-procs": ("procs", "end_clean_procs", True),
     "compact-board": ("board", "compact_board", True),
     "board-open": ("board", "board_open", True),
+    "light-start": ("start", "light_start", True),
     "archive-entry": ("board", "archive_entry", True),
     "close-batch": ("close", "close_batch", True),
     "lost-rows": ("close", "lost_rows", True),

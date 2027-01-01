@@ -88,6 +88,10 @@
 #                           board: open rows, lines that may be tasks and are no row, holds for the user, standing
 #                           notes, the user's newest decisions, the last `resume:` note and what is newer; the end
 #                           names the board lines left out
+#   light-start [repo]      not a check: prints, in at most 12 KB, what a session that goes on after a hand-off needs
+#                           before its first brief: the team paths as one export line, the caps of this machine, upstream
+#                           (after a `git fetch`, the one thing it changes), the plugin version, the next step, the open
+#                           rows, the newest `resume:` note and the user rules; what is cut names the lines to read
 #   prune-caches [repo]     COST-22   not a check: runs the package managers' own prune of entries no project uses
 #                           (pnpm store prune, uv cache prune, npm cache verify), each only when installed; skips
 #                           all while a team heavy command runs (an install outside run-heavy.sh is not seen);
@@ -1077,6 +1081,15 @@ board_open() {
   "$(dirname "$0")/tool" snippet board-open "$1/02_tasks.md"
 }
 
+light_start() {
+  local repo="${1:-.}" bin
+  if [ $# -gt 1 ] || [ ! -d "$repo" ]; then
+    echo "usage: $0 light-start [repo] (no folder $repo)" >&2; return 64
+  fi
+  bin="$(cd "$(dirname "$0")" && pwd -P)"
+  "$bin/tool" snippet light-start "$repo" "$bin"
+}
+
 # A Claude config folder may be a live session's (a test that pointed CLAUDE_CONFIG_DIR into qa-artifacts): never
 # delete one.
 holds_claude_config() {
@@ -1550,6 +1563,7 @@ case "$check" in
   end-clean) end_clean ${@+"$@"} ;;
   compact-board) compact_board ${@+"$@"} ;;
   board-open) board_open ${@+"$@"} ;;
+  light-start) light_start ${@+"$@"} ;;
   prune-caches) prune_caches ${@+"$@"} ;;
   prune-archives) prune_archives ${@+"$@"} ;;
   worktree-base) worktree_base ${@+"$@"} ;;

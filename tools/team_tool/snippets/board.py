@@ -987,6 +987,26 @@ def append(log, notes):
         fh.write((ours + "".join(f"{note}\n" for note in notes if f"\n{note}\n" not in there)).encode("utf-8"))
 
 
+def unsure_lines(board):
+    """The lines that may be tasks and are no row."""
+    ids = {r.id for r in board.rows if r.status is not None}
+    return {n for n, _ in board.unread}.union(board.maybe, (r.line for r in board.rows if r.id not in ids))
+
+
+def notes_read(lines, board, unsure):
+    """The line numbers of the `## Notes` section, and the blocks of every note of the board."""
+    notes = notes_of(lines)
+    row_lines = {r.line for r in board.rows}
+    # notes stand in other sections too, so every line that is no heading, table or row is read as one
+    noted = [
+        ""
+        if n in row_lines or n in unsure or (n not in notes and (line.startswith("#") or table_line(line)))
+        else line
+        for n, line in enumerate(lines)
+    ]
+    return notes, [b for b in note_blocks(noted) if any(line.strip(SPACE) for line in b.body)]
+
+
 def board_open(args):
     """`board-open <board>`: what a session that takes the run over acts on. Prints to stdout and changes nothing; the last
     lines name what was left out and the board lines where it stands.
@@ -1008,23 +1028,13 @@ def board_open(args):
         print("no task table found (one with the columns ID and Status)")
     print_rows(lines, open_rows)
 
-    ids = {r.id for r in rows}
-    unsure = {n for n, _ in board.unread}.union(board.maybe, (r.line for r in board.rows if r.id not in ids))
+    unsure = unsure_lines(board)
     section(
         "lines that may be tasks and are no row",
         [(n, f"line {n + 1}: {short(lines[n].strip(SPACE), n, 200)}") for n in sorted(unsure)],
         20,
     )
-    notes = notes_of(lines)
-    row_lines = {r.line for r in board.rows}
-    # notes stand in other sections too, so every line that is no heading, table or row is read as one
-    noted = [
-        ""
-        if n in row_lines or n in unsure or (n not in notes and (line.startswith("#") or table_line(line)))
-        else line
-        for n, line in enumerate(lines)
-    ]
-    blocks = [b for b in note_blocks(noted) if any(line.strip(SPACE) for line in b.body)]
+    notes, blocks = notes_read(lines, board, unsure)
     prose, blocks = split_by(blocks, lambda b: b.key is None and not b.body[0].startswith("- ") and b.at not in notes)
     other = [(at, short(line, at, 200)) for b in prose for at, line in enumerate(b.body, b.at) if line.strip(SPACE)]
     # the head of the board says what it is, so this section keeps its first lines

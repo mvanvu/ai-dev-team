@@ -523,6 +523,11 @@ def launcher_switch():
     return path if rt.env("AI_DEV_TEAM_LAUNCHER") == "1" and path.endswith(".json") else None
 
 
+def _context_size(usage):
+    keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    return sum(rt.py_int(get(usage, key) or 0) for key in keys) if usage else 0
+
+
 def last_turn(path):
     """The context size (input + cache tokens) after the last turn in a transcript, read from its end, and the model of
     that turn. A compaction since then leaves what its record says."""
@@ -545,8 +550,7 @@ def last_turn(path):
         message = _field(entry, "message")
         usage = _field(message, "usage")
         if usage:
-            keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-            size = sum(rt.py_int(get(usage, key) or 0) for key in keys)
+            size = _context_size(usage)
             return size if compacted is None else compacted, str_of_or_empty(message.get("model"))
     return compacted or 0, ""
 
@@ -1126,6 +1130,31 @@ def unpruned(transcript, root, archives, settle):
         ):
             return archive
     return None
+
+
+def start_of_run(transcript):
+    """(context size right after the newest load of the dev-team skill, or None before a reply follows it; the tool
+    calls of the main session, as their blocks)."""
+    size, loaded, load_id, calls = None, False, None, []
+    for line in rt.read_bytes(transcript).split(b"\n"):
+        if b'"assistant"' not in line and b"dev-team</command-name>" not in line:
+            continue
+        try:
+            entry = rt.loads_bytes(line)
+        except Fail:
+            continue
+        message = _field(entry, "message")
+        if not isinstance(message, dict) or entry.get("isSidechain"):
+            continue
+        if _LOAD_HINT.search(line) and _is_skill_load(entry):
+            size, loaded, load_id = None, True, message.get("id")
+        if entry.get("type") != "assistant":
+            continue
+        calls += [block for block in iter_items(message.get("content")) if _field(block, "type") == "tool_use"]
+        # every block of the reply that loads the skill repeats the size from before the load
+        if loaded and not size and (load_id is None or message.get("id") != load_id):
+            size = _context_size(message.get("usage"))
+    return size or None, calls
 
 
 def user_messages(transcript):

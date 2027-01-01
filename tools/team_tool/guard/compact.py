@@ -15,6 +15,9 @@ HAND_OVER_ROOM = 40_000
 # The real work begins under 200k for 90 % of 851 developers (first project edit) and 96 % of 184 leaders (first team
 # spawn), and half of those developers then needed 53k more: an earlier point would end a task before it is done.
 FIRST_POINT = 250_000
+# What a leader may read between the skill load and its first brief: hand-off.md §2 asks for ~30k. Of 181 real sessions
+# half stayed under 42k, a tenth passed 72k.
+START_ROOM = 40_000
 # documented: a 400K window compacts at about 367K, a 1M window at about 967K
 MARGIN = 33_000
 TUNED = 400_000

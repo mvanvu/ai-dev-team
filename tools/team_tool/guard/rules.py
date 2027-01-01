@@ -9,18 +9,18 @@ import shutil
 from collections import namedtuple
 from posixpath import basename, dirname
 
-from . import rt, shell
+from . import compact, rt, shell
 from ..programs import program
 from .rt import Fail, Re, str_or
 from .session import (
-    ARCHIVE_STAMP, CONTEXT_PREFIX, DEVELOPER,
+    ARCHIVE_STAMP, CONTEXT_PREFIX, DEVELOPER, LOAD_SKILLS,
     DRAIN_REASON, HANGUP_PREFIX, HOTFIX_PREFIX, RECENT, RESUME_AGENTS, TEAM_NOTE_OFF, TEAM_PREFIX,
     agent_past_limit, agent_start, archive_settle, checkpoint_armed, dev_team_prompt,
     drain_denied, end_clean_ran, final_text, handoff_nudge, hangup_carry, hangup_prompt, hangup_state,
-    hotfix_active, in_workflow_run, join_names, launcher_handoff, launcher_prompt, leader_transcript, leading_run,
-    prompt_check, read_optional, report_events, running_agents, running_work, session, session_began, since_final, spawned_agents,
-    team_off_denied, team_prompt, team_session, team_switch, unpruned, user_messages, workflow_runs,
-    wake_up_note, write_hangup)
+    hotfix_active, in_workflow_run, join_names, last_turn, launcher_handoff, launcher_prompt, leader_transcript,
+    leading_run, past_limit, prompt_check, read_optional, report_events, running_agents, running_work, session,
+    session_began, since_final, spawned_agents, start_of_run, team_off_denied, team_prompt, team_session, team_switch,
+    unpruned, user_messages, workflow_runs, wake_up_note, write_hangup)
 from .shell import NODE_EVAL, PY_INLINE
 
 ALLOWED_DIRS = (".ai-dev-team", ".claude")
@@ -533,6 +533,100 @@ def context_nudge(data):
         return None
     reason = CONTEXT_WORKFLOW_REASON if in_workflow_run(data) else CONTEXT_REASON
     return reason.format(k=past[0] // 1000, limit=past[1] // 1000)
+
+
+START_REASON = (
+    "ai-dev-team leader guard (COST-16, dev-team `references/hand-off.md` §2): your context grew {k}k tokens since the "
+    "dev-team skill loaded, past ~{limit}k, and this session has briefed no agent yet. Denied at: `{call}`. Brief the "
+    "next row now from what you have: the brief names the file and heading of whatever is still unread, and the agent "
+    "reads it. Without the next row at hand: `\"{bin}/rule-checks.sh\" light-start \"{root}\"`. When the work is "
+    "planning, profiling or research, go on. Only this call was refused, once per session; the next ones go through.")
+# what a message that only asks to go on with the run is made of, a typed command with its tags included
+GO_ON = frozenset(
+    "command message name args ai dev team on continue resume go keep going hangs up please the run work next "
+    "tiếp tục làm đi chạy nhé".split())
+READS = Re(
+    r"(?:^|[;&|(\n])\s*(?:(?:cat|sed|head|tail|less|awk|grep|egrep|rg|find|ls|jq|wc)\s"
+    r"|git\s+(?:-C\s+\S+\s+)?(?:log|show|diff|status|blame)\b|\S*rule-checks\.sh[\"']?\s+board-open\b)")
+OWN_ROUTE_FILE = Re(
+    r"(?:plan-phases|request-research)\.md|(?:spec-writing|technical-design)/|project-profiling/SKILL\.md")
+OWN_ROUTE_WRITE = Re(r"(?:^|/)(?:0[12]_(?!tasks)[\w.-]+|project-profile)\.md$")
+OWN_ROUTE_SHELL = Re(r">\s*[\"']?[^\s\"']*(?:0[12]_(?!tasks)[\w.-]+|project-profile)\.md")
+# a `resume:` note whose next step is planning
+PLANS_NEXT = Re(
+    r"\bphase [1-3]\b|\bplanning\b|\b(?:write|finish|revise|draft|redo)\b[^.;\n]{0,40}\b(?:plan|spec|board)\b", "I")
+OWN_ROUTE_TOOLS = ("WebSearch", "WebFetch", "AskUserQuestion", "EnterPlanMode",
+                   "Agent", "Task", "Workflow", "SendMessage")
+
+
+def leaves_light_start(name, given):
+    """Whether a leader's call starts an agent or belongs to a route on which the leader reads a lot itself: planning,
+    profiling, research."""
+    given = rt.or_dict(given)
+    path, command = str(given.get("file_path") or given.get("path") or ""), str(given.get("command") or "")
+    if name == "Skill":
+        return str(given.get("skill") or "") not in LOAD_SKILLS
+    return bool(
+        name in OWN_ROUTE_TOOLS or OWN_ROUTE_FILE.search(path) or OWN_ROUTE_FILE.search(command)
+        or name in EDITS and OWN_ROUTE_WRITE.search(path) or OWN_ROUTE_SHELL.search(command))
+
+
+def row_to_brief(root):
+    """Whether the board has a plainly open row that waits for nobody."""
+    from ..snippets.board import HOLD, board_rows, text_lines
+    lines = text_lines(read_optional(rt.join(root, BOARD)) or "")
+    return any(
+        row.status is not None and row.doubt() is None and not row.finished()
+        and not HOLD.search(lines[row.line]) and not HELD.search(lines[row.line]) for row in board_rows(lines).rows)
+
+
+def plans_next(root):
+    """Whether the newest `resume:` note hands over planning, which no call of this session shows yet."""
+    from ..snippets.start import read_board as read_start
+    return bool(PLANS_NEXT.search("\n".join((read_start(rt.join(root, BOARD)) or ((), ()))[1])))
+
+
+def writes_file(command):
+    """Whether a command writes a file, or cannot be read."""
+    targets, unread = shell.bash_write_targets(command, 0, True)
+    return unread or any(target != "/dev/null" for target in targets)
+
+
+def start_nudge(data, root):
+    """COST-16: a leader that goes on with a run and has read past `compact.START_ROOM` since the skill loaded without
+    briefing an agent is refused one reading call, once per session. Returns the deny text, or None."""
+    tool, given = data.get("tool_name"), tool_input(data)
+    command = command_of(data) if tool == "Bash" else ""
+    if tool not in ("Read", "Grep", "Glob") and not (
+            READS.search(command) and not writes_file(command)):
+        return None
+    marker = rt.join(rt.gettempdir(), "%s%s-start" % (CONTEXT_PREFIX, session(data)))
+    if os.path.exists(marker) or not row_to_brief(root):
+        return None
+    transcript = str_or(data.get("transcript_path"), "")
+    before, calls = start_of_run(transcript)
+    size = last_turn(transcript)[0]
+    if before is None or size - before < compact.START_ROOM or past_limit(data, transcript):
+        return None
+    try:
+        # made by one call only: those of one message run side by side, and what this session did so far stays done
+        with open(marker, "x", encoding="utf-8"):
+            pass
+    except OSError:
+        return None
+    asked = user_messages(transcript)
+    try:
+        refused = b"briefed no agent yet" in rt.read_bytes(transcript)  # a marker can be lost with the temp folder
+    except Fail:
+        return None
+    if (leaves_light_start(tool, given)
+            or any(leaves_light_start(call.get("name"), call.get("input")) for call in calls)
+            or refused or plans_next(root) or asked is None or not GO_ON.issuperset(asked.split())):
+        return None
+    shown = command or str(given.get("file_path") or given.get("path") or given.get("pattern") or tool)
+    return START_REASON.format(
+        k=(size - before) // 1000, limit=compact.START_ROOM // 1000, bin=team_bin(), root=root,
+        call=" ".join(shown.replace("`", "'").split())[:120])
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1853,7 +1947,7 @@ def tasks_without_prepare(data, root, transcript, running):
         description = str(agent.meta.get("description") or "")
         named = named_tasks(description, rows)
         if (len(named) != 1 or "qc:" + named[0] in asked or OTHER_MODE.search(description)
-                or OTHER_MODE_BRIEF.search(agent_start(agent.log)[1][:600])):
+                or OTHER_MODE_BRIEF.search(opening(agent_start(agent.log)[1]))):
             continue
         task = named[0]
         if (all(row.open for row in rows if row.id == task) and task not in tasks
@@ -1906,6 +2000,8 @@ VERIFY = Re(r"\bverify\b", 'I')
 MODE = Re(r"\b(?:(prepar|plan[ _-](?:review|pass|fail)|threat[ -]model|final[ -]review|full[ -]audit|sign[ -]?off)\w*"
           r"|(?:verify|re-?check|review|qc)\b)", 'I')
 OPENING = Re(r"[\W_]*(?:mode\W+)?(.*)", "IS")
+# lines of variables a brief may open with, each of any length
+EXPORTS = Re(r"(?:[\s`]*(?:export[ \t][^\n]*|```\w*[ \t]*)(?:\n|\Z))*")
 # the modes that neither write a task's check set nor verify its code
 NO_CHECK_SET = ("plan", "threat", "final", "full", "sign")
 DOCS_ONLY = Re(r"\bdocs?[ -]only\b", 'I')
@@ -2045,6 +2141,11 @@ def role(kind):
     return kind[len(TEAM):] if kind.startswith(TEAM) else kind
 
 
+def opening(text):
+    """The part of a brief or message that tells its mode and task, without the variables before it."""
+    return text[EXPORTS.match(text).end():][:600]
+
+
 def mode_of(text, description=""):
     """`prepar` or one of NO_CHECK_SET for an agent that verifies no code yet, else '': by the first words of its brief
     or message, or by the description of its spawn."""
@@ -2076,16 +2177,18 @@ def addressed_tasks(text, rows):
     return tasks
 
 
-def message_turn(at, text, tasks, rows):
-    """The turn a message starts in an agent that has `tasks`, or None when it changes nothing in its work: a verdict on
-    its test plan, or word of other tasks only."""
+def message_turn(at, text, tasks, rows, before=""):
+    """The turn a message starts in an agent that has `tasks` and worked in the mode `before`, or None when it
+    changes nothing in its work: a verdict on its test plan, or word of other tasks only. An agent that verifies no code
+    yet still does none after a message that names no mode."""
     opens = MODE.match(OPENING.match(text)[1])
     if PLAN_VERDICT.match(opens[0]) if opens else PLAN_VERDICT.search(text):
         return None
     named = named_tasks(text, rows)
     if not opens and named and tasks and not set(named) & set(tasks):
         return None
-    return Turn(at, mode_of(text), addressed_tasks(text, rows) or tasks)
+    keeps = before in NO_CHECK_SET and all(found[1] for found in MODE.finditer(text))
+    return Turn(at, mode_of(text) or (before if keeps else ""), addressed_tasks(text, rows) or tasks)
 
 
 def agents_by_task(transcript, rows):
@@ -2097,7 +2200,7 @@ def agents_by_task(transcript, rows):
     def message(block, at):
         told = rt.or_dict(block.get("input"))
         if block.get("name") == "SendMessage":
-            sent.setdefault(str(told.get("to")), []).append((at or 0, str(told.get("message") or "")[:600]))
+            sent.setdefault(str(told.get("to")), []).append((at or 0, opening(str(told.get("message") or ""))))
         elif block.get("name") == "Agent" and told.get("name"):
             names[block.get("id")] = str(told["name"])
         return False
@@ -2108,13 +2211,18 @@ def agents_by_task(transcript, rows):
         if role(kind) not in ("developer", "verifier", "reviewer", "qc", "general-purpose"):
             continue
         began, brief = agent_start(log)
-        brief = brief[:600]
+        brief = opening(brief)
         tasks = ((own_tasks if kind == DEVELOPER else built_tasks)(description, rows)
                  or addressed_tasks(brief, rows) or named_tasks(brief, rows))
         told = sent.get(basename(log)[len("agent-"):-len(".jsonl")], []) + sent.get(names.get(spawn, spawn), [])
-        turns = [turn for at, text in sorted(told) for turn in [message_turn(at, text, tasks, rows)] if turn]
-        seen = max([rt.getmtime(log) if os.path.exists(log) else 0, *(turn.at for turn in turns)])
-        turns.insert(0, Turn(seen if began is None else began, mode_of(brief, description), tasks))
+        turns = [Turn(began, mode_of(brief, description), tasks)]
+        for at, text in sorted(told):
+            turn = message_turn(at, text, tasks, rows, turns[-1].mode)
+            if turn:
+                turns.append(turn)
+        seen = max([rt.getmtime(log) if os.path.exists(log) else 0, *(turn.at for turn in turns[1:])])
+        if began is None:
+            turns[0] = turns[0]._replace(at=seen)
         found.append(Agent(kind, description, log, seen, tasks, turns))
     return found
 
@@ -3206,8 +3314,11 @@ def leader_denial(data, root):
         return None  # the user lets the leader edit project files
     if tool == "Bash":
         denied = bash_denied(data, root)
-        return "%s Denied at: `%s`." % (reason(), denied.replace("`", "'")[:120]) if denied else None
-    return reason() if edit_denied(data, root) else None
+        if denied:
+            return "%s Denied at: `%s`." % (reason(), denied.replace("`", "'")[:120])
+    elif edit_denied(data, root):
+        return reason()
+    return checked(start_nudge, data, root)
 
 
 def spawn_denial(data, root):

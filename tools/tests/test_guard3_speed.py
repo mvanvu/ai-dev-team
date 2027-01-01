@@ -420,6 +420,27 @@ class VerifierTests(EndCase):
                    rows=T1)
         self.asked(REVIEW, gate(), [(gs.VERIFIER, "T1 checks", "Mode: Prepare T1", True)], rows=T1)
 
+    def test_variables_before_the_mode_of_a_brief(self):
+        lines = "export TEAM_BIN=/a/b TEAM_WS=" + "/c" * 400
+        for before in (lines + "\n", "`" + lines + "`\n\n", "```bash\n" + lines + "\nexport X=1\n```\n"):
+            with self.subTest(before[:12]):
+                self.asked(REVIEW, gate(), [(gs.VERIFIER, "T1 check set", before + "Prepare T1", True)], rows=T1)
+                self.quiet(REVIEW, gate(), [(gs.VERIFIER, "T1 check set", before + "Verify T1", True)], rows=T1)
+        self.quiet(REVIEW, gate(), [(gs.VERIFIER, "T1 checks", "Export the list of T1\nPrepare T1", True)], rows=T1)
+
+    def test_a_message_without_a_mode_keeps_one_that_verifies_no_code(self):
+        dev, built = (DEV, "Build T1", False, 60, 12), gate(minutes=11)
+        drafts = (1, "Read the drafts of T1 against the plan", 10)
+        for mode in ("Plan review T1", "Threat model T1", "Sign-off T1"):
+            with self.subTest(mode):
+                agents = [dev, (gs.VERIFIER, mode, True, 58, 1)]
+                self.assertIn(REVIEW, self.run_of(agents, [drafts], built))
+                self.assertIn(REVIEW, self.run_of(agents, [drafts, (1, "And those of the list", 9)], built))
+                self.assertNotIn(REVIEW, self.run_of(agents, [drafts, (1, "Verify T1", 9)], built))
+                self.assertNotIn(REVIEW, self.run_of(agents, [(1, "T1 is built: verify it now", 9)], built))
+        self.assertNotIn(REVIEW, self.run_of(
+            [dev, (gs.VERIFIER, "Verify T1", True, 58, 1)], [drafts], built), "one that verifies goes on verifying")
+
     def test_prepare_verify_and_re_check_by_one_agent(self):
         dev, prepared = (DEV, "Build T1", False, 60, 12), (gs.VERIFIER, "Prepare T1", False, 58, 50)
         built = gate(minutes=11)
