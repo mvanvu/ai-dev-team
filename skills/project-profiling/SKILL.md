@@ -72,7 +72,7 @@ ui_flows: <$TEAM_STATE/flows/<name>.mjs — reusable UI steps (login, open recor
 test_logins: <one line per role the team signs in as on the app_start stack: role → env key names holding user and password (never values), or a test persona / sign-in link; e.g. admin → DEMO_ADMIN_USER / DEMO_ADMIN_PASSWORD; none>
 design_taste: usability-first <plus lasting look-and-feel preferences the user stated, e.g. bright energetic palette, or a style preset of ui-ux-design such as technical dense>
 apps: <each app of the repo and its scope, e.g. admin-web = back office: users, roles; none>
-test (parallel): <the project's parallel test mode, if any — sign-off only, never per task; none>
+test (parallel): <the project's parallel test mode, if any — over the whole suite at sign-off only; with named files also for a round's related set (`COST-26`); none>
 ---
 # Project Profile
 

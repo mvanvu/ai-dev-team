@@ -67,7 +67,7 @@ What a spec must do is checks 4 and 6 to 9 below. Beyond them:
 
 ## 4. Running them
 1. **Red proof**: every new spec is seen failing once with the feature broken: on the final build with the feature's key response replaced by an error or wrong data (`page.route`, the fake adapter, a stubbed service), or on a build of the task's base commit in a worktree outside the shared tree (`BASE-11`). Record each case's red line in the verdict file. A spec that stays green with its feature broken is rewritten before it counts.
-2. **Burn-in**: on the final code, once, the new and changed specs run three times in parallel (`--repeat-each=3 --workers=2`, or three runs of the runner's equivalent) through `run-heavy.sh` (not the parallel test mode verdict gate item 5 keeps for sign-off). Any failure is a defect of the spec or of the app, fixed before `APPROVED`; quarantine (`COST-28`) is only for tests outside the task's diff.
+2. **Burn-in**: on the final code, once, the new and changed specs run three times in parallel (`--repeat-each=3 --workers=2`, or three runs of the runner's equivalent) through `run-heavy.sh` (not the whole suite in parallel, which verdict gate item 5 keeps for sign-off). Any failure is a defect of the spec or of the app, fixed before `APPROVED`; quarantine (`COST-28`) is only for tests outside the task's diff.
 3. **Final run**: the specs run on the final code, and the verdict file maps every case to its result and the commit (`BASE-46`).
 
 ## Checks

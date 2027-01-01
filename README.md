@@ -94,7 +94,7 @@ After a change run:
 
 ```bash
 python3 tools/check_plugin
-python3 -m unittest discover -s tools/tests
+python3 tools/run_tests.py
 claude plugin validate .
 claude --plugin-dir . plugin details ai-dev-team
 ```
