@@ -346,6 +346,18 @@ _TO_QUEUE = Re(
     r"^[^.;,:]{0,30}?\b(?:(?:outside|without|past|except through|other than through) (?:the queue|[^\s,;:]*run-heavy)"
     r"|directly|twice|(?:in|for|behind) (?:the |its )?(?:queue|gate|[^\s,;:]*run-heavy)"
     r"|queued|trong hàng đợi|xếp hàng)")
+# tests that passed are not run again, whoever uses the machine
+_PASSED = Re(
+    r"^ (?:(?:that|which) )?(?:(?:have|has|are|is|were) )?(?:already )?(?:passed|green)\b"
+    r"|^ (?:đã|vốn) (?:đạt|xanh|qua|pass)\b")
+# a busy machine that explains something else in its own sentence is no reason for the next one
+_OWN_RESULT = Re(
+    r"(?:, (?:and )?|\b(?:and|và) )(?:so|therefore|hence|nên|cho nên|vì vậy|do đó)\b"
+    rf"(?![^;]*\b(?:{_WAIT}|hold\w*|paus\w*|stop\w*|postpon\w*|defer\w*|delay\w*|later|chờ|đợi|hoãn|dừng|ngừng|giữ"
+    r"|khoan|để sau)\b)")
+# "không có việc nào bị giữ lại …": nothing is held
+_KHONG_NAO = Re(
+    r"\bkhông (?:(?:có|còn) )?(?:[^\s,;:.]+ ){0,3}?(?:nào|gì) (?:(?:đang|còn|bị|phải|được) ){1,3}$")
 
 _NOT = Re(
     r"\b(?:never|not|no|nor|neither|nobody|without|cannot|(?:do|does|did|is|are|was|were|wo|ca|must|need|should"
@@ -588,7 +600,7 @@ def _negated(before, hit):
             return False
         if not _STILL_HOLDS.search(clause[last.end():]) and not _ASKS_WHEN.search(clause[:last.start()]):
             return True
-    return bool(_KHONG.search(clause)) and not _KHONG_FIRST.match(hit)
+    return bool(_KHONG.search(clause)) and not _KHONG_FIRST.match(hit) or bool(_KHONG_NAO.search(clause))
 
 
 def _lifted(sentence, m, to_user):
@@ -632,7 +644,8 @@ def _held_work(patterns, sentence, to_user, report, context):
 
     return next((m["hit"].strip() for pattern in patterns for m in pattern.finditer(sentence)
                  for after in [sentence[m.end("hit"):]]
-                 if not _lifted(sentence, m, to_user) and not _TO_QUEUE.search(after) and not own_reason(after)
+                 if not _lifted(sentence, m, to_user) and not _TO_QUEUE.search(after) and not _PASSED.search(after)
+                 and not own_reason(after)
                  and (not _PRONOUN.search(m["hit"]) or _PLURAL_LOAD.search(context))), None)
 
 
@@ -649,7 +662,8 @@ def _in_two_parts(sentence, others, to_user, report):
     if not reason or busy and _QUEUED.search(sentence):
         return None
     context = " ".join([sentence] + others)
-    others = [s for s in others if taken and not _FULL.search(s) and not _OWN_REASON.search(s)
+    explains = busy and _OWN_RESULT.search(sentence)
+    others = [s for s in others if taken and not explains and not _FULL.search(s) and not _OWN_REASON.search(s)
               and not (report and _RAN_NONE.search(s) and _MEASURED_BY.search(sentence))
               and not (busy and _QUEUED.search(s))]
     for held_in in [sentence] + others:

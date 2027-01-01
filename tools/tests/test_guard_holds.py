@@ -212,8 +212,25 @@ HOLDS = (
     "Cấm chạy test khi phiên kia đang đo.",
     "Không được chạy build trong lúc phiên kia đo.",
     "Mọi test đều bị cấm trong lúc phiên kia đo.",
+    "Máy đang bận nên không chạy lại test.",
+    "Máy đang bận, nên tôi chờ. Không chạy test lúc này.",
+    "Các việc nặng bị giữ lại để chờ máy rảnh.",
+    "Có việc bị giữ lại để chờ máy rảnh.",
+    "Không có test nào chạy để chờ máy rảnh.",
+    "The machine is busy, so I wait. Do not run the tests.",
+    "The machine is busy. Do not rerun anything, and do not run the tests.",
+    "Work is held back to wait for a free machine.",
 )
 PASSES = (
+    "Mẫu thử còn nhỏ và máy đang bận, nên tôi chưa coi đây là mức tăng tốc chung. Phần có thể lợi nhiều hơn là "
+    "**không chạy lại test đã đạt khi code chưa đổi**.",
+    "Không có việc nào bị giữ lại để chờ máy rảnh: chốt chặn hiểu nhầm câu chữ của tôi.",
+    "Không có test nào đang phải chờ máy rảnh.",
+    "Máy đang bận chỉ là điều kiện lúc đo, còn không chạy lại test đã đạt khi code chưa đổi là tính năng T42 đang làm.",
+    "The sample is small and the machine is busy, so I do not call it a general speed-up yet. The larger gain is that "
+    "we do not run tests on files nobody changed.",
+    "The machine is busy. The new feature: do not run tests that already passed.",
+    "No work is held back to wait for a free machine.",
     "The machine is busy at 97 %; the e2e waits in the queue.",
     "The machine is loaded; do not run tests outside run-heavy.sh.",
     "Do not run any test directly, the machine is busy: use run-heavy.sh.",
@@ -795,7 +812,7 @@ class Holds(GuardCase):
             self.assertEqual(hook_out(with_(self.lead, event)), "")
 
     def test_no_other_check_judges_a_message(self):
-        write(self.agent_log, read(self.agent_log) + usage(300))
+        write(self.agent_log, read(self.agent_log) + usage(330))
         late = with_(self.agent, {"agent_transcript_path": self.agent_log})
         words = "git stash; rm -rf $X; sleep 600; %sx %sx không phải tiếng Anh đâu nhé" % (
             guard.HOTFIX_PREFIX, guard.TEAM_PREFIX)

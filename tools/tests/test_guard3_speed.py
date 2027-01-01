@@ -165,7 +165,7 @@ class SpeedTests(gs.GuardCase):
         self.quiet(REVIEW, gate(), [OTHER], size=330)
         self.asked(REVIEW, gate(), [OTHER], size=270)
         for extra in ({"last_assistant_message": "🔄 next: T2"}, {"last_assistant_message": "⏳ waits"},
-                      {"background_tasks": WORKFLOW}, {"session_id": "test-speed-plain"}, {"size": 270}):
+                      {"background_tasks": WORKFLOW}, {"session_id": "test-speed-plain"}, {"size": 330}):
             with self.subTest(extra):
                 self.quiet(REVIEW, gate(), **extra)
         full = [(REVIEWER, f"Review T{n}", "x", True) for n in range(6, 10)]
@@ -294,6 +294,46 @@ class SpeedTests(gs.GuardCase):
                      "DONE gate T1: guard ✓, table ✗", "T1 DONE gate: guard-line ok, table missing"):
             with self.subTest(note):
                 self.quiet(REVIEW, f"- {ago(9)} {note}\n", [], rows)
+
+    def test_every_joined_task_waits_for_the_reason_given(self):
+        rows = "| T1a | x | review | 0 |\n| T1b | y | review | 0 |\n"
+        gates = gate("T1a") + gate("T1b")
+        for named in ("T1a, T1b", "T1a and T1b", "T1a + T1b", "**T1a**, **T1b**"):
+            with self.subTest(named):
+                self.quiet(REVIEW, gates + f"- {ago(5)} {named} review waits: one build\n", rows=rows)
+        self.asked("T1a passed", gates + f"- {ago(5)} T1a started, T1b review waits: one build\n", rows=rows)
+        self.asked("T1a, T1b passed", gates + f"- {ago(5)} T1a, T1b review waits:\n", rows=rows)
+
+    def test_docs_only_said_in_a_note_on_the_task(self):
+        rows = T1 + "| T4 | x | review | 0 |\n"
+        for note in ("T1 is docs-only", "T1 DONE, docs only, no review", "docs-only: T1", "T4 and T1 docs-only",
+                     "T4 code; T1 docs-only"):
+            with self.subTest(note):
+                self.quiet(REVIEW, gate() + f"- {ago(5)} {note}\n", rows=rows)
+        for note in ("T4 is docs-only", "T1 code, T4 docs-only", "T1 is not docs-only", "T1 isn't docs-only",
+                     "T1 is no longer docs-only", "T1 goes on. The docs-only row is T4"):
+            with self.subTest(note):
+                self.asked("T1 passed", gate() + f"- {ago(5)} {note}\n", rows=rows)
+
+    def test_a_task_only_mentioned_before_the_gate_did_not_pass_it(self):
+        rows = "".join(f"| {name} | x | {status} | 0 |\n" for name, status in (
+            ("T1", "in progress"), ("T2", "todo"), ("T3", "todo"), ("FR-A", "in progress"), ("FR-B", "in progress")))
+        for note, want in (
+                ("T1 DONE by its report, T2 can start next, DONE gate ok", "T1 passed"),
+                ("T1 DONE, T2 and T3 can start next, DONE gate ok", "T1 passed"),
+                ("FR-A round 1 (with FR-B items 3, 4) DONE gate ✓", "FR-A passed"),
+                ("T1 merged, T2 DONE gate ok", "T2 passed"),
+                ("T1 merged, T2 DONE, DONE gate ok", "T2 passed"),
+                ("T2 can start next, DONE gate ok", "T2 passed"),
+                ("round 1 (FR-B) DONE gate ✓", "FR-B passed")):
+            with self.subTest(note):
+                self.asked(want, f"- {ago(9)} {note}\n", rows=rows)
+        root, _, lead = lead_run("test-speed-noted", rows)
+        gs.write(os.path.join(root, ".ai-dev-team/workspace/04_dev_T2.md"), "# T2\n")
+        board = os.path.join(root, ".ai-dev-team/workspace/02_tasks.md")
+        gs.write(board, gs.read(board) + f"\n- {ago(9)} T1 merged, T2 built too, DONE gate ok\n")
+        forget("test-speed-noted")
+        self.assertIn("T2 passed", stop(lead), "a todo row with developer notes was built")
 
     def test_holds_routes_and_odd_rows(self):
         hold = f"- {ago(40)} T1 blocked: needs user\n"

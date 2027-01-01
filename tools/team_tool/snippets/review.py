@@ -6,7 +6,7 @@ import re
 import sys
 
 # Bytes of diff in one group (~70k tokens): with callers and contracts, a much larger one takes its reviewer past the
-# ~250k tokens of COST-16 before it is done.
+# hand-over point of COST-16 before it is done.
 LIMIT = 250_000
 WARN_AT = 300_000
 MAX_GROUPS = 12

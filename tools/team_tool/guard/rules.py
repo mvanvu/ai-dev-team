@@ -12,13 +12,13 @@ from . import rt, shell
 from ..programs import program
 from .rt import Fail, Re, str_or
 from .session import (
-    ARCHIVE_STAMP, CONTEXT_LIMIT, CONTEXT_PREFIX, DEVELOPER, DEVELOPER_CHECK, DEVELOPER_LAST_CALL, DEVELOPER_LIMIT,
+    ARCHIVE_STAMP, CONTEXT_PREFIX, DEVELOPER,
     DRAIN_REASON, HANGUP_PREFIX, HOTFIX_PREFIX, RECENT, RESUME_AGENTS, TEAM_NOTE_OFF, TEAM_PREFIX,
-    agent_brief, agent_context, archive_settle, checkpoint_armed, dev_team_prompt,
-    drain_denied, end_clean_ran, final_text, handoff_nudge, handoff_reminded, hangup_carry, hangup_prompt, hangup_state,
-    hotfix_active, join_names, launcher_handoff, launcher_prompt, launcher_switch, leader_transcript, leading_run,
+    agent_brief, agent_past_limit, archive_settle, checkpoint_armed, dev_team_prompt,
+    drain_denied, end_clean_ran, final_text, handoff_nudge, hangup_carry, hangup_prompt, hangup_state,
+    hotfix_active, in_workflow_run, join_names, launcher_handoff, launcher_prompt, leader_transcript, leading_run,
     prompt_check, read_optional, report_events, running_agents, running_work, session, session_began, since_final, spawned_agents,
-    team_off_denied, team_prompt, team_session, team_switch, transcript_context, unpruned, user_messages, workflow_runs,
+    team_off_denied, team_prompt, team_session, team_switch, unpruned, user_messages, workflow_runs,
     wake_up_note, write_hangup)
 from .shell import NODE_EVAL, PY_INLINE
 
@@ -490,31 +490,26 @@ def hangup_marker_touched(data):
 # COST-16: an agent past its context limit
 
 CONTEXT_REASON = (
-    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~{limit}k, and every further turn re-reads all "
-    "of it. Start no new step: finish only an edit you are in the middle of, write your notes or report file in full "
+    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~{limit}k, and Claude Code soon compacts it into "
+    "a summary. Start no new step: finish only an edit you are in the middle of, write your notes or report file in full "
     "now (done, left with the next step first, failing; in task notes as the `## Hand-over` section, replaced, its "
     "time and round first; and `unverified: tree not compiled since <step>` when it applies), then end with "
-    "`HANDOVER T<id>` and the notes path as your final message; the leader briefs a fresh agent from the notes. Only "
-    "this call was refused; the next ones go through.")
+    "`HANDOVER T<id>` and the notes path as your final message; the leader briefs a fresh agent from the notes. A "
+    "developer outside a fix round whose finished part is proven and leaves the tree green returns `SPLIT T<id>` "
+    "instead, with each part left and its files. Only this call was refused; the next ones go through, also after a "
+    "compaction.")
 CONTEXT_WORKFLOW_REASON = (
-    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~{limit}k, and every further turn re-reads all "
-    "of it. Read nothing more: return your structured answer now, with what you verified so far. Name what you were "
+    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~{limit}k, and Claude Code soon compacts it into "
+    "a summary. Read nothing more: return your structured answer now, with what you verified so far. Name what you were "
     "asked to review and did not get to (files, or a part of the dimension) in its `notReviewed` field, or in the "
     "answer's text when it has none; a verdict you could not reach is `uncertain`. Another agent takes the rest from "
     "that answer, so write no notes file and no hand-over message. Only this call was refused; the next ones go "
     "through.")
-CONTEXT_CHECK_REASON = (
-    "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~{limit}k. If you have not started editing, stop "
-    "reading around and start now. In a fix round, finish the round. Otherwise judge whether the task reaches `DONE` by "
-    "~240k. If it does, go on. If not, pick the part that leaves the tree green, finish and prove it, write the "
-    "`## Hand-over` section of your notes for the one or two parts left (steps with file:line, decisions, causes ruled "
-    "out), and return `SPLIT T<id>` naming each part left and its files. Only this call was refused; the next ones go "
-    "through.")
 
 
 def context_nudge(data):
-    """COST-16: the first call of a team agent past its limit is refused once, so it writes its notes and hands
-    over; a developer also once past DEVELOPER_CHECK, to split early, and once past DEVELOPER_LAST_CALL.
+    """COST-16: the first call of a team agent past its hand-over point is refused once, so it writes its notes and
+    hands over; one that Claude Code compacts after that works on.
 
     An agent of a Workflow run returns what it has. A write into the team files (the notes themselves) passes.
     Returns the deny text, or None.
@@ -524,24 +519,17 @@ def context_nudge(data):
     if data.get("tool_name") in EDITS and "/.ai-dev-team/" in str(path or ""):
         return None
     marker = rt.join(rt.gettempdir(), "%s%s-%s" % (CONTEXT_PREFIX, session(data), data.get("agent_id")))
-    size, in_workflow = agent_context(data)
-    limit = CONTEXT_LIMIT
-    if data.get("agent_type") == DEVELOPER and not in_workflow:
-        limit = DEVELOPER_LIMIT
-        if size >= DEVELOPER_LAST_CALL:
-            limit, marker = DEVELOPER_LAST_CALL, marker + "-last"
-        elif size < DEVELOPER_LIMIT:
-            limit, marker = DEVELOPER_CHECK, marker + "-check"
-    if size < limit or os.path.exists(marker):
+    if os.path.exists(marker):
+        return None
+    past = agent_past_limit(data)
+    if past is None:
         return None
     try:
         rt.write_text(marker, "")
     except Fail:
         return None
-    reason = CONTEXT_WORKFLOW_REASON if in_workflow else CONTEXT_REASON
-    if limit == DEVELOPER_CHECK:
-        reason = CONTEXT_CHECK_REASON
-    return reason.format(k=size // 1000, limit=limit // 1000)
+    reason = CONTEXT_WORKFLOW_REASON if in_workflow_run(data) else CONTEXT_REASON
+    return reason.format(k=past[0] // 1000, limit=past[1] // 1000)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1448,7 +1436,7 @@ def report_denial(data, text):
 def subagent_stop(data, out):
     """The end of an agent without the hand-back tool: its last message is the report. What a Workflow run does with
     an agent sent back is not known, so its agents are left alone."""
-    if data.get("stop_hook_active") or agent_context(data)[1]:
+    if data.get("stop_hook_active") or in_workflow_run(data):
         return
     held = report_denial(data, data.get("last_assistant_message"))
     if held:
@@ -1536,14 +1524,6 @@ def resume_denied(data, root):
                     return task, notes
                 break
     return None
-
-
-NEW_WORK_REASON = (
-    "ai-dev-team leader guard (dev-team Phase 0 step 7): your context is {k}k tokens, past ~250k, so this session "
-    "starts nothing new, and {what} is new. First, a task that is built or in review goes on now where an agent for "
-    "it exists: {resume} Without such an agent its review, qc or fix round may still be spawned. The rest stays on "
-    "the board, and the next session starts it. Once no agent runs, write the board's `resume:` note (dev-team "
-    "`references/hand-off.md` §1) and end the turn with a message that opens with `🔄`.")
 
 
 class BoardRow:
@@ -1646,17 +1626,6 @@ def own_tasks(text, rows):
             found.append(task)
             end = stop
     return found
-
-
-def new_task(data, root):
-    """The first board task a developer spawn's description names, when that task has no developer notes yet."""
-    ti = tool_input(data)
-    if ti.get("subagent_type") != "ai-dev-team:developer":
-        return None
-    named = named_tasks(str(ti.get("description") or ""), read_board(root)[0])
-    if not named or has_text(rt.join(root, ".ai-dev-team/workspace/04_dev_%s.md" % named[0])):
-        return None
-    return named[0]
 
 
 LATE_ROW_REASON = (
@@ -1930,8 +1899,12 @@ REVIEW_WORD = Re(r"\b(?:review\w*|re-?check\w*)\b", 'I')
 VERIFY = Re(r"\bverify\b", 'I')
 VERIFY_BRIEF = Re(r"\bverify\b(?:\W{1,4}[A-Z]+-?\d[\w-]*)?\W{1,4}mode\b|\bmode\b\W{0,6}verify\b", 'I')
 PREPARE = Re(r"\bprepar\w*", 'I')
-DOCS_ONLY = Re(r"\bdocs?[ -]only\b", 'I')
+DOCS_ONLY = Re(r"(?<!not )(?<!n't )(?<!no longer )(?<!not a )\bdocs?[ -]only\b", 'I')
 DOCS = Re(r"\bdocs?\b", 'I')
+REVIEW_WAITS = Re(r"[*`]* review waits:\s*\w", 'I')
+CLOSED_BRACKET = Re(r"\([^()]*\)")
+# what may stand between a task and its gate without naming another one's state
+TO_GATE = Re(r"[\s*`,:;\u2013\u2014-]*(?:DONE\b)?[\s*`,:;\u2013\u2014-]*", 'I')
 BATCH_BUILD = Re(r"^\W*build_mode\W+batch\b", 'M')
 STAMP = Re(r"[\s*-]*((?:\d{4}-)?\d\d-\d\d )?([01]\d|2[0-3]):([0-5]\d)\b")
 DAY = 1440
@@ -1944,9 +1917,10 @@ def minutes_since(hour, minute):
     return 0 if gone >= DAY - NOTE_SLACK else gone
 
 
-def passed_gates(note, rows):
+def passed_gates(note, rows, unbuilt=()):
     """The tasks whose DONE gate the note records as passed: those named in the gate's own words, right before it or in
-    brackets right after it; none when more stands between the gate and its mark, or the task is not sure."""
+    brackets right after it; none when more stands between the gate and its mark, or the task is not sure. One of the
+    `unbuilt` tasks, or one in a closed bracket before the gate, is only mentioned when another is named."""
     passed = []
     for found in GATE.finditer(note):
         if not all(GATE_ROUND.fullmatch(word) or named_tasks(word, rows) for word in re.findall(r"[\w-]+", found[1])):
@@ -1956,20 +1930,47 @@ def passed_gates(note, rows):
             before = SENTENCE_END.split(before)[-1]
         after = re.match(r"\s*\(([\w\s,&+-]*)\)", note[found.end():])
         alone = after and all(named_tasks(word, rows) for word in re.findall(r"[\w-]+", after[1]))
-        passed += (named_tasks(found[1], rows) or nearest_tasks(before, rows)
+        outside = CLOSED_BRACKET.sub(" () ", before)
+        if not named_tasks(outside, rows):
+            outside = before
+        passed += (named_tasks(found[1], rows) or nearest_tasks(outside, rows, unbuilt)
                    or named_tasks(after[1] if alone else "", rows))
     return passed
 
 
-def nearest_tasks(text, rows):
-    """The last task `text` names and those joined to it, or none when it is only mentioned (`after T7`)."""
+def last_tasks(text, rows, unbuilt=()):
+    """The last task `text` names and those joined to it, with the text before them and after them. An `unbuilt` task
+    is passed over for one named before it, unless it stands right before the end."""
+    words = list(task_words(text, rows))
+    built = len(words)
+    while built and words[built - 1][0] in unbuilt and not TO_GATE.fullmatch(text[words[built - 1][2]:]):
+        built -= 1
     run, start = [], len(text)
-    for task, first, end in reversed(list(task_words(text, rows))):
+    words = words[:built or None]
+    for task, first, end in reversed(words):
         if run and not (ID_JOIN.fullmatch(text[end:start]) or text[end:start].isspace()):
             break
         run.insert(0, task)
         start = first
-    return [] if MENTION.search(text[:start]) else run
+    return run, text[:start], text[words[-1][2]:] if words else ""
+
+
+def nearest_tasks(text, rows, unbuilt=()):
+    """The last task `text` names and those joined to it, or none when it is only mentioned (`after T7`)."""
+    run, before, _ = last_tasks(text, rows, unbuilt)
+    return [] if MENTION.search(before) else run
+
+
+def review_waits(task, note, rows):
+    """Whether the note gives `task`, alone or joined with others, a reason for its review to wait."""
+    return any(task in run and not after for found in REVIEW_WAITS.finditer(note)
+               for run, _, after in [last_tasks(note[:found.start()], rows)])
+
+
+def says_docs_only(task, note, rows):
+    """Whether a sentence of the note calls `task` docs-only."""
+    return any(task in (nearest_tasks(said[:found.start()], rows) or own_tasks(said[found.end():], rows))
+               for said in SENTENCE_END.split(note) for found in DOCS_ONLY.finditer(said))
 
 
 def notes_on(task, notes, rows):
@@ -2036,7 +2037,9 @@ def tasks_without_review(data, root, transcript, running):
     asked = read_blocks(data).split()
     rows, notes = read_board(root)
     rows = [row for row in rows if row.task and TASK_WORD.fullmatch(row.id)]
-    gates = [(at, passed_gates(note, rows)) for at, note in enumerate(notes) if GATE.search(note)]
+    unbuilt = {row.id for row in rows if row.cells.get("status", "").lower().startswith("todo")
+               and not has_text(rt.join(root, ".ai-dev-team/workspace/04_dev_%s.md" % row.id))}
+    gates = [(at, passed_gates(note, rows, unbuilt)) for at, note in enumerate(notes) if GATE.search(note)]
     began = session_began(transcript) if gates else None
     agents, missing = None, []
     for row in rows:
@@ -2049,8 +2052,9 @@ def tasks_without_review(data, root, transcript, running):
                 or DOCS.search(row.cells.get("tags", "") + " " + row.cells.get("owner", ""))):
             continue
         on_it = notes_on(task, notes, rows)
-        waits = re.compile(r"(?<![\w-])%s[*`]* review waits:\s*\w" % re.escape(task), re.I)
-        if on_hold(task, rows, notes, on_it) or any(map(waits.search, notes[passed[-1] if turn > 1 else 0:])):
+        if (on_hold(task, rows, notes, on_it)
+                or any(review_waits(task, note, rows) for note in notes[passed[-1] if turn > 1 else 0:])
+                or any(says_docs_only(task, notes[at], rows) for at in on_it)):
             continue
         own = [row.line] + [notes[at] for at in on_it]
         single = any(SINGLE_VERIFIER.search(text) or LIGHT_ROUTE.search(text) for text in own) or any(
@@ -2163,28 +2167,6 @@ def resumes_workflow(data):
 
 def resume_agents(root):
     return RESUME_AGENTS.format(bin=team_bin(), root=root)
-
-
-def new_work_denied(data, root):
-    """A leader past CONTEXT_LIMIT starts no Workflow run and no developer for a task without notes, so the running
-    agents drain. Returns the deny text, or None.
-
-    Only where the launcher can restart the session and the Stop reminder, which lifts this, is still to come
-    (stop_check sends none while hotfix_active).
-    """
-    if launcher_switch() is None or hotfix_active(data) or handoff_reminded(data):
-        return None
-    if data.get("tool_name") == "Workflow":
-        what = "a Workflow run"
-    else:
-        task = new_task(data, root)
-        if task is None:
-            return None
-        what = task + " (a task with no developer notes yet)"
-    size = transcript_context(str(data.get("transcript_path") or ""))
-    if size < CONTEXT_LIMIT:
-        return None
-    return NEW_WORK_REASON.format(k=size // 1000, what=what, resume=resume_agents(root))
 
 
 def spawn_denied(data):
@@ -3142,20 +3124,19 @@ def spawn_denial(data, root):
             return RESUME_REASON.format(task=resumed[0], notes=resumed[1])
     if resumes_workflow(data):
         return None
-    size = drain_denied(data)
-    if size is not None:
-        return DRAIN_REASON.format(k=size, resume=resume_agents(root))
+    past = drain_denied(data)
+    if past is not None:
+        return DRAIN_REASON.format(k=past[0] // 1000, limit=past[1] // 1000, resume=resume_agents(root))
     board = leftover_board(data, root)
     if board:
         return leftover_reason(root, board)
     left = unpruned_archive(data, root)
     if left:
         return PRUNE_REASON.format(left=left, state=rt.join(root, ".ai-dev-team"), bin=team_bin())
-    new = new_work_denied(data, root)
-    late = None if new else late_row(data, root)
+    late = late_row(data, root)
     if late:
         return LATE_ROW_REASON.format(task=late[0], line=PLANNED_LINE if late[1] else NO_PLANNED_LINE)
-    return new
+    return None
 
 
 def handle(data, out):

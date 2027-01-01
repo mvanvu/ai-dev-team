@@ -2,7 +2,9 @@
 import json
 import os
 import shutil
+import time
 import unittest
+from unittest import mock
 
 import guard_support as gs
 from guard_support import guard
@@ -41,20 +43,189 @@ def workflow_tool(run):
     return {"tool_name": "Workflow", "tool_input": {"script": "x", "resumeFromRunId": run}}
 
 
+OPUS, SONNET, HAIKU = gs.MODEL, "claude-sonnet-5-1", "claude-haiku-4-5-20251001"
+VERSION = "2.1.358"
+
+
+def compacted(size, minutes, trigger="auto", version=VERSION, after=800, **told):
+    return gs.jline({"type": "system", "subtype": "compact_boundary", "timestamp": gs.iso(time.time() - minutes * 60),
+                     "version": version, "compactMetadata": {"trigger": trigger, "preTokens": size * 1000,
+                                                             "postTokens": after, **told}})
+
+
+def turn(k, minutes, model=OPUS, version=VERSION):
+    return gs.usage(k, model, timestamp=gs.iso(time.time() - minutes * 60), version=version)
+
+
+class CompactLimitTest(gs.GuardCase):
+    def setUp(self):
+        super().setUp()
+        self.home = os.path.join(gs.scratch(), "config")
+        self.project = os.path.join(gs.scratch(), "repo")
+        self.folder = os.path.join(gs.scratch(), "projects/p")
+        self.log = os.path.join(self.folder, "lead.jsonl")
+        gs.write(self.log, turn(40, 1))
+        os.environ["CLAUDE_CONFIG_DIR"] = self.home
+
+    def limit(self, model=OPUS, window=1_000_000):
+        return guard.compact.compact_limit(model, window, self.project, self.log, self.log)
+
+    def settings(self, value, name=None):
+        path = os.path.join(self.project, ".claude", name) if name else os.path.join(self.home, "settings.json")
+        gs.write(path, value if isinstance(value, str) else json.dumps(value))
+        gs.ago(path, 600)
+        return path
+
+    def record(self, lines, folder="p", name="old.jsonl"):
+        path = os.path.join(os.path.dirname(self.folder), folder, name)
+        gs.write(path, lines)
+        for kept in os.listdir(os.environ["TMPDIR"]):
+            if kept.startswith("ai-dev-team-compact-"):
+                os.remove(os.path.join(os.environ["TMPDIR"], kept))
+        return path
+
+    def test_the_documented_default_of_each_model(self):
+        for model, window, want in (
+                (OPUS, 1_000_000, 367_000), (OPUS, None, 367_000), ("", None, 367_000), (SONNET, None, 367_000),
+                ("claude-fable-5-1", None, 367_000), ("claude-haiku-5-5", 1_000_000, 367_000),
+                ("us.anthropic.claude-opus-4-8-v1:0", None, 367_000), (OPUS, 200_000, 167_000),
+                (HAIKU, 200_000, 167_000), (HAIKU, None, 167_000), ("claude-sonnet-4-5-20250929", None, 167_000),
+                ("claude-opus-4-6", 200_000, 167_000), ("claude-opus-4-6[1m]", 1_000_000, 967_000),
+                ("claude-opus-4-6[1m]", None, 967_000), ("claude-opus-4-20250514", None, 167_000),
+                ("my-gateway", 400_000, 367_000), (OPUS, True, 367_000), (OPUS, "x", 367_000)):
+            with self.subTest(model=model, window=window):
+                self.assertEqual(self.limit(model, window), want)
+        os.environ["CLAUDE_CODE_DISABLE_1M_CONTEXT"] = "1"
+        self.assertEqual(self.limit(window=None), 167_000)
+
+    def test_the_window_variable_wins(self):
+        self.settings({"autoCompactWindow": 300_000})
+        for value, want in (("500000", 467_000), ("500k", 467_000), ("1M", 967_000), ("200", 67_000),
+                            ("9000000", 967_000), ("soon", 267_000), ("", 267_000), ("0", 267_000)):
+            with self.subTest(value):
+                os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = value
+                self.assertEqual(self.limit(), want)
+
+    def test_settings_by_file_and_model(self):
+        self.settings({"autoCompactWindow": 600_000, "modelSettings": {OPUS: {"autoCompactWindow": 500_000}}})
+        self.assertEqual((self.limit(), self.limit(OPUS + "[1m]"), self.limit(SONNET)), (467_000, 467_000, 567_000))
+        self.assertEqual(self.limit(HAIKU, 200_000), 167_000, "never more than the model's window")
+        self.settings({"autoCompactWindow": 250_000}, "settings.json")
+        self.assertEqual(self.limit(), 217_000, "the project's file decides over the user's")
+        self.settings({"modelSettings": {OPUS: {"autoCompactWindow": "auto"}}}, "settings.local.json")
+        self.assertEqual((self.limit(), self.limit(SONNET)), (367_000, 217_000))
+
+    def test_a_broken_source_is_passed_over(self):
+        for value in ("{", "[]", "3", '{"autoCompactWindow": "x", "modelSettings": 3}', '{"autoCompactWindow": 50}',
+                      '{"autoCompactWindow": true, "modelSettings": {"claude-opus-5-6": []}}'):
+            with self.subTest(value):
+                self.settings(value)
+                self.assertEqual(self.limit(), 367_000)
+        os.remove(os.path.join(self.home, "settings.json"))
+        os.makedirs(os.path.join(self.home, "settings.json"))
+        self.assertEqual(self.limit(), 367_000, "a folder in its place")
+
+    def test_the_share_of_the_window(self):
+        os.environ["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = "50"
+        self.assertEqual(self.limit(), 500_000, "it makes the default window 1M")
+        self.assertEqual(self.limit(HAIKU, 200_000), 167_000, "not where the context limit is the default")
+        self.assertEqual(self.limit("claude-opus-4-6", 200_000), 100_000)
+        os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "400k"
+        self.assertEqual(self.limit(), 200_000)
+        for value, want in (("99", 367_000), ("0", 367_000), ("101", 367_000), ("50k", 367_000), ("x", 367_000)):
+            with self.subTest(value):
+                os.environ["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = value
+                self.assertEqual(self.limit(), want)
+
+    def test_without_automatic_compaction_the_window_is_the_limit(self):
+        for name in ("DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"):
+            with self.subTest(name):
+                os.environ[name] = "1"
+                self.assertEqual(self.limit(), 1_000_000)
+                del os.environ[name]
+        self.settings({"autoCompactEnabled": False})
+        self.assertEqual(self.limit(HAIKU, None), 200_000)
+        self.settings({"autoCompactEnabled": True}, "settings.json")
+        self.assertEqual(self.limit(HAIKU, None), 167_000)
+
+    def test_the_newest_recorded_compaction_of_the_model(self):
+        self.record(turn(595, 200) + compacted(601, 199) + turn(480, 90) + compacted(486, 89) + turn(60, 88))
+        self.assertEqual(self.limit(), 486_000)
+        self.assertEqual(self.limit(SONNET), 367_000, "another model")
+        self.record(turn(510, 20, SONNET) + compacted(512, 19), name="sonnet.jsonl")
+        self.assertEqual((self.limit(), self.limit(SONNET)), (486_000, 512_000))
+        os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "300k"
+        self.assertEqual(self.limit(), 267_000, "what it is told comes first")
+
+    def test_records_that_tell_no_limit(self):
+        for label, lines in (
+                ("idle", turn(228, 70) + compacted(229, 15)), ("by hand", turn(228, 16) + compacted(229, 15, "manual")),
+                ("another version", turn(228, 16) + compacted(229, 15, version="2.1.200")),
+                ("broken", turn(228, 16) + compacted(229, 15)[:-20] + "\n"),
+                ("no size", turn(228, 16) + compacted(229, 15, preTokens="x")),
+                ("no turn before it", compacted(229, 15)), ("past the window", turn(900, 16) + compacted(1200, 15))):
+            with self.subTest(label):
+                self.record(lines)
+                self.assertEqual(self.limit(), 367_000)
+        path = self.settings({"model": "opus"})
+        gs.ago(path, 5)
+        self.record(turn(228, 16) + compacted(229, 15))
+        self.assertEqual(self.limit(), 367_000, "older than the last change of the settings")
+        gs.ago(path, 60_000)
+        self.record(turn(228, 16) + compacted(229, 15))
+        self.assertEqual(self.limit(), 229_000)
+
+    def test_another_project_counts_when_this_one_has_no_record(self):
+        self.record(turn(228, 16) + compacted(229, 15), "other")
+        self.assertEqual(self.limit(), 229_000)
+        self.record(turn(480, 90) + compacted(486, 89))
+        self.assertEqual(self.limit(), 486_000)
+
+    def test_the_search_for_records_is_kept(self):
+        self.record(turn(480, 90) + compacted(486, 89))
+        with mock.patch.object(guard.compact, "_newest_record", wraps=guard.compact._newest_record) as search:
+            self.assertEqual([self.limit() for _ in range(5)], [486_000] * 5)
+            self.assertLessEqual(search.call_count, 2)
+            kept = [name for name in os.listdir(os.environ["TMPDIR"]) if name.startswith("ai-dev-team-compact-")]
+            path = os.path.join(os.environ["TMPDIR"], kept[0])
+            for broken in ("", "{", '"x"', "-5", "true"):
+                gs.write(path, broken)
+                self.assertEqual(self.limit(), 486_000, broken)
+            search.reset_mock()
+            gs.ago(path, 16)
+            self.limit()
+            self.assertGreater(search.call_count, 0, "it is looked up again after a while")
+
+    def test_a_search_of_large_transcripts_is_fast(self):
+        filler = gs.jline({"type": "user", "message": {"role": "user", "content": "x" * 4000}}) * 2200
+        for n in range(guard.compact.RECORD_FILES + 2):
+            self.record(filler, name=f"big{n}.jsonl")
+        began = time.process_time()
+        self.assertEqual(self.limit(), 367_000)
+        self.assertLess(time.process_time() - began, 1.5)
+
+    def test_the_hand_over_leaves_its_room(self):
+        room = guard.compact.HAND_OVER_ROOM
+        at = guard.compact.hand_over_at
+        self.assertEqual(at(OPUS, None, self.project, self.log, self.log), 367_000 - room)
+        os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "100000"
+        self.assertIsNone(at(OPUS, None, self.project, self.log, self.log), "a fresh agent would be there at once")
+
+
 class ContextLimitTest(gs.GuardCase):
     def test_a_workflow_agent_past_the_limit_returns_a_partial_result(self):
         tmp, lead = gs.sized_run("test-wf", 40)
         runs = os.path.join(tmp, "lead/subagents/workflows")
         gs.write(os.path.join(runs, "wf_1/journal.jsonl"), "{\"type\":\"launched\"}\n")
-        gs.write(os.path.join(runs, "wf_2/agent-big.jsonl"), gs.usage(40) + gs.usage(286))
+        gs.write(os.path.join(runs, "wf_2/agent-big.jsonl"), gs.usage(40) + gs.usage(336))
         gs.write(os.path.join(runs, "wf_2/agent-small.jsonl"), gs.usage(120))
-        gs.write(os.path.join(tmp, "lead/subagents/agent-plain.jsonl"), gs.usage(286))
+        gs.write(os.path.join(tmp, "lead/subagents/agent-plain.jsonl"), gs.usage(336))
 
         def agent(name):
             return gs.bash(gs.with_(lead, {"agent_id": name, "agent_type": "ai-dev-team:reviewer"}), "git diff main")
 
         reason = gs.hook_reason(agent("big"))
-        for part in ("COST-16", "286k", "notReviewed"):
+        for part in ("COST-16", "336k", "notReviewed"):
             self.assertIn(part, reason)
         self.assertNotIn("HANDOVER T", reason)
         gs.expect_hook(agent("big"), False, "a workflow agent is refused once")
@@ -65,55 +236,73 @@ class ContextLimitTest(gs.GuardCase):
     def sized_refusal(self, sid):
         tmp, lead = gs.sized_run(sid, 40)
 
-        def refused(name, kind, size, folder="subagents"):
-            gs.write(os.path.join(tmp, "lead", folder, f"agent-{name}.jsonl"), gs.usage(40) + gs.usage(size))
-            who = gs.with_(lead, {"agent_id": name, **({"agent_type": kind} if kind else {})})
+        def refused(name, kind, size, folder="subagents", model=OPUS, after="", event=None):
+            gs.write(os.path.join(tmp, "lead", folder, f"agent-{name}.jsonl"),
+                     gs.usage(40, model) + gs.usage(size, model) + after)
+            who = gs.with_(lead, {"agent_id": name, **({"agent_type": kind} if kind else {}), **(event or {})})
             return gs.hook_reason(gs.bash(who, "git diff main"))
 
         return tmp, lead, refused
 
-    def test_a_developer_is_asked_once_early_to_go_on_or_split(self):
-        tmp, lead, refused = self.sized_refusal("test-early")
-        self.assertEqual(refused("d1", DEV, 140), "", "a developer under ~150k")
-        gs.write(os.path.join(tmp, "lead/subagents/agent-d1.jsonl"), gs.usage(155))
-        notes = gs.with_(lead, {"agent_id": "d1", "agent_type": DEV})
-        gs.expect_hook(gs.with_(notes, gs.write_call(f"{tmp}/.ai-dev-team/workspace/04_dev_T1.md")), False,
-                       "the notes write passes and uses up no refusal")
-        early = refused("d1", DEV, 155)
-        for part in ("COST-16", "155k", "past ~150k", "~240k", "SPLIT T<id>", "`## Hand-over`", "parts left",
-                     "fix round", "Only this call was refused"):
-            self.assertIn(part, early)
-        self.assertNotIn("HANDOVER T", early)
-        self.assertEqual(refused("d1", DEV, 260), "", "refused once, also when resumed later")
-        self.assertIn("past ~290k", refused("d1", DEV, 295), "the early refusal does not use up the next one")
-        self.assertIn("past ~290k", refused("d3", DEV, 295))
-        self.assertEqual(refused("d3", DEV, 296), "", "one jump past two limits is one refusal")
-        self.assertEqual(refused("w0", DEV, 155, "subagents/workflows/wf_1"), "", "no early check in a Workflow run")
-        for name, kind in (("r1", "ai-dev-team:reviewer"), ("q1", QC), ("p1", "web-developer")):
-            self.assertEqual(refused(name, kind, 155), "", f"no early check for {kind}")
-
-    def test_a_developer_has_a_higher_limit_and_a_second_refusal(self):
-        _, _, refused = self.sized_refusal("test-limit")
-        first = refused("d1", DEV, 295)
-        for part in ("COST-16", "295k", "past ~290k", "next step first", "`## Hand-over`", "HANDOVER T"):
-            self.assertIn(part, first)
-        self.assertEqual(refused("d1", DEV, 300), "", "refused once at the first limit")
-        self.assertIn("past ~330k", refused("d1", DEV, 335))
-        self.assertEqual(refused("d1", DEV, 340), "", "refused once at the second limit")
-        self.assertIn("past ~330k", refused("d2", DEV, 335))
-        self.assertEqual(refused("d2", DEV, 336), "", "one jump past both limits is one refusal")
-        for name, kind in (("r1", "ai-dev-team:reviewer"), ("q1", QC), ("n1", None), ("p1", "web-developer"),
-                           ("p2", "developer")):
+    def test_an_agent_is_refused_once_before_the_compact_limit(self):
+        tmp, lead, refused = self.sized_refusal("test-limit")
+        for name, kind in (("d1", DEV), ("r1", "ai-dev-team:reviewer"), ("q1", QC), ("n1", None),
+                           ("p1", "web-developer")):
             with self.subTest(kind=kind):
-                self.assertIn("past ~250k", refused(name, kind, 260))
-                self.assertEqual(refused(name, kind, 335), "", "one refusal only")
-        in_run = refused("w1", DEV, 260, "subagents/workflows/wf_1")
-        self.assertIn("past ~250k", in_run)
+                self.assertEqual(refused(name, kind, 320), "")
+                notes = gs.with_(lead, {"agent_id": name, **({"agent_type": kind} if kind else {})})
+                gs.write(os.path.join(tmp, f"lead/subagents/agent-{name}.jsonl"), gs.usage(330))
+                gs.expect_hook(gs.with_(notes, gs.write_call(f"{tmp}/.ai-dev-team/workspace/04_dev_T1.md")), False,
+                               "the notes write passes and uses up no refusal")
+                first = refused(name, kind, 330)
+                for part in ("COST-16", "330k", "past ~327k", "next step first", "`## Hand-over`", "HANDOVER T",
+                             "SPLIT T<id>", "Only this call was refused"):
+                    self.assertIn(part, first)
+                self.assertEqual(refused(name, kind, 360), "", "one refusal only")
+        in_run = refused("w1", DEV, 330, "subagents/workflows/wf_1")
+        self.assertIn("past ~327k", in_run)
         self.assertIn("notReviewed", in_run)
         self.assertEqual(refused("w1", DEV, 335, "subagents/workflows/wf_1"), "", "one refusal only")
 
+    def test_the_limit_is_that_of_the_agents_own_model(self):
+        _, _, refused = self.sized_refusal("test-model")
+        self.assertIn("past ~127k", refused("h1", QC, 130, model=HAIKU))
+        self.assertEqual(refused("o1", QC, 130), "")
+        told = {"model": HAIKU, "context_window": {"context_window_size": 200_000}}
+        self.assertIn("past ~127k", refused("h2", QC, 130, model=None, event=told), "the hook input names the model")
+        self.assertEqual(refused("h3", QC, 120, model=None, event=told), "")
+        for odd in ({"context_window": 3}, {"context_window": {"context_window_size": None}}, {"model": 3}):
+            with self.subTest(odd):
+                name = "x%d" % len(str(odd))
+                self.assertEqual(refused(name, QC, 320, event=odd), "")
+                self.assertIn("past ~327k", refused(name, QC, 330, event=odd))
+        os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "1M"
+        self.assertEqual(refused("o2", QC, 900), "")
+        self.assertIn("past ~927k", refused("o2", QC, 930))
+
+    def test_a_compacted_agent_goes_on(self):
+        _, _, refused = self.sized_refusal("test-compacted")
+        self.assertEqual(refused("c1", DEV, 366, after=compacted(368, 1, after=60_000)), "",
+                         "its last turn is from before the compaction")
+        self.assertEqual(refused("c1", DEV, 120, after=""), "")
+        self.assertIn("past ~327k", refused("c1", DEV, 330), "the point was not reached before")
+        self.assertEqual(refused("c1", DEV, 366, after=compacted(368, 1)), "")
+        self.assertEqual(refused("c1", DEV, 340), "", "asked once, it goes on through its next compaction")
+
+    def test_a_compacted_leader_goes_on(self):
+        launcher()
+        tmp, lead = gs.sized_run("test-compacted-lead", 366)
+        spawn = gs.with_(lead, agent_tool("qc", "QC T3", "x"))
+        self.assertIn("past ~327k", gs.in_process(spawn))
+        with open(os.path.join(tmp, "lead.jsonl"), "a", encoding="utf-8") as handle:
+            handle.write(compacted(368, 1, after=60_000))
+        self.assertEqual(gs.in_process(spawn), "")
+        stop = {"hook_event_name": "Stop", "last_assistant_message": "T3 merged"}
+        self.assertNotIn("past ~", gs.in_process(gs.with_(lead, stop)))
+        clear_env()
+
     def test_a_running_workflow_holds_the_hand_off(self):
-        tmp, lead = gs.sized_run("test-wf-stop", 270)
+        tmp, lead = gs.sized_run("test-wf-stop", 330)
         switch_file = os.path.join(tmp, "switch.json")
         launcher(switch_file)
 
@@ -128,75 +317,61 @@ class ContextLimitTest(gs.GuardCase):
         self.assertFalse(os.path.exists(switch_file), held)
         waiting = stop("running", "the final review runs")
         self.assertIn("no checkpoint", waiting)
-        self.assertNotIn("past ~250k", waiting)
+        self.assertNotIn("past ~", waiting)
         queued = stop("pending", "🔄 handing off; next: T7")
         self.assertIn("dev-team-final-review", queued)
         self.assertFalse(os.path.exists(switch_file), queued)
-        self.assertIn("past ~250k", stop("completed", "the final review is in"))
+        self.assertIn("past ~327k", stop("completed", "the final review is in"))
         stop("completed", "🔄 handing off; next: T7")
         self.assertTrue(os.path.exists(switch_file))
         clear_env()
 
-    def test_a_leader_past_the_limit_starts_no_new_work(self):
+    def test_a_leader_past_the_limit_spawns_nothing(self):
         workflow, resumed = workflow_tool(""), workflow_tool("wf_1")
-        new_task = agent_tool("developer", "Build T7 export", "Implement T7; notes 04_dev_T7.md; reads 04_dev_T3.md")
-        _, lead = gs.sized_run("test-new-270", 270)
+        tools = (workflow, agent_tool("developer", "Build T7 export", "Implement T7; notes 04_dev_T7.md"),
+                 agent_tool("developer", "Fix T3 round 2", "go on from 04_dev_T3.md"), agent_tool("qc", "QC T3", "x"))
 
         def call(who, tool):
             return gs.in_process(gs.with_(who, tool))
 
-        self.assertEqual(call(lead, new_task), "", "no launcher: nothing can hand off")
-        self.assertEqual(call(lead, workflow), "", "no launcher: nothing can hand off")
-        launcher()
-        denied = call(lead, new_task)
-        for part in ("T7", "270k", "deny"):
-            self.assertIn(part, denied)
-        self.assertIn("deny", call(lead, agent_tool("developer", "T7-resume", "x")))
-        self.assertIn("deny", call(lead, workflow))
-        for label, tool in (
-            ("fix round", agent_tool("developer", "Fix T3 round 2", "go on from 04_dev_T3.md")),
-            ("fix round naming a new row later", agent_tool("developer", "Fix T3 before T7", "04_dev_T3.md")),
-            ("review", agent_tool("reviewer", "Review T3", "x")),
-            ("qc", agent_tool("qc", "QC T3", "x")),
-            ("an ID the board does not hold", agent_tool("developer", "HTTP2 probe for M9", "x")),
-            ("no ID", agent_tool("developer", "UI design", "x")),
-            ("the header of the ID column", agent_tool("developer", "ID column fix T3", "04_dev_T3.md")),
-            ("a cell of another table", agent_tool("developer", "server fix for T3", "04_dev_T3.md")),
-            ("a resumed Workflow run", resumed),
-        ):
-            with self.subTest(label):
-                self.assertEqual(call(lead, tool), "")
-        _, small = gs.sized_run("test-new-240", 240)
-        self.assertEqual(call(small, new_task), "")
-        self.assertEqual(call(small, workflow), "")
-        tmp, drained = gs.sized_run("test-new-330", 330)
+        _, small = gs.sized_run("test-new-320", 320)
+        tmp, lead = gs.sized_run("test-new-330", 330)
+        for start in (clear_env, launcher):
+            start()
+            for tool in tools:
+                with self.subTest(launcher=start is launcher, tool=tool):
+                    self.assertEqual(call(small, tool), "")
+                    denied = call(lead, tool)
+                    for part in ("330k tokens, past ~327k", "deny", "no new agent is spawned"):
+                        self.assertIn(part, denied)
         old = os.path.join(tmp, "repo/.ai-dev-team/workspace/02_tasks-old.md")
         gs.write(old, gs.BOARD + "| P1 | a | done | 0 |\n")
         gs.ago(old, 60)
-        self.assertIn("~320k", call(drained, agent_tool("qc", "QC T3", "x")))
-        self.assertIn("~320k", call(drained, workflow))
+        self.assertIn("~327k", call(lead, tools[-1]))
+        self.assertIn("~327k", call(lead, workflow))
         os.remove(old)
         gs.write(os.path.join(tmp, "repo/.ai-dev-team/workspace_20250101-1000/02_tasks.md"), "x")
-        self.assertIn("~320k", call(drained, agent_tool("qc", "QC T3", "x")), "with an archive left too")
-        self.assertEqual(call(drained, resumed), "", "only this session can resume its run")
+        self.assertIn("~327k", call(lead, tools[-1]), "with an archive left too")
+        self.assertEqual(call(lead, resumed), "", "only this session can resume its run")
+        shutil.rmtree(os.path.join(tmp, "repo/.ai-dev-team/workspace_20250101-1000"))
 
-        _, hotfix = gs.sized_run("test-new-hotfix", 270)
+        _, hotfix = gs.sized_run("test-new-hotfix", 330)
 
         def prompt(text):
             return gs.in_process(gs.with_(hotfix, {"hook_event_name": "UserPromptSubmit", "prompt": text}))
 
         prompt("hotfix: the button label")
         self.assertTrue(
-            call(hotfix, new_task) == "" and call(hotfix, workflow) == "",
+            call(hotfix, tools[1]) == "" and call(hotfix, workflow) == "",
             "no Stop reminder comes in a hotfix, so nothing would lift the refusal")
         prompt("hotfix off")
-        self.assertIn("deny", call(hotfix, new_task))
+        self.assertIn("deny", call(hotfix, tools[1]))
 
         nudge = gs.in_process(gs.with_(lead, {"hook_event_name": "Stop", "last_assistant_message": "T3 merged"}))
-        self.assertIn("past ~250k", nudge)
+        self.assertIn("past ~327k", nudge)
         self.assertIn("`references/hand-off.md`", nudge)
         self.assertTrue(
-            call(lead, new_task) == "" and call(lead, workflow) == "",
+            call(lead, tools[1]) == "" and call(lead, workflow) == "",
             "after the reminder the leader may go on, so a session never stalls")
         clear_env()
         matcher = hooks_matchers()[0]["matcher"]
@@ -204,7 +379,7 @@ class ContextLimitTest(gs.GuardCase):
 
     def test_a_draining_leader_still_resumes_its_agents(self):
         launcher()
-        for sid, size in (("test-send-270", 270), ("test-send-330", 330)):
+        for sid, size in (("test-send-330", 330), ("test-send-360", 360)):
             with self.subTest(size=size):
                 tmp, lead = gs.sized_run(sid, size)
                 counted_file(f"ai-dev-team-context-{sid}-big")
@@ -214,12 +389,12 @@ class ContextLimitTest(gs.GuardCase):
                     "subagent_type": DEV, "model": "sonnet", "description": "Build T7", "prompt": "x"}}
                 denied = gs.in_process(gs.with_(lead, build))
                 for part in ("First, a task that is built or in review", "SendMessage is not refused",
-                             "~290k tokens for a developer, ~250k", "`resume:`", "`references/hand-off.md`"):
+                             "past its hand-over point", "`resume:`", "`references/hand-off.md`"):
                     self.assertIn(part, denied)
                 for hole in ("{resume}", "{bin}", "{root}"):
                     self.assertNotIn(hole, denied)
                 gs.write(os.path.join(tmp, "lead/subagents/agent-ok.jsonl"), gs.usage(90))
-                gs.write(os.path.join(tmp, "lead/subagents/agent-big.jsonl"), gs.usage(260))
+                gs.write(os.path.join(tmp, "lead/subagents/agent-big.jsonl"), gs.usage(340))
 
                 def resumed(name):
                     return gs.in_process(gs.bash(gs.with_(lead, {"agent_id": name, "agent_type": QC}), "git diff main"))
@@ -232,7 +407,7 @@ class ContextLimitTest(gs.GuardCase):
             self.assertNotEqual(names, "*")
 
     def test_clean_up_and_context_checks_hold_on_the_same_calls(self):
-        tmp, lead = gs.sized_run("test-both", 270)
+        tmp, lead = gs.sized_run("test-both", 330)
         launcher(os.path.join(tmp, "switch.json"))
         closing = os.path.join(tmp, "repo/.ai-dev-team/closing")
         os.makedirs(closing, exist_ok=True)
@@ -247,14 +422,13 @@ class ContextLimitTest(gs.GuardCase):
             return call(workflow_tool(run))
 
         for kind, description in (("reviewer", "Review T3"), ("developer", "Build T7")):
-            self.assertIn("closing", spawn(kind, description), f"an unfinished close comes first: {description}")
-        self.assertIn("closing", workflow(""))
+            self.assertIn("past ~327k", spawn(kind, description), f"the hand-off comes first: {description}")
+        self.assertIn("past ~327k", workflow(""))
         self.assertEqual(workflow("wf_1"), "")
         os.rmdir(closing)
-        self.assertIn("past ~250k", workflow(""))
+        self.assertIn("past ~327k", workflow(""))
         self.assertEqual(workflow("wf_1"), "")
-        self.assertEqual(spawn("reviewer", "Review T3"), "")
-        self.assertIn("past ~250k", spawn("developer", "Build T7"))
+        self.assertIn("past ~327k", spawn("developer", "Build T7"))
 
         def report(status, again):
             return call({"hook_event_name": "Stop", "last_assistant_message": "🏁 Done", "stop_hook_active": again,
@@ -267,7 +441,7 @@ class ContextLimitTest(gs.GuardCase):
         for again in (False, True):
             ended = report("completed", again)
             self.assertIn("end-clean", ended)
-            self.assertNotIn("past ~250k", ended)
+            self.assertNotIn("past ~", ended)
         clear_env()
 
 
@@ -535,7 +709,7 @@ class WorkflowRunTest(gs.GuardCase):
             gs.write(os.path.join(root, ".ai-dev-team/memory/history.md"), "- x\n")
             lines = gs.skill_load()
             for i, (done, said) in enumerate(reports):
-                lines += done + gs.usage(270) + gs.text_line("🏁 Done")
+                lines += done + gs.usage(330) + gs.text_line("🏁 Done")
                 gs.write(tr, lines)
                 stop = {"hook_event_name": "Stop", "last_assistant_message": "🏁 Done",
                         "stop_hook_active": again and i > 0}
@@ -548,7 +722,7 @@ class WorkflowRunTest(gs.GuardCase):
                     self.assertEqual(out, "", f"{sid}, report {i}")
 
         both = digest + clean
-        nudge, ask = "past ~250k", "without the end-of-run"
+        nudge, ask = "past ~327k", "without the end-of-run"
         for sid, again in (("test-nudge-1", True), ("test-nudge-2", False)):
             flow(sid, again, [(both, nudge), ("", ""), ("", ask)])
         for i, call in enumerate(("Agent", "Workflow", "SendMessage")):

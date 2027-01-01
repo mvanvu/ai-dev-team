@@ -20,7 +20,7 @@ import os
 import sys
 
 from . import (  # `session` is a function of `sessions`, see below
-    drivers, holds, leaks, notes, rt, rules, session as sessions, shell, tabs)
+    compact, drivers, holds, leaks, notes, rt, rules, session as sessions, shell, tabs)
 from .rules import *  # noqa: F401,F403
 from .session import *  # noqa: F401,F403
 from .. import mask
@@ -122,6 +122,6 @@ def patterns():
     """(name, pattern) of every fixed pattern of the guard, for the test that all of them compile."""
     from ..snippets import HISTORY_COMMENT
     found = {"HISTORY_COMMENT": rt.Re(HISTORY_COMMENT)}
-    for module in (rt, shell, sessions, notes, tabs, drivers, holds, leaks, rules):
+    for module in (rt, compact, shell, sessions, notes, tabs, drivers, holds, leaks, rules):
         found.update((name, value) for name, value in vars(module).items() if isinstance(value, rt.Re))
     return list(found.items())

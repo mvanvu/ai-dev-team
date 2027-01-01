@@ -1,9 +1,9 @@
 # Hand-off note and light start
 
-Read §1 when handing off or pausing, and §2 at the start of a session on a board with a `resume:` note. The guard refuses new tasks past ~250k tokens of context: what a start reads leaves less room for the work.
+Read §1 when handing off or pausing, and §2 at the start of a session on a board with a `resume:` note. The guard refuses every spawn past the hand-over point (`COST-16`): what a start reads leaves less room for the work.
 
 ## 1. The `resume:` note
-Open fix rounds finish first, with their agents (past ~320k, not one needing a new agent).
+Open fix rounds finish first, with their agents (past the hand-over point, not one needing a new agent).
 
 One note under the board's `## Notes`, opening with `- HH:MM resume: hand-off on <hostname>` (or `pause on …`), its other lines indented, no blank line and no `|` in it, at most ~6,000 characters. The next leader must be able to act on it without opening another file:
 - **Run**: the next step, open questions and what waits on the user, uncommitted work, worktrees and branches that hold work, whether commits are approved, the state of the stack.
