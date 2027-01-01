@@ -1,4 +1,4 @@
-"""Entry of the plugin's tool: `python3 -I -S tool.py <guard | mask | accounts | golden-diff | snippet | test-once> [args...]`.
+"""Entry of the plugin's tool: `python3 -I -S tool.py <guard | mask | accounts | golden-diff | snippet> [args...]`.
 
 `-I` keeps the caller's folder and PYTHONPATH out of the import path; `bin/run` starts it that way.
 """
@@ -6,7 +6,7 @@ import os
 import sys
 
 # Up to the version check this file must also run on an older Python 3.
-USAGE = "usage: ai-dev-team-tool <guard | mask | accounts | golden-diff | snippet | test-once> [args...]"
+USAGE = "usage: ai-dev-team-tool <guard | mask | accounts | golden-diff | snippet> [args...]"
 OLDEST = (3, 9)
 
 
@@ -25,8 +25,6 @@ def dispatch(args):
         from team_tool import golden as module
     elif command == "snippet":
         from team_tool import snippets as module
-    elif command == "test-once":
-        from team_tool import test_once as module
     else:
         print(USAGE, file=sys.stderr)
         return 64
