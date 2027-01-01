@@ -162,6 +162,12 @@ def user_line(text):
     return jline({"type": "user", "message": {"role": "user", "content": text}})
 
 
+def first_prompt(minutes):
+    """A prompt the user typed that long ago."""
+    return jline({"type": "user", "timestamp": iso(time.time() - minutes * 60),
+                  "message": {"role": "user", "content": "go on"}})
+
+
 def call_lines(id_, command, result):
     """A Bash call with an id and, when it is over (`result` is not None), the result the transcript holds for it."""
     lines = jline({"type": "assistant", "timestamp": iso(time.time()), "message": {"content": [
@@ -771,14 +777,15 @@ BUILT = "| T1 | list | in progress | 0 |\n| T2 | form | todo | 0 |\n| T1-b | x |
 
 
 def turn_end(sid, rows, notes, agents, extra):
-    """`agents` are (kind, description, brief, running) and, for one that ended earlier, the minutes since then."""
+    """`agents` are (kind, description, brief, running) and, for one that ended earlier, the minutes since then;
+    `began` in `extra` is how many minutes ago the session began."""
     root, tr, lead = batch_run(sid, "%s\n## Notes\n%s\n" % (rows, notes))
     write(os.path.join(root, ".ai-dev-team/local.md"), "max_agents: 5\nmax_verifiers: 4\n")
     armed = jline({"type": "assistant", "timestamp": iso(time.time()), "message": {"content": [
         {"type": "tool_use", "name": "ScheduleWakeup", "input": {"delaySeconds": 300, "prompt": "watchdog"}}]}})
     size = extra.get("size")
     size = size if isinstance(size, int) else 40
-    write(tr, skill_load() + armed + usage(size))
+    write(tr, first_prompt(extra.get("began", 360)) + skill_load() + armed + usage(size))
     for i, (kind, description, brief, running, *ended) in enumerate(agents):
         file = os.path.join(os.path.dirname(tr), "lead/subagents/agent-a%d" % i)
         meta = {"agentType": kind, "description": description, "requestShape": "background"}

@@ -17,7 +17,7 @@ from .session import (
     agent_brief, agent_context, archive_settle, checkpoint_armed, dev_team_prompt,
     drain_denied, end_clean_ran, final_text, handoff_nudge, handoff_reminded, hangup_carry, hangup_prompt, hangup_state,
     hotfix_active, join_names, launcher_handoff, launcher_prompt, launcher_switch, leader_transcript, leading_run,
-    prompt_check, read_optional, report_events, running_agents, running_work, session, since_final, spawned_agents,
+    prompt_check, read_optional, report_events, running_agents, running_work, session, session_began, since_final, spawned_agents,
     team_off_denied, team_prompt, team_session, team_switch, transcript_context, unpruned, user_messages, workflow_runs,
     wake_up_note, write_hangup)
 from .shell import NODE_EVAL, PY_INLINE
@@ -1918,28 +1918,22 @@ REVIEW_REASON = (
     "a verifier slot free. Start the verifiers of {tasks} now, in this turn; a finished row is not held for a sibling "
     "row or the other half of its job. When it does have to wait, write why as a board note: `- HH:MM {first} review "
     "waits: <reason>`. Asked once per task and round.")
-GATE = Re(
-    r"\bDONE gate\b(?:[\s:]+(?:(?:\S*\d\S*|fix|round)[\s:]+){0,4}(?:ok|passed|accepted)\b"
-    r"|.{0,60}?[\u2713\u2714\u2705])", 'I')
-SENT_BACK = Re(r"\b(?:sent|goes|went) back\b|\bDONE gate\b.*\bfailed\b|[\u2717\u2718\u274c]", 'I')
+GATE = Re(r"\bDONE gate\b([^.;|]{0,60}?)(?:\b(?:ok|passed|accepted)\b|[\u2713\u2714\u2705])", 'I')
+GATE_ROUND = Re(r"fix|round|and|[\w-]*\d[\w-]*", 'I')
+SENTENCE_END = Re(r"[.;](?:\s|$)|\|")
 BUILT_STATUS = Re(r"(?:todo|in[ _-]?progress|building|fix\w*|(?:in )?review)\b", 'I')
-IN_REVIEW = Re(r"(?:in )?review\b(?!.*(?:\b(?:passed|ok|done|approved|complete)\b|[\u2713\u2714\u2705]))", 'I')
-REVIEW_WAITS = Re(r"\breview waits:\s*\w", 'I')
+REVIEW_OVER = Re(
+    r"(?:in )?review\W*(?:r?\d+(?:/\d+)?\W*)?(?:(?:passed|ok|done|approved|complete)\b|[\u2713\u2714\u2705])", 'I')
+HELD = Re(r"(?<!longer )(?<!not )\bblocked\b|\bon hold\b|\bpaused\b|^(?!.*\bafter\b).*\bsent back\b", 'I')
+OUTWARD = Re(r"\b(?:push|commit|merge|deploy|install|release)\w* (?:of\b|(?:is )?held\b|[a-z]+-?\d)", 'I')
 REVIEW_WORD = Re(r"\b(?:review\w*|re-?check\w*)\b", 'I')
-VERDICT = Re(r"\b(?:APPROVED|CHANGES_REQUESTED|QC_PASS|QC_FAIL)\b")
-REVIEW_SURE = Re(r"\b(?:re-?checks|reviewed|qc in verify mode|review (?:done|given|passed))\b", 'I')
-REVIEW_HELD = Re(r"\b(?:held|hold\w*|together|needs?|will|with (?:its )?[A-Z]+-?\d)", 'I')
-AT_TIME = Re(r"\b(?:at|since) \d\d?:\d\d\b")
-IN_BRACKETS = Re(r"\([^()]*\)")
-CLAUSE_END = Re(r"[.;,](?:\s|$)|[|\u2014]")
-OUTWARD = Re(r"\b(?:push|commit|merge|deploy|install|release)\w*", 'I')
 VERIFY = Re(r"\bverify\b", 'I')
 VERIFY_BRIEF = Re(r"\bverify\b(?:\W{1,4}[A-Z]+-?\d[\w-]*)?\W{1,4}mode\b|\bmode\b\W{0,6}verify\b", 'I')
 PREPARE = Re(r"\bprepar\w*", 'I')
 DOCS_ONLY = Re(r"\bdocs?[ -]only\b", 'I')
 DOCS = Re(r"\bdocs?\b", 'I')
 BATCH_BUILD = Re(r"^\W*build_mode\W+batch\b", 'M')
-STAMP = Re(r"[\s*-]*(?:(?:\d{4}-)?\d\d-\d\d )?([01]\d|2[0-3]):([0-5]\d)\b")
+STAMP = Re(r"[\s*-]*((?:\d{4}-)?\d\d-\d\d )?([01]\d|2[0-3]):([0-5]\d)\b")
 DAY = 1440
 
 
@@ -1950,52 +1944,65 @@ def minutes_since(hour, minute):
     return 0 if gone >= DAY - NOTE_SLACK else gone
 
 
-def clauses_by_task(rows, notes):
-    """{task: [(index of the note, clause)]} of the clauses about each task, oldest first. One that names no task goes
-    on with the one before it; brackets and the board's keyed lines (`eta:`, `running:`) say nothing of a task."""
-    from ..snippets.board import KEYED
-    found = {}
-    for at, note in enumerate(notes):
-        if KEYED.match(note.strip()):
+def passed_gates(note, rows):
+    """The tasks whose DONE gate the note records as passed: those named in the gate's own words, right before it or in
+    brackets right after it; none when more stands between the gate and its mark, or the task is not sure."""
+    passed = []
+    for found in GATE.finditer(note):
+        if not all(GATE_ROUND.fullmatch(word) or named_tasks(word, rows) for word in re.findall(r"[\w-]+", found[1])):
             continue
-        while IN_BRACKETS.search(note):
-            note = IN_BRACKETS.sub("", note)
-        about, start = [], 0
-        ends = [end.span() for end in CLAUSE_END.finditer(note)] + [(len(note), len(note))]
-        joined = [(task, a, b) for task, a, b in task_words(note, rows)]
-        between = [(b, c) for (_, _, b), (_, c, _) in zip(joined, joined[1:]) if ID_JOIN.fullmatch(note[b:c])]
-        for stop, after in ends:
-            if any(a <= stop < b for a, b in between):
-                continue
-            clause = note[start:stop]
-            start = after
-            about = own_tasks(clause, rows) or about
-            for task in about:
-                found.setdefault(task, []).append((at, clause))
-    return found
+        before = note[:found.start()]
+        if len(named_tasks(before, rows)) > 1:
+            before = SENTENCE_END.split(before)[-1]
+        after = re.match(r"\s*\(([\w\s,&+-]*)\)", note[found.end():])
+        alone = after and all(named_tasks(word, rows) for word in re.findall(r"[\w-]+", after[1]))
+        passed += (named_tasks(found[1], rows) or nearest_tasks(before, rows)
+                   or named_tasks(after[1] if alone else "", rows))
+    return passed
 
 
-def review_noted(clause, single):
-    """Whether a clause about a task says that its review runs or was given."""
-    if VERDICT.search(clause):
-        return True
-    clause = AT_TIME.sub("", NOT_YET.sub("", clause))
-    if QC_LATER.search(clause) or REVIEW_HELD.search(clause):
-        return False
-    return bool(REVIEW_SURE.search(clause)) or bool(QC_AT_WORK.search(clause)) and bool(
-        REVIEW_WORD.search(clause) or single and QC_WORD.search(clause) and not PREPARE.search(clause))
+def nearest_tasks(text, rows):
+    """The last task `text` names and those joined to it, or none when it is only mentioned (`after T7`)."""
+    run, start = [], len(text)
+    for task, first, end in reversed(list(task_words(text, rows))):
+        if run and not (ID_JOIN.fullmatch(text[end:start]) or text[end:start].isspace()):
+            break
+        run.insert(0, task)
+        start = first
+    return [] if MENTION.search(text[:start]) else run
 
 
-def on_hold(task, rows, said):
-    """Whether its row, or the newest note about it, says that the task itself waits or is blocked."""
+def notes_on(task, notes, rows):
+    """The indexes of the notes that name `task`, the board's keyed lines (`eta:`, `running:`) aside."""
+    from ..snippets.board import KEYED
+    return [at for at, note in enumerate(notes)
+            if task in note and not KEYED.match(note.strip()) and task in named_tasks(note, rows)]
+
+
+def on_hold(task, rows, notes, on_it):
+    """Whether its row, or a sentence about it in the newest note on it, says that the task itself waits or is blocked;
+    a held push or commit does not."""
     from ..snippets.board import HOLD
     return any(HOLD.search(row.line) for row in rows if row.id == task) or any(
-        (HOLD.search(clause) or re.search(r"\bblocked\b", clause, re.I)) and not OUTWARD.search(clause)
-        for at, clause in said if at == said[-1][0])
+        task in own_tasks(said, rows) and not OUTWARD.search(said) and (HOLD.search(said) or HELD.search(said))
+        for said in SENTENCE_END.split(notes[on_it[-1]] if on_it else ""))
 
 
-def agents_by_task(transcript, rows, kinds):
-    """(kind, description, brief, tasks, transcript, time of its last sign of work) of every agent of those `kinds`: its
+def gate_time(notes, at, began):
+    """When the note at `at` was written, or None unless that is sure to be since `began`: a time of day alone can be an
+    earlier day's, which a later note shows that then reads as older."""
+    def written(note):
+        stamp = STAMP.match(note)
+        return stamp and not stamp[1] and (rt.now() // 60 - minutes_since(stamp[2], stamp[3])) * 60
+
+    time = written(notes[at])
+    if not time or began is None or time + 60 <= began:
+        return None
+    return None if any((written(note) or time) < time - 600 for note in notes[at + 1:]) else time
+
+
+def agents_by_task(transcript, rows):
+    """(kind, description, brief, tasks, transcript, time of its last sign of work) of every developer and verifier: its
     last line, or a message the leader sent it since."""
     if not rt.isdir(rt.join(transcript[:-6], "subagents")):
         return []
@@ -2008,22 +2015,18 @@ def agents_by_task(transcript, rows, kinds):
 
     report_events(transcript, ['"SendMessage"'], message)
     found = []
-    for kind in kinds:
+    for kind in (DEVELOPER, "ai-dev-team:reviewer", "ai-dev-team:qc", "general-purpose"):
         for description, log in spawned_agents(transcript, kind):
             brief = agent_brief(log)[:600]
-            try:
-                seen = rt.getmtime(log)
-            except Fail:
-                seen = rt.now()
-            name = basename(log)[len("agent-"):-len(".jsonl")]
             named = (own_tasks if kind == DEVELOPER else built_tasks)(description, rows) or named_tasks(brief, rows)
-            found.append((kind, description, brief, named, log, max(seen, sent.get(name, 0))))
+            seen = max(rt.getmtime(log), sent.get(basename(log)[len("agent-"):-len(".jsonl")], 0))
+            found.append((kind, description, brief, named, log, seen))
     return found
 
 
 def tasks_without_review(data, root, transcript, running):
-    """(task, round, whether one qc verifies it) of the rows past their DONE gate that no verifier reviews in this
-    round; at most as many as verifiers may still start. Whatever is not sure counts as reviewed.
+    """(task, round, whether one qc verifies it) of the rows whose DONE gate this session passed and that none of its
+    agents reviews in this round; at most as many as verifiers may still start. Whatever is not sure counts as reviewed.
     """
     slots = free_verifiers(root, running)
     if not slots or hands_over(data, transcript) or not may_spawn(data, running):
@@ -2033,64 +2036,51 @@ def tasks_without_review(data, root, transcript, running):
     asked = read_blocks(data).split()
     rows, notes = read_board(root)
     rows = [row for row in rows if row.task and TASK_WORD.fullmatch(row.id)]
-    if not any(BUILT_STATUS.match(row.cells.get("status", "")) for row in rows):
-        return []
-    about = clauses_by_task(rows, notes)
-    light = any(light_route(note, rows) for note in notes)
+    gates = [(at, passed_gates(note, rows)) for at, note in enumerate(notes) if GATE.search(note)]
+    began = session_began(transcript) if gates else None
     agents, missing = None, []
     for row in rows:
-        task, said = row.id, about.get(row.id, [])
-        status = row.cells.get("status", "")
-        back = [at for at, clause in said if SENT_BACK.search(clause)]
-        passed = sorted({at for at, clause in said if GATE.search(clause)}.difference(back))
-        turn = max(1, len(passed))
-        if (not (IN_REVIEW.match(status) or passed and BUILT_STATUS.match(status))
-                or back and back[-1] >= (passed or [0])[-1]
-                or status.lower().startswith("todo") and not has_text(
-                    rt.join(root, ".ai-dev-team/workspace/04_dev_%s.md" % task))
-                or sum(other.id == task for other in rows) > 1 or "review:%s:%d" % (task, turn) in asked):
+        task, passed = row.id, [at for at, tasks in gates if row.id in tasks]
+        status, turn = row.cells.get("status", ""), len(passed)
+        start = gate_time(notes, passed[-1], began) if passed else None
+        if (start is None or not BUILT_STATUS.match(status) or REVIEW_OVER.match(status)
+                or sum(other.id == task for other in rows) > 1 or "review:%s:%d" % (task, turn) in asked
+                or task.startswith("POLISH-") or own_row(task, notes, "leftover") or DOCS_ONLY.search(row.line)
+                or DOCS.search(row.cells.get("tags", "") + " " + row.cells.get("owner", ""))):
             continue
-        own = [row.line] + [clause for _, clause in said]
-        if (task.startswith("POLISH-") or own_row(task, notes, "leftover") or on_hold(task, rows, said)
-                or DOCS.search(row.cells.get("tags", "") + " " + row.cells.get("owner", ""))
-                or any(map(DOCS_ONLY.search, own))
-                or any(REVIEW_WAITS.search(clause) for at, clause in said if len(passed) < 2 or at > passed[-2])):
+        on_it = notes_on(task, notes, rows)
+        waits = re.compile(r"(?<![\w-])%s[*`]* review waits:\s*\w" % re.escape(task), re.I)
+        if on_hold(task, rows, notes, on_it) or any(map(waits.search, notes[passed[-1] if turn > 1 else 0:])):
             continue
-        single = light or any(SINGLE_VERIFIER.search(text) or LIGHT_ROUTE.search(text) for text in own)
-        since = passed[-1] if passed else 0
-        if any(review_noted(text, single) for text in [status] + [clause for at, clause in said if at >= since]):
-            continue
+        own = [row.line] + [notes[at] for at in on_it]
+        single = any(SINGLE_VERIFIER.search(text) or LIGHT_ROUTE.search(text) for text in own) or any(
+            light_route(note, rows) for note in notes)
         if agents is None:
-            agents = agents_by_task(transcript, rows, (DEVELOPER, "ai-dev-team:reviewer", "ai-dev-team:qc",
-                                                       "general-purpose"))
-        if not reviewed(root, task, single, notes[since] if passed else "", agents, [a.log for a in running]):
+            agents = agents_by_task(transcript, rows)
+        if not reviewed(task, single, start, agents, [agent.log for agent in running]):
             missing.append((task, turn, single))
     return missing[:slots]
 
 
-def reviewed(root, task, single, gate, agents, running):
-    """Whether an agent of this session or a review file shows a review of `task` since the note `gate` ("": ever)."""
-    stamp = STAMP.match(gate)
-    start = (rt.now() // 60 - minutes_since(*stamp.groups())) * 60 if stamp else 0
-    built = [seen for kind, _, _, tasks, _, seen in agents if kind == DEVELOPER and task in tasks]
-    # the time of day alone would put the gate of an earlier day after its own review
-    while built and start - DAY * 60 >= max(built) - 600:
-        start -= DAY * 60
+def reviewed(task, single, start, agents, running):
+    """Whether an agent of this session reviews `task`, or did since `start`, or a developer works on it.
+
+    The round starts with the developer's last sign of work when that is before the gate note, which may come late or
+    say the gate again."""
+    start = min(start, max((seen for kind, _, _, tasks, _, seen in agents if kind == DEVELOPER and task in tasks),
+                           default=start))
     for kind, description, brief, tasks, log, seen in agents:
         if tasks and task not in tasks or log not in running and seen < start:
             continue
         if kind == DEVELOPER:
             if tasks and log in running:
                 return True
-        elif kind == "ai-dev-team:reviewer":
+        elif (kind == "ai-dev-team:reviewer" or VERIFY.search(description)
+              or kind == "general-purpose" and REVIEW_WORD.search(description)
+              or kind == "ai-dev-team:qc" and not PREPARE.search(description)
+              and (single or VERIFY_BRIEF.search(brief))):
             return True
-        elif VERIFY.search(description) or kind == "general-purpose" and REVIEW_WORD.search(description):
-            return True
-        elif kind == "ai-dev-team:qc" and not PREPARE.search(description) and (single or VERIFY_BRIEF.search(brief)):
-            return True
-    ws = rt.join(root, ".ai-dev-team/workspace")
-    return any("review_" in name and task in leading_parts(name.split("review_", 1)[1].split(".")[0])
-               and rt.getmtime(rt.join(ws, name)) >= start for name in rt.listdir(ws))
+    return False
 
 
 def review_missing(data, root, transcript, running):
@@ -2145,7 +2135,7 @@ def overdue_tasks(data, root, transcript):
         return []
     line = ([note for note in lines if ETA_OWN.match(note)] or lines)[-1]
     dated = next((note for note in reversed(lines) if STAMP.match(note)), None)
-    written = minutes_since(*STAMP.match(dated).groups()) if dated else DAY
+    written = minutes_since(*STAMP.match(dated).groups()[1:]) if dated else DAY
     newer = due_times(dated, rows) if dated else {}
 
     def late(due):
@@ -2157,8 +2147,7 @@ def overdue_tasks(data, root, transcript):
         if (late(due) and written > minutes_since(*due) and late(newer.get(task, due))
                 and all(text and not NOT_RUNNING.match(text) for text in status)):
             found.append((task, ":".join(due)))
-    about = clauses_by_task(rows, notes) if found else {}
-    return [pair for pair in found if not on_hold(pair[0], rows, about.get(pair[0], []))]
+    return [pair for pair in found if not on_hold(pair[0], rows, notes, notes_on(pair[0], notes, rows))]
 
 
 def overdue(data, root, transcript):

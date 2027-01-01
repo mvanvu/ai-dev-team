@@ -30,6 +30,14 @@ def forget(sid):
         os.remove(name)
 
 
+def lead_run(sid, rows):
+    """A run of a session that began six hours ago: its root, its transcript and the event base."""
+    root, tr, lead = gs.batch_run(sid, rows)
+    gs.write(tr, gs.first_prompt(360) + gs.skill_load() + gs.usage(40))
+    forget(sid)
+    return root, tr, lead
+
+
 def stop(lead):
     return gs.in_process(gs.with_(lead, {"hook_event_name": "Stop", "last_assistant_message": "On it."}))
 
@@ -53,7 +61,6 @@ class SpeedTests(gs.GuardCase):
             with self.subTest(agents):
                 got = self.asked(REVIEW, gate(), agents)
                 self.assertIn("T1 review waits: <reason>", got)
-        self.asked(REVIEW, "")
         fresh = T1.replace("review", "in progress")
         for note in (gate(), f"- {ago(5)} T1 DONE by its report, DONE gate ok\n",
                      f"- {ago(5)} T1 round 1 DONE gate passed; review waits for T2\n",
@@ -61,12 +68,37 @@ class SpeedTests(gs.GuardCase):
             with self.subTest(note):
                 self.asked(REVIEW, note, rows=fresh)
         for note in (f"- {ago(5)} DONE gate T1: sent back (no guard line)\n", f"- {ago(5)} DONE gate T1: ✗ no table\n",
+                     f"- {ago(5)} DONE gate T1: guard ✓, table ✓\n", f"- {ago(5)} DONE gate ok. T1 starts next\n",
+                     f"- {ago(5)} T2 waits for T1, DONE gate ok\n", f"- {ago(5)} DONE gate T1: not ok\n",
                      gate() + f"- {ago(3)} T1 blocked by the stack\n", gate("T3"), ""):
             with self.subTest(note):
                 self.quiet(REVIEW, note, rows=fresh)
-        for status in ("todo (after T2)", "done", "blocked", "done (push held)", "review passed", "reviewed"):
+        for status in ("done", "blocked", "done (push held)", "review passed", "reviewed", "review ✓", "review r1: passed",
+                       "review 2/3, approved", "in review (APPROVED)", "✅"):
             with self.subTest(status):
-                self.quiet(REVIEW, "", rows=T1.replace("review", status))
+                self.quiet(REVIEW, gate(), rows=T1.replace("review", status))
+        for status in ("review (dev done)", "review, guard ok", "in review", "fix", "todo"):
+            with self.subTest(status):
+                self.asked(REVIEW, gate(), rows=T1.replace("review", status))
+
+    def test_only_a_gate_of_this_session_is_judged(self):
+        verdicts = ("verdict gate T1 review: ✓ (CHANGES_REQUESTED 0/3/3; Rule check ok). Fix round waits for T1 qc",
+                    "verdict gate T1 re-check fix1: ✓ (APPROVED 0/0/0). Waiting T1 qc re-run",
+                    "T1 review (opus: APPROVED, 2 minors)", "review (T1): APPROVED", "re-check (T1, T2): APPROVED",
+                    "review started (T1)", "T1 reviewed: no findings", "T1 review started with opus-5, high",
+                    "T1: the same reviewer re-checks the new diff after the suite", "T1 review verdict: approved",
+                    "Verdict from T1's reviewer: APPROVED", "T1 review (opus) started", "T1 committed")
+        for verdict in verdicts:
+            note = gate(minutes=30) + f"- {ago(25)} {verdict}\n"
+            with self.subTest(verdict):
+                self.quiet(REVIEW, note, began=20)
+                self.asked(REVIEW, note, began=40)
+                self.quiet(REVIEW, note, [(REVIEWER, "Review T1", "x", False, 25)], began=40)
+        self.quiet(REVIEW, "")
+        self.quiet(REVIEW, "- DONE gate T1: ✓\n")
+        self.quiet(REVIEW, f"- 12-31 {ago(9)} DONE gate T1: ✓\n")
+        self.quiet(REVIEW, gate(minutes=9) + f"- {ago(-60)} T2 spawned\n")
+        self.asked(REVIEW, gate(minutes=9) + f"- {ago(12)} T2 spawned\n")
 
     def test_two_halves_on_rows_of_their_own_are_reviewed_apart(self):
         rows = "| T1a | list, part 1 | review | 0 |\n| T1b | list, part 2 | in progress | 0 |\n"
@@ -84,18 +116,21 @@ class SpeedTests(gs.GuardCase):
                 self.quiet(REVIEW, gate(), [agent])
         old = (REVIEWER, "Review T1", "x", False, 60)
         self.asked(REVIEW, gate(), [old])
-        self.quiet(REVIEW, "", [old])
+        built = (DEV, "Build T1", "x", False, 70)
+        again = gate(minutes=65) + f"- {ago(10)} T1: DONE gate ✓, its review came back clean\n"
+        self.quiet(REVIEW, again, [built, old])
+        self.asked(REVIEW, again, [built, old, (DEV, "Fix T1 round 1", "x", False, 12)])
         self.asked(REVIEW, gate(), [(REVIEWER, "Review the plan", "x", False, 60)])
-        # a gate 24 h 20 min ago, its review five minutes after it
-        day_old = [(DEV, "Build T1", "x", False, 1461), (REVIEWER, "Review T1", "x", False, 1455)]
-        self.quiet(REVIEW, f"- {ago(20)} DONE gate T1: ✓\n", day_old)
+        # a gate 24 h 20 min ago, its review five minutes after it, a note half an hour later
+        self.quiet(REVIEW, gate(minutes=20) + f"- {ago(-10)} T1 review (opus): APPROVED\n",
+                   [(REVIEWER, "Review T1", "x", False, 1455)], began=3000)
         alone = f"- {ago(20)} T1 single-verifier: 2 files\n" + gate()
         self.quiet(REVIEW, alone, [(QC, "QC T1", "x", True)])
         self.asked("no qc in Verify mode", alone, [])
         self.asked("no qc in Verify mode", f"- {ago(30)} route: light tier\n" + gate(), [])
 
     def test_a_resumed_reviewer_counts_before_its_log_grows(self):
-        root, tr, lead = gs.batch_run("test-speed-resume", T1 + "\n## Notes\n" + gate())
+        _, tr, lead = lead_run("test-speed-resume", T1 + "\n## Notes\n" + gate())
         agent = os.path.join(os.path.dirname(tr), "lead/subagents/agent-r1")
         gs.write(agent + ".meta.json", gs.jdump(
             {"agentType": REVIEWER, "description": "Review T1", "requestShape": "background", "finished": True}))
@@ -105,31 +140,32 @@ class SpeedTests(gs.GuardCase):
         def sent_to(name):
             call = {"type": "assistant", "timestamp": gs.iso(time.time()), "message": {"content": [
                 {"type": "tool_use", "name": "SendMessage", "input": {"to": name, "message": "Re-check T1"}}]}}
-            gs.write(tr, gs.skill_load() + gs.jline(call) + gs.usage(40))
+            gs.write(tr, gs.first_prompt(360) + gs.skill_load() + gs.jline(call) + gs.usage(40))
             forget("test-speed-resume")
             return stop(lead)
 
         self.assertIn(REVIEW, sent_to("another"))
         self.assertNotIn(REVIEW, sent_to("r1"))
-        gs.write(os.path.join(root, ".ai-dev-team/workspace/05_review_T1.md"), "APPROVED")
-        self.assertNotIn(REVIEW, sent_to("another"))
 
     def test_what_keeps_the_review_check_quiet(self):
-        for note in ("T1 review waits: the shared build of T2", "T1 review (opus) started", "T1 review spawned at 10:00",
-                     "T1 review (opus): CHANGES_REQUESTED, 2 major", "T1: the same reviewer re-checks",
-                     "T1 own row: leftover — 3 findings", "held for user: T1 design", "T1 is docs-only"):
+        for note in ("T1 review waits: the shared build of T2", "T1 own row: leftover — 3 findings",
+                     "held for user: T1 design", "T1 (held for user: picks the design)", "waiting on user (T1)",
+                     "T1 held for user: the merge dialog", "T1 on hold, the user picks the layout",
+                     "T1 paused by the user", "T1 sent back: no table"):
             with self.subTest(note):
                 self.quiet(REVIEW, gate() + f"- {ago(5)} {note}\n")
         for note in ("T1 review waits:", "T1 review not started yet", "T2 review started", "T1 review starts after T2",
-                     "T1 committed"):
+                     "T2 review waits: the build of T1", "T1 is no longer blocked", "T1 push held for user"):
             with self.subTest(note):
                 self.asked(REVIEW, gate() + f"- {ago(5)} {note}\n")
+        self.quiet(REVIEW, gate(), rows=T1.replace("list", "docs-only"))
+        self.asked(REVIEW, gate(minutes=60) + f"- {ago(50)} T1 review waits: the stack\n" + gate())
         self.asked(REVIEW, gate(minutes=60) + f"- {ago(50)} T1 review started\n" + gate())
         self.quiet(REVIEW, gate("POLISH-ui"), rows="| POLISH-ui | x | review | 0 |\n")
         self.quiet(REVIEW, gate(), [OTHER], size=330)
         self.asked(REVIEW, gate(), [OTHER], size=270)
-        for extra in ({"last_assistant_message": "🔄 next: T2"}, {"last_assistant_message": "⏳ waits"}, {"background_tasks": WORKFLOW},
-                      {"session_id": "test-speed-plain"}, {"size": 270}):
+        for extra in ({"last_assistant_message": "🔄 next: T2"}, {"last_assistant_message": "⏳ waits"},
+                      {"background_tasks": WORKFLOW}, {"session_id": "test-speed-plain"}, {"size": 270}):
             with self.subTest(extra):
                 self.quiet(REVIEW, gate(), **extra)
         full = [(REVIEWER, f"Review T{n}", "x", True) for n in range(6, 10)]
@@ -138,11 +174,11 @@ class SpeedTests(gs.GuardCase):
         self.asked(REVIEW, gate(), full[1:], rows)
 
     def test_docs_and_batch_builds_have_no_review_to_start(self):
-        root, _, lead = gs.batch_run("test-speed-batch", "")
+        root, _, lead = lead_run("test-speed-batch", "")
 
         def end(tags, mode):
             gs.write(os.path.join(root, ".ai-dev-team/workspace/02_tasks.md"),
-                     "| ID | Task | Tags | Status | Rounds |\n|---|---|---|---|---|\n| T1 | x | %s | review | 0 |\n" % tags)
+                     "| ID | Task | Tags | Status | Rounds |\n|---|---|---|---|---|\n| T1 | x | %s | review | 0 |\n\n" % tags + gate())
             gs.write(os.path.join(root, ".ai-dev-team/project-profile.md"), f"build_mode: {mode}\n")
             forget("test-speed-batch")
             return stop(lead)
@@ -190,7 +226,7 @@ class SpeedTests(gs.GuardCase):
 
     def test_one_refusal_carries_every_reason_once(self):
         notes = f"\n## Notes\n{gate()}eta: ~{ago(-9)} (T2 {ago(8)})\n"
-        root, _, lead = gs.batch_run("test-speed-once", ROWS + notes)
+        root, _, lead = lead_run("test-speed-once", ROWS + notes)
         forget("test-speed-once")
         first = stop(lead)
         self.assertTrue(REVIEW in first and LATE in first, first)
@@ -212,7 +248,7 @@ class SpeedTests(gs.GuardCase):
             got = self.end(notes, agents, **sent_back)
             self.assertTrue(REVIEW in got and LATE in got, got)
         self.assertNotIn("no checkpoint", got)
-        _, _, lead = gs.batch_run("test-speed-active", ROWS + notes)
+        _, _, lead = lead_run("test-speed-active", ROWS + notes)
         forget("test-speed-active")
         self.assertIn(REVIEW, stop(lead))
         for _ in range(4):
@@ -245,21 +281,23 @@ class SpeedTests(gs.GuardCase):
     def test_only_a_gate_that_passed_counts_and_for_its_own_task(self):
         rows = T1.replace("review", "in progress") + "| T4 | x | in progress | 0 |\n| T5 | x | todo | 0 |\n"
         for note in ("T5 can start, T4 DONE gate ok", "T5 waits for T4; T4 DONE, DONE gate ok",
-                     "T4 DONE gate: accepted", "T4 DONE gate round 2: ok"):
+                     "T4 DONE gate: accepted", "T4 DONE gate round 2: ok", "T1 done and T4 DONE gate ok",
+                     "DONE gate (T4): ✓", "DONE gate ✓ (T4)", "T4 DONE (opus; DONE gate ✓ notes-table ok)",
+                     "T4 DONE gate ✓, red on the old code ✗", "T4 DONE gate passed after T1 was sent back",
+                     "T4 DONE gate ok. T4 is no longer blocked"):
             with self.subTest(note):
                 self.asked("T4 passed", f"- {ago(9)} {note}\n", [], rows)
+        for note in ("T4 T1 DONE gate: accepted", "DONE gate T4 T1 fix round 2: ✓", "DONE gate ✓ (T4, T1)"):
+            with self.subTest(note):
+                self.asked("T1, T4 passed", f"- {ago(9)} {note}\n", [], rows)
         for note in ("T1 DONE gate failed: guard ✓, rule table missing", "T1 DONE gate sent back, guard ✓, table open",
-                     "DONE gate T1: guard ✓, table ✗", "T5 DONE gate ok"):
+                     "DONE gate T1: guard ✓, table ✗", "T1 DONE gate: guard-line ok, table missing"):
             with self.subTest(note):
                 self.quiet(REVIEW, f"- {ago(9)} {note}\n", [], rows)
-        self.quiet(REVIEW, gate() + f"- {ago(5)} T1 sent back: no table\n", [], rows)
-        for status in ("review ✓", "review r1: passed", "review 2/3, approved", "in review (APPROVED)"):
-            with self.subTest(status):
-                self.quiet(REVIEW, "", rows=T1.replace("review", status))
 
     def test_holds_routes_and_odd_rows(self):
         hold = f"- {ago(40)} T1 blocked: needs user\n"
-        self.quiet(REVIEW, hold)
+        self.quiet(REVIEW, gate(minutes=50) + hold)
         self.asked(REVIEW, hold + f"- {ago(30)} user answered T1, goes on\n" + gate())
         light = f"- {ago(30)} T1 route: light tier\n" + gate()
         self.quiet(REVIEW, light, [(QC, "QC T1", "x", True)])
@@ -267,7 +305,7 @@ class SpeedTests(gs.GuardCase):
         self.asked(REVIEW, "\n| ID | Covers |\n|---|---|\n| T1 | AC-1 |\n\n" + gate())
         for row in ("T1 [security]", "T1 (security)", "T1 security", "T1 / T2"):
             with self.subTest(row):
-                _, _, lead = gs.batch_run("test-speed-odd", T1.replace("T1", row) + "\n## Notes\n" + gate())
+                _, _, lead = lead_run("test-speed-odd", T1.replace("T1", row) + "\n## Notes\n" + gate())
                 forget("test-speed-odd")
                 got = [stop(lead) for _ in range(4)]
                 self.assertLessEqual(sum(REVIEW in one for one in got), 1, got)

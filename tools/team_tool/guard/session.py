@@ -626,6 +626,15 @@ def _line_time(line):
         raise Fail from None
 
 
+def session_began(transcript):
+    """When the first prompt of the session was sent, or None."""
+    try:
+        with open(transcript, "rb") as fh:
+            return next((when for when in (_line_time(line)[1] for line in fh if b'"user"' in line) if when), None)
+    except OSError:
+        return None
+
+
 def _restart_time(transcript):
     """When the session last came back in a new process (an account switch, a restart after a crash): every agent
     of the old process died then, and its meta file still reads as running. 0 when it never did."""
