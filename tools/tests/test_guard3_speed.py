@@ -377,21 +377,26 @@ class SpeedTests(EndCase):
 class VerifierTests(EndCase):
     """One verifier per task, which sends the failing parts of its review while it goes on testing the others."""
 
-    def run_of(self, agents, messages=(), notes="", rows=T1):
+    def run_of(self, agents, messages=(), notes="", rows=T1, **names):
         """What the Stop check says of agents as (kind, description, running, began, seen) in minutes ago, and of the
-        leader's messages as (agent, text, minutes ago)."""
+        leader's messages as (agent, text, minutes ago); `names` gives each named agent its spawn."""
         _, tr, lead = lead_run("test-verifier", rows + "\n## Notes\n" + notes)
         for n, (kind, description, running, began, seen) in enumerate(agents):
             agent = os.path.join(os.path.dirname(tr), f"lead/subagents/agent-v{n}")
-            gs.write(agent + ".meta.json", gs.jdump({"agentType": kind, "description": description,
-                                                     "requestShape": "background", "finished": not running}))
-            gs.write(agent + ".jsonl", gs.jline({"type": "user", "timestamp": gs.iso(time.time() - began * 60),
-                                                 "message": {"content": description}}))
+            gs.write(agent + ".meta.json", gs.jdump({
+                "agentType": kind, "description": description, "requestShape": "background", "finished": not running,
+                "toolUseId": f"call{n}"}))
+            gs.write(agent + ".jsonl", gs.agent_log(began, description))
             os.utime(agent + ".jsonl", (time.time() - seen * 60,) * 2)
-        calls = "".join(gs.jline({"type": "assistant", "timestamp": gs.iso(time.time() - at * 60), "message": {
-            "content": [{"type": "tool_use", "name": "SendMessage", "input": {"to": f"v{to}", "message": text}}]}})
-            for to, text, at in messages)
-        gs.write(tr, gs.first_prompt(360) + gs.skill_load() + calls + gs.usage(40))
+
+        def call(at, **block):
+            return gs.jline({"type": "assistant", "timestamp": gs.iso(time.time() - at * 60), "message": {
+                "content": [{"type": "tool_use", **block}]}})
+
+        calls = [call(90, name="Agent", id=spawn, input={"name": name}) for name, spawn in names.items()]
+        calls += [call(at, name="SendMessage", input={"to": to if isinstance(to, str) else f"v{to}", "message": text})
+                  for to, text, at in messages]
+        gs.write(tr, gs.first_prompt(360) + gs.skill_load() + "".join(calls) + gs.usage(40))
         return stop(lead)
 
     def test_one_verifier_satisfies_the_checks_with_and_without_prefix(self):
@@ -445,6 +450,69 @@ class VerifierTests(EndCase):
         self.assertIn(REVIEW, self.run_of(agents, [(0, "Fix T1", 30)], fixed))
         self.assertNotIn(REVIEW, self.run_of(agents, [(0, "Fix T1", 30), (1, "Re-check T1", 4)], fixed))
 
+    def test_an_ended_verifier_counts_from_its_own_start(self):
+        dev, built = (DEV, "Build T1", False, 90, 12), gate(minutes=11)
+        for kind, description in ((gs.VERIFIER, "Verify T1"), (gs.VERIFIER, "T1 checks"), (REVIEWER, "Review T1")):
+            with self.subTest(kind=kind, description=description):
+                self.assertNotIn(REVIEW, self.run_of([dev, (kind, description, False, 10, 3)], [], built))
+        self.assertIn(REVIEW, self.run_of([dev, (gs.VERIFIER, "Verify T1", False, 30, 3)], [], built))
+
+    def test_a_task_that_a_message_only_mentions_gets_no_verifier_by_it(self):
+        rows, built = T1 + "| T2 | form | review | 0 |\n", gate(minutes=11)
+        builds = [(DEV, "Build T1", False, 90, 12), (DEV, "Build T2", False, 90, 12)]
+        prepared, at_work = (gs.VERIFIER, "Prepare T2", False, 80, 60), (gs.VERIFIER, "Verify T2", True, 10, 1)
+        for text in ("Verify T2: commit abc1234. T1 is built too, its files are not yours",
+                     "Verify T2 (T1 is built too)", "Verify T2, T1 is built too", "Verify T2 and the API of T1",
+                     "Verify now, T1 is committed at abc1234", "Re-check: T1 is merged", "Re-check against the API of T1",
+                     "T1 is committed at abc1234, take it in", "PLAN_PASS T2: T1 is done"):
+            for other in (prepared, at_work):
+                with self.subTest(text=text, other=other):
+                    self.assertIn("2): T1 passed", self.run_of([*builds, other], [(2, text, 5)], built, rows))
+        for text in ("Verify T1: commit abc1234", "**Verify T1**", "Mode: Verify T1", "Verify the fix of T1",
+                     "Verify T2 and T1", "Verify T2 (abc1234), T1 (abc1235)", "Re-check T1, round 1"):
+            with self.subTest(text):
+                self.assertNotIn(REVIEW, self.run_of([*builds, prepared], [(2, text, 5)], built, rows))
+
+    def test_a_message_about_another_task_leaves_a_verifier_as_it_was(self):
+        rows, fixed = T1 + "| T2 | form | review | 0 |\n", gate(minutes=40) + f"- {ago(5)} T1 fix DONE gate \u2713\n"
+        dev, fix = (DEV, "Build T1", False, 90, 6), (0, "Fix T1", 20)
+        for text in ("T2 is committed at abc1234, go on", "Verify T2", "Plan review T2", "Re-check it, T2 is merged"):
+            with self.subTest(text):
+                self.assertNotIn(REVIEW, self.run_of(
+                    [dev, (gs.VERIFIER, "Verify T1", True, 39, 1)], [fix, (1, text, 3)], fixed, rows))
+        for first in ((gs.VERIFIER, "Verify T1", False, 39, 2), (gs.VERIFIER, "Prepare T1", False, 39, 2),
+                      (gs.VERIFIER, "Prepare T1", True, 39, 2)):
+            with self.subTest(first):
+                self.assertIn(REVIEW, self.run_of([dev, first], [fix, (1, "T2 is committed, go on", 3)], fixed, rows))
+
+    def test_a_mention_does_not_answer_the_prepare_check(self):
+        rows = T1.replace("review", "in progress") + "| T2 | form | in progress | 0 |\n"
+        agents = [(DEV, "Build T1", True, 90, 1), (DEV, "Build T2", True, 90, 1),
+                  (gs.VERIFIER, "Prepare T2", False, 80, 60)]
+        for text in ("T1 is committed at abc1234", "Prepare T2: one more flow. T1 waits"):
+            with self.subTest(text):
+                self.assertIn("T1 is being built", self.run_of(agents, [(2, text, 5)], rows=rows))
+        self.assertNotIn("COST-19", self.run_of(agents, [(2, "Prepare T1", 5)], rows=rows))
+
+    def test_a_plan_verdict_leaves_a_verifier_as_it_was(self):
+        fixed = gate(minutes=40) + f"- {ago(5)} T1 fix DONE gate \u2713\n"
+        dev, fix = (DEV, "Build T1", False, 90, 6), (0, "Fix T1", 20)
+        for verdict in ("PLAN_PASS T1: write the specs", "PLAN_FAIL T1: two criteria are missing", "T1: PLAN_PASS"):
+            for at in (30, 3):
+                with self.subTest(verdict=verdict, at=at):
+                    told = [fix, (1, verdict, at)]
+                    self.assertNotIn(REVIEW, self.run_of([dev, (gs.VERIFIER, "Verify T1", True, 39, 1)], told, fixed))
+                    for running in (True, False):
+                        prepared = (gs.VERIFIER, "Prepare T1", running, 39, 1)
+                        self.assertIn(REVIEW, self.run_of([dev, prepared], told, fixed))
+
+    def test_a_message_to_the_name_of_a_verifier_reaches_it(self):
+        agents = [(DEV, "Build T1", False, 90, 12), (gs.VERIFIER, "Prepare T1", False, 80, 3)]
+        told, built = [("checker", "Verify T1", 10)], gate(minutes=11)
+        self.assertNotIn(REVIEW, self.run_of(agents, told, built, checker="call1"))
+        self.assertIn(REVIEW, self.run_of(agents, told, built, checker="call0"))
+        self.assertIn(REVIEW, self.run_of(agents, told, built))
+
     def test_two_verifiers_on_one_task_and_old_agents_beside_a_new_one(self):
         two = [(gs.VERIFIER, "Verify T1 group api", "x", True), (gs.VERIFIER, "Verify T1 group web", "x", False)]
         self.quiet(REVIEW, gate(), two, rows=T1)
@@ -466,6 +534,7 @@ class VerifierTests(EndCase):
         got = [stop(lead) for _ in range(3)]
         self.assertEqual([REVIEW in one for one in got], [True, False, False], got)
         self.assertIn("`Re-check T1`", got[0])
+        self.assertNotIn("still tests", got[0], "a re-check waits for the final line")
 
 
 if __name__ == "__main__":

@@ -314,10 +314,11 @@ class Agents(GuardCase):
         tmp = scratch()
         sub = os.path.join(tmp, "lead", "subagents")
 
-        def agent(name, started, last):
+        def agent(name, started, last, prompted="2026-01-01T08:00:00.000Z"):
             write(os.path.join(sub, "agent-%s.meta.json" % name),
                   jdump({"requestShape": "background", "description": name}))
-            first = jline({"type": "user", "timestamp": started, "message": {"content": "brief"}})
+            first = jline({"type": "attachment", "timestamp": prompted, "renderedRole": "user"}) + jline(
+                {"type": "user", "timestamp": started, "message": {"content": "brief"}})
             write(os.path.join(sub, "agent-%s.jsonl" % name), first + last + "\n")
 
         busy = jdump({"type": "assistant", "timestamp": "2026-01-01T10:30:00.000Z", "message": {"content": []}})
@@ -327,6 +328,9 @@ class Agents(GuardCase):
         cut = {"type": "user", "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]}}
         agent("cut", "2026-01-01T10:10:00.000Z", jdump(cut))
         agent("live", "2026-01-01T10:20:00.000Z", busy)
+        # the time of a long last line is out of reach of the tail
+        long = jdump({"type": "assistant", "timestamp": "2026-01-01T10:30:00.000Z", "message": {"content": "x" * 9000}})
+        agent("long", "2026-01-01T10:20:00.000Z", long)
         restart = {"type": "user", "timestamp": "2026-01-01T10:00:00.000Z", "message": {"content":
                    "The account was switched by the user's command. Every agent and background task of the previous "
                    "process was stopped."}}
@@ -334,7 +338,7 @@ class Agents(GuardCase):
                   "lastPrompt": "Every agent and background task of the previous process was stopped."}
         lead = os.path.join(tmp, "lead.jsonl")
         write(lead, jline(restart) + jline(prompt))
-        self.assertEqual(sorted(a.name for a in guard.running_agents(lead)), ["live", "resumed"])
+        self.assertEqual(sorted(a.name for a in guard.running_agents(lead)), ["live", "long", "resumed"])
 
     def test_cron_checkpoints(self):
         now = time.time()

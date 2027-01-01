@@ -1463,12 +1463,17 @@ verdict_gate() {
     }
     # the last line that opens with a verdict counts: an earlier round may have left its own
     /^[[:space:]#>*_`]*(APPROVED|CHANGES_REQUESTED|BLOCKED)[*_`:]*([[:space:]]|$)/ {
-      final = /CHANGES_REQUESTED/ ? "changes" : /^[^A-Z]*APPROVED/ ? "approved" : "blocked"
+      final = /^[^A-Z]*CHANGES_REQUESTED/ ? "changes" : /^[^A-Z]*APPROVED/ ? "approved" : "blocked"
     }
     /(^|[^A-Z_])(APPROVED|CHANGES_REQUESTED)([^A-Z_]|$)/ { verdict = verdict " " ($0 ~ /CHANGES_REQUESTED/ ? "changes" : "approved") }
     /QC_(PASS|FAIL|BLOCKED)/ { qcv = 1; if ($0 ~ /QC_PASS/) qcpass = 1 }
     /\|[[:space:]]*(blocker|major|critical|high)[[:space:]]*\|/ || /^[[:space:]]*[-*0-9.]+[[:space:]]*\**\[?(blocker|major|critical|high)\]?/ ||
-      /^[[:space:]]*\**\[(blocker|major|critical|high)\]/ { serious++; if (low !~ /\[fixed\]|\|[[:space:]]*fixed[[:space:]]*(\||$)/) open++ }
+      /^[[:space:]]*\**\[(blocker|major|critical|high)\]/ {
+      serious++
+      if (low !~ /^[-*0-9.[:space:]]*\[?(blocker|major|critical|high)\]?[*[:space:]]*\[fixed\]/ &&
+          low !~ /^[[:space:]]*\|(.*\|)?[[:space:]]*(blocker|major|critical|high)[[:space:]]*\|[[:space:]]*\[fixed\]/ &&
+          low !~ /^[[:space:]]*\|(.*\|)?[[:space:]*`]*(fixed|\[fixed\])[[:space:]*`]*(\||$)/) open++
+    }
     low ~ /(^|[^a-z])(not run|not driven|unverified)([^a-z]|$)/ { notrun++ }
     role == "developer" && /^[[:space:]]*(\$ |`|- `|[[:space:]]*(run|ran|cmd|command):)/ {
       cmd = $0

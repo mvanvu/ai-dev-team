@@ -285,7 +285,7 @@ _TOLD = (
     r"|cases?|data)\b)")
 _HELD = tuple(Re(pattern) for pattern in (
     rf"(?P<hit>\b(?:no|nothing) (?:(?!need\b|reason\b)[a-z]+ ){{0,2}}?{_LOAD})\b{_TOLD}",
-    # "do not run the full suite" splits the work with qc, whoever measures
+    # "do not run the full suite" splits the work with the verifier, whoever measures
     r"(?P<hit>\b(?:do not|don't|dont|never|must not|may not|cannot|will not|won't|rather not|better not|should not) "
     r"(?:run|start|launch|trigger|begin|kick off|queue) "
     rf"(?!the (?:full|whole))(?:[^\s,;:]+ ){{0,4}}?{_LOAD})\b{_TOLD}",
@@ -326,7 +326,7 @@ _NOT_RUN = tuple(Re(pattern) for pattern in (
 # "Lint was not run: no JS changed", "tests skipped by the flag": what follows gives a reason of its own
 _REASON_AFTER = Re(
     r"^(?: (?:was|were|is|are|has been|have been)(?: (?:run|started|done))?)?(?: ?[:(]|,? (?:by|as|on|because|since|qc"
-    r"|for)\b|,? (?:nothing|no (?:[^\s,;:.]+ ){1,3}?)(?: ?(?:was|were|has|have))? ?(?:changed|touched)\b)")
+    r"|(?:the )?verifier|for)\b|,? (?:nothing|no (?:[^\s,;:.]+ ){1,3}?)(?: ?(?:was|were|has|have))? ?(?:changed|touched)\b)")
 # a delay, or a pointer back to the measuring or the load, is no reason of its own
 _NO_REASON = Re(
     r"\bfor (?:now|later|the moment|the time being|a (?:while|moment)|that|this|its?|their|them)\b"
@@ -337,7 +337,7 @@ _NO_REASON = Re(
     r"|\b(?:later|afterwards|meanwhile|wait\w*|on hold|held|on purpose|deliberately|quiet|busy|under load"
     r"|(?:much|high|heavy) load|(?:other|another) (?:session|leader)|chờ|đợi|để sau|lúc này|tạm|bận"
     r"|phiên kia|bên kia)\b")
-_OTHER_OWNER = Re(r"\bqc\b")
+_OTHER_OWNER = Re(r"\b(?:qc|verifier)\b")
 # the held work has a reason of its own, whoever uses the machine
 _OWN_REASON = Re(
     r"\bcost-\d|\breview\b|\bduyệt\b|\bvì chưa\b"

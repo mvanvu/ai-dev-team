@@ -780,6 +780,16 @@ VERIFIER = "ai-dev-team:verifier"
 BUILT = "| T1 | list | in progress | 0 |\n| T2 | form | todo | 0 |\n| T1-b | x | todo | 0 |\n"
 
 
+def agent_log(began, brief, prompted=360):
+    """The first lines of the transcript of an agent that began that many minutes ago: a prompt of the leader's
+    session, with the time it was sent, stands before the brief."""
+    def line(kind, minutes, **rest):
+        return jline({"isSidechain": True, "type": kind, "timestamp": iso(time.time() - minutes * 60), **rest})
+
+    return line("attachment", prompted, renderedRole="user", attachment={"type": "queued_command", "prompt": "go on"}
+                ) + line("user", began, message={"role": "user", "content": brief})
+
+
 def turn_end(sid, rows, notes, agents, extra):
     """`agents` are (kind, description, brief, running) and, when they are not now, the minutes since its
     last sign of work and since its spawn;
@@ -797,8 +807,7 @@ def turn_end(sid, rows, notes, agents, extra):
         if not running:
             meta["finished"] = True
         write(file + ".meta.json", jdump(meta))
-        write(file + ".jsonl", jline({"type": "user", "timestamp": iso(
-            time.time() - (ages[-1] * 60 if ages else 0)), "message": {"content": brief}}))
+        write(file + ".jsonl", agent_log(ages[-1] if ages else 0, brief, extra.get("began", 360)))
         if ages:
             os.utime(file + ".jsonl", (time.time() - ages[0] * 60,) * 2)
     stop = {"hook_event_name": "Stop", "last_assistant_message": "T1 builds."}

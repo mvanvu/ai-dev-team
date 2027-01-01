@@ -678,7 +678,7 @@ class QcBesideBuildTest(gs.GuardCase):
         agent("agent-d.meta.json", dev("T1-b"))
         self.assertIn("no checkpoint", stop(), "a doubtful qc never lifts the checkpoint rule")
 
-    def test_a_verifier_edits_no_project_file_while_another_agent_works(self):
+    def test_a_verifier_edits_no_project_file_while_a_developer_works(self):
         root, tr, lead = gs.batch_run("test-verifier-write", BUILT)
         folder = os.path.join(os.path.dirname(tr), "lead/subagents")
 
@@ -695,13 +695,13 @@ class QcBesideBuildTest(gs.GuardCase):
 
         spec, harness = "e2e/list.spec.ts", ".ai-dev-team/workspace/qa-artifacts/T1/x.ts"
         for kind in (gs.VERIFIER, "verifier", QC):
-            for other in (DEV, "ai-dev-team:reviewer", gs.VERIFIER, "verifier"):
+            for other in (DEV, "ai-dev-team:reviewer"):
                 with self.subTest(kind=kind, other=other):
-                    running(v1=kind, o1=other)
+                    running(v1=kind, v2=gs.VERIFIER, o1=other)
                     self.assertIn("BASE-50", refused(spec, kind))
                     self.assertNotIn("BASE-50", refused(harness, kind))
-            running(v1=kind)
-            self.assertNotIn("BASE-50", refused(spec, kind), "itself is no other agent")
+            running(v1=kind, v2=gs.VERIFIER, v3="verifier")
+            self.assertNotIn("BASE-50", refused(spec, kind), "two verifiers write tests while no developer runs")
         running(v1=gs.VERIFIER, o1=DEV)
         self.assertNotIn("BASE-50", refused("src/a.ts", DEV))
         message = {"tool_name": "SendMessage", "tool_input": {"to": "o1", "message": "Fix T1: the parts marked fix"}}

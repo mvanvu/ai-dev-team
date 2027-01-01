@@ -15,7 +15,7 @@ from .rt import Fail, Re, str_or
 from .session import (
     ARCHIVE_STAMP, CONTEXT_PREFIX, DEVELOPER,
     DRAIN_REASON, HANGUP_PREFIX, HOTFIX_PREFIX, RECENT, RESUME_AGENTS, TEAM_NOTE_OFF, TEAM_PREFIX,
-    agent_brief, agent_past_limit, archive_settle, checkpoint_armed, dev_team_prompt,
+    agent_past_limit, agent_start, archive_settle, checkpoint_armed, dev_team_prompt,
     drain_denied, end_clean_ran, final_text, handoff_nudge, hangup_carry, hangup_prompt, hangup_state,
     hotfix_active, in_workflow_run, join_names, launcher_handoff, launcher_prompt, leader_transcript, leading_run,
     prompt_check, read_optional, report_events, running_agents, running_work, session, session_began, since_final, spawned_agents,
@@ -908,10 +908,10 @@ def user_chrome_start(data, root):
 
 
 VERIFIER_WRITE_REASON = (
-    "ai-dev-team guard (BASE-50): a verifier adds, edits or removes no project file while another team agent works "
-    "on the tree ({others}). Put the harness under $TEAM_WS/qa-artifacts/<task>/, run a check that needs code inside "
-    "the project after the review verdict or in your own copy of the tree, and hand a test worth keeping to the "
-    "leader as a proposed file in your report.")
+    "ai-dev-team guard (BASE-50): a verifier adds, edits or removes no project file while a developer, or a "
+    "reviewer of an older run, works on the tree ({others}). Put the harness under $TEAM_WS/qa-artifacts/<task>/, run "
+    "a check that needs code inside the project after the review verdict or in your own copy of the tree, and hand a "
+    "test worth keeping to the leader as a proposed file in your report.")
 
 SUBAGENT_REASON = (
     "ai-dev-team guard (BASE-18): a team agent starts no agents of its own (Agent, Workflow): only the leader "
@@ -920,7 +920,8 @@ SUBAGENT_REASON = (
 
 
 def verifier_write_denied(data, root):
-    """The other agents' types when a verifier edits a project file while a developer or another verifier runs."""
+    """The other agents' types when a verifier edits a project file while a developer, or a reviewer of an older run,
+    runs."""
     if role(data.get("agent_type")) not in ("verifier", "qc"):
         return None
     target = edited_path(data)
@@ -933,9 +934,8 @@ def verifier_write_denied(data, root):
     transcript = str(data.get("transcript_path") or "").split("/subagents/")[0]
     if not transcript.endswith(".jsonl"):
         transcript += ".jsonl"
-    own = "agent-%s.jsonl" % data.get("agent_id")
-    kinds = {str(agent.meta.get("agentType") or "") for agent in running_agents(transcript) if basename(agent.log) != own}
-    return ", ".join(sorted(kind for kind in kinds if role(kind) in ("developer", "verifier", "reviewer"))) or None
+    kinds = {str(agent.meta.get("agentType") or "") for agent in running_agents(transcript)}
+    return ", ".join(sorted(kind for kind in kinds if role(kind) in ("developer", "reviewer"))) or None
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1853,7 +1853,7 @@ def tasks_without_prepare(data, root, transcript, running):
         description = str(agent.meta.get("description") or "")
         named = named_tasks(description, rows)
         if (len(named) != 1 or "qc:" + named[0] in asked or OTHER_MODE.search(description)
-                or OTHER_MODE_BRIEF.search(agent_brief(agent.log)[:600])):
+                or OTHER_MODE_BRIEF.search(agent_start(agent.log)[1][:600])):
             continue
         task = named[0]
         if (all(row.open for row in rows if row.id == task) and task not in tasks
@@ -1889,7 +1889,7 @@ def prepare_missing(data, root, transcript, running):
 REVIEW_REASON = (
     "ai-dev-team leader guard (dev-team Phase 4 step 2): {tasks} passed the DONE gate and no verifier was started or "
     "resumed for this round, with a verifier slot free. Now, in this turn, for {tasks}: send its verifier `Verify "
-    "{first}`, after a fix `Re-check {first}`, also when it still tests other parts, or spawn one. A finished row is "
+    "{first}`, after a fix `Re-check {first}`, or spawn one. A finished row is "
     "not held for a sibling row or the other half of its job. When it does have to wait, write why as a board note: "
     "`- HH:MM {first} review waits: <reason>`. Asked once per task and round.")
 GATE = Re(r"\bDONE gate\b([^.;|]{0,60}?)(?:\b(?:ok|passed|accepted)\b|[\u2713\u2714\u2705])", 'I')
@@ -2054,34 +2054,67 @@ def mode_of(text, description=""):
 
 # one stretch of an agent's work, from its spawn or a message of the leader to its next end
 Turn = namedtuple("Turn", "at mode tasks")
-# `seen` is the last sign of work: its last line, or a message the leader sent it since
+# `seen` is the last sign of work: its last line, or a message about its work the leader sent it since
 Agent = namedtuple("Agent", "kind description log seen tasks turns")
+PLAN_VERDICT = Re(r"\bplan[ _-](?:pass|fail)", 'I')
+# what may stand between the mode a message opens with and the task it is for
+ADDRESS = Re(r"(?:[\s*`_:-]|\b(?:the|tasks?|fix(?:es)?|parts?|commit|code|batch|of|for|in|qc|review|verifier"
+             r"|round \d+)\b)*", 'I')
+# after a task: a sentence about that task, not an address
+TOLD_OF = Re(r"[\s*`]*\b(?:is|are|was|were|has|have|will|waits?|stays?|goes|comes)\b", 'I')
+
+
+def addressed_tasks(text, rows):
+    """The tasks a message that opens with a mode is for: those named right after it, else none."""
+    text = CLOSED_BRACKET.sub(" ", OPENING.match(text)[1])
+    mode, words = MODE.match(text), list(task_words(text, rows))
+    if not mode or not words or not ADDRESS.fullmatch(text[mode.end():words[0][1]]):
+        return []
+    tasks = own_tasks(text[mode.end():], rows)
+    if TOLD_OF.match(text, words[len(tasks) - 1][2]):
+        return tasks[:1] if len(tasks) > 1 else []
+    return tasks
+
+
+def message_turn(at, text, tasks, rows):
+    """The turn a message starts in an agent that has `tasks`, or None when it changes nothing in its work: a verdict on
+    its test plan, or word of other tasks only."""
+    opens = MODE.match(OPENING.match(text)[1])
+    if PLAN_VERDICT.match(opens[0]) if opens else PLAN_VERDICT.search(text):
+        return None
+    named = named_tasks(text, rows)
+    if not opens and named and tasks and not set(named) & set(tasks):
+        return None
+    return Turn(at, mode_of(text), addressed_tasks(text, rows) or tasks)
 
 
 def agents_by_task(transcript, rows):
     """Every developer, verifier and general agent of this session, with the tasks its spawn names."""
     if not rt.isdir(rt.join(transcript[:-6], "subagents")):
         return []
-    sent = {}
+    sent, names = {}, {}
 
     def message(block, at):
+        told = rt.or_dict(block.get("input"))
         if block.get("name") == "SendMessage":
-            told = rt.or_dict(block.get("input"))
-            sent.setdefault(told.get("to"), []).append((at or 0, str(told.get("message") or "")[:600]))
+            sent.setdefault(str(told.get("to")), []).append((at or 0, str(told.get("message") or "")[:600]))
+        elif block.get("name") == "Agent" and told.get("name"):
+            names[block.get("id")] = str(told["name"])
         return False
 
-    report_events(transcript, ['"SendMessage"'], message)
+    report_events(transcript, ['"SendMessage"', '"Agent"'], message)
     found = []
-    for kind, description, log in spawned_agents(transcript):
+    for kind, description, log, spawn in spawned_agents(transcript):
         if role(kind) not in ("developer", "verifier", "reviewer", "qc", "general-purpose"):
             continue
-        brief = agent_brief(log)[:600]
-        tasks = (own_tasks if kind == DEVELOPER else built_tasks)(description, rows) or named_tasks(brief, rows)
-        told = sent.get(basename(log)[len("agent-"):-len(".jsonl")], [])
-        seen = max([rt.getmtime(log) if os.path.exists(log) else 0, *(at for at, _ in told)])
-        began = session_began(log)
-        turns = [Turn(seen if began is None else began, mode_of(brief, description), tasks)]
-        turns += [Turn(at, mode_of(text), built_tasks(text, rows) or tasks) for at, text in told]
+        began, brief = agent_start(log)
+        brief = brief[:600]
+        tasks = ((own_tasks if kind == DEVELOPER else built_tasks)(description, rows)
+                 or addressed_tasks(brief, rows) or named_tasks(brief, rows))
+        told = sent.get(basename(log)[len("agent-"):-len(".jsonl")], []) + sent.get(names.get(spawn, spawn), [])
+        turns = [turn for at, text in sorted(told) for turn in [message_turn(at, text, tasks, rows)] if turn]
+        seen = max([rt.getmtime(log) if os.path.exists(log) else 0, *(turn.at for turn in turns)])
+        turns.insert(0, Turn(seen if began is None else began, mode_of(brief, description), tasks))
         found.append(Agent(kind, description, log, seen, tasks, turns))
     return found
 
@@ -2133,9 +2166,9 @@ def reviewed(task, start, agents, running):
     """Whether an agent of this session verifies `task`, or did since `start`, or a developer works on it.
 
     The round starts with the developer's last sign of work when that is before the gate note, which may come late or
-    say the gate again. A verifier that runs is at work, whatever list it sent meanwhile; one that ended counts when its
-    spawn or a message to it came in this round, so that the end of its run on the parts before a fix is no verdict on
-    the fix."""
+    say the gate again. A verifier that runs is at work on what it was last told of the task, whatever list it sent
+    meanwhile; one that ended counts when its spawn or a message to it came in this round, so that the end of its run
+    on the parts before a fix is no verdict on the fix."""
     start = min(start, max((agent.seen for agent in agents if agent.kind == DEVELOPER and task in agent.tasks),
                            default=start))
     for agent in agents:
@@ -2147,9 +2180,9 @@ def reviewed(task, start, agents, running):
         if kind == "general-purpose" and not (VERIFY.search(agent.description) or REVIEW_WORD.search(agent.description)):
             continue
         late = kind != "verifier" and agent.seen >= start
-        turns = [turn for turn in agent.turns if turn.at >= start] + (agent.turns[-1:] if at_work or late else [])
-        if any(verifies(kind, turn.mode) and (not turn.tasks or task in turn.tasks)
-               for turn in turns):
+        on_it = [turn for turn in agent.turns if not turn.tasks or task in turn.tasks]
+        turns = [turn for turn in on_it if turn.at >= start or late and turn is agent.turns[-1]]
+        if any(verifies(kind, turn.mode) for turn in turns + on_it[-1:] * at_work):
             return True
     return False
 
@@ -2597,8 +2630,8 @@ def final_checks(data, root, transcript, out):
 
 def stop_check(data, out):
     """Stop hook: the leader may not end a turn with agents running and no checkpoint armed, with a task in build
-    without a verifier that prepares its checks, or with heavy work held for a quiet machine; with or without agents, not with a built
-    task that gets no review or one past its time."""
+    without a verifier that prepares its checks, or with heavy work held for a quiet machine; with or without agents,
+    not with a built task that gets no review or one past its time."""
     transcript = str_or(data.get("transcript_path"), "")
     if not transcript.endswith(".jsonl") or not leading_run(data, True):
         return

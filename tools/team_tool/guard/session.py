@@ -675,12 +675,10 @@ def _agent_stopped(log, restarted):
     """An agent whose run ended without its meta saying so: started before the last restart and silent since it (a
     `SendMessage` resume keeps writing the same log), or interrupted."""
     try:
-        with open(log, "rb") as fh:
-            first = fh.readline()
         tail = rt.read_tail(log, 4096).rstrip().split(b"\n")
     except (OSError, ValueError, Fail):
         return False
-    started = _line_time(first)[1]
+    started = agent_start(log)[0] if restarted else None
     if restarted and started is not None and started < restarted:
         latest = None
         for line in reversed(tail):
@@ -702,14 +700,15 @@ class Running:
 
 
 def spawned_agents(transcript):
-    """The type, the description and the transcript of every agent this session spawned, finished ones included."""
+    """The type, the description, the transcript and the ID of the spawning call of every agent this session spawned,
+    finished ones included."""
     folder = join(transcript[:-6], "subagents")
     out = []
     for name in rt.listdir(folder):
         if name.endswith(".meta.json"):
             meta = rt.loads(rt.read_text(join(folder, name)))
             out.append((str_of_or_empty(_field(meta, "agentType")), str_of_or_empty(_field(meta, "description")),
-                        join(folder, name[:-10] + ".jsonl")))
+                        join(folder, name[:-10] + ".jsonl"), str_of_or_empty(_field(meta, "toolUseId"))))
     return out
 
 
@@ -723,14 +722,19 @@ def _content_text(content):
     return "\n".join(text for text in texts if isinstance(text, str))
 
 
-def agent_brief(log):
-    """The brief an agent was spawned with: the first message of its transcript, or ''."""
+def agent_start(log):
+    """When an agent was spawned, or None, and its brief, or '': its transcript's first line of type `user`. The lines
+    before it repeat prompts of the leader's session, each with the time it was sent."""
     try:
         with open(log, "rb") as fh:
-            entry = rt.loads(fh.readline().decode("utf-8"))
+            for line in fh:
+                entry = rt.loads(line.decode("utf-8")) if b'"user"' in line else None
+                if _field(entry, "type") == "user":
+                    return (rt.ts(str_of_or_empty(_field(entry, "timestamp"))),
+                            _content_text(_field(_field(entry, "message"), "content")))
     except (OSError, ValueError, Fail):
-        return ""
-    return _content_text(_field(_field(entry, "message"), "content"))
+        pass
+    return None, ""
 
 
 def running_agents(transcript):

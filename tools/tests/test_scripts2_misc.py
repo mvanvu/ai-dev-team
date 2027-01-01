@@ -218,6 +218,14 @@ class VerdictGate(Case):
             ("no files read", good.replace("| src/a.ts | read |\n", "")),
             ("an open major", self.verdict("passed", tail="[major] src/a.ts:3 \u2014 x\n")),
             ("an open major in a table", self.verdict("passed", tail="| major | src/a.ts:3 | not fixed |\n")),
+            ("the mark in the text", self.verdict("passed", tail="[major] src/a.ts:3 - the label [fixed] is lost\n")),
+            ("a fixed between bars in the text", self.verdict("passed", tail="[major] src/a.ts:3 - a | fixed | b\n")),
+            ("the mark in the text of a cell", self.verdict("passed", tail="| major | the label [fixed] is lost |\n")),
+            ("the mark before the severity", self.verdict("passed", tail="- [fixed] x\n- [major] src/a.ts:3 - x\n")),
+            ("an approval that names the old verdict", self.verdict(
+                "passed", "fix", final="APPROVED T1 (round 1 was CHANGES_REQUESTED)")),
+            ("the same beside an open major", self.verdict(
+                "passed", tail="[major] src/a.ts:3 - x\n", final="**APPROVED T1**, the CHANGES_REQUESTED is settled")),
             ("not run", self.verdict("passed", tail="AC-2 not run: no device\n")),
             ("no verdict", self.verdict("passed", final="")),
             ("an interim list", self.verdict("passed", "fix", final="PARTS T1: 1 fix, 0 testing")),
@@ -225,10 +233,14 @@ class VerdictGate(Case):
             with self.subTest(label):
                 self.assertEqual(self.gate(text)[0], 1)
         for tail in ("[minor] src/a.ts:3 \u2014 x\n", "[major] [fixed] src/a.ts:3 \u2014 x\n",
+                     "- **[major]** [fixed] src/a.ts:3 - x\n", "**[major] [fixed]** src/a.ts:3 - x\n",
+                     "- major [fixed] src/a.ts:3 - x\n", "| major | src/a.ts:3 | `[fixed]` |\n",
                      "| major | src/a.ts:3 | fixed |\n", "CHANGES_REQUESTED T1\n\n- BLOCKED-STEP: none\n"):
             with self.subTest(tail):
                 self.assertEqual(self.gate(self.verdict("passed", tail=tail))[0], 0)
-        self.assertEqual(self.gate(self.verdict("fix", tail="APPROVED T1\n", final="CHANGES_REQUESTED T1"))[0], 0)
+        for final in ("CHANGES_REQUESTED T1", "CHANGES_REQUESTED T1, APPROVED only p0", "BLOCKED T1, was APPROVED"):
+            with self.subTest(final):
+                self.assertEqual(self.gate(self.verdict("fix", tail="APPROVED T1\n", final=final))[0], 0)
 
     def test_a_sign_off_has_no_parts_and_the_old_files_keep_their_forms(self):
         report = "## Rule check\n| a | b |\nAPPROVED\n"
