@@ -1,6 +1,6 @@
 # Routing a request
 
-Read by the leader at a new request, a follow-up, a complaint or a change of scope, before the first step on it. A resume of planned tasks needs only the bullet of an open light-tier or docs-only task.
+Read by the leader at a new request, a follow-up, a complaint or a change of scope, before the first step on it. Every resume reads the **Continue** row, the row of the run's own route and the bullet of an open light-tier or docs-only task (§1).
 
 ## 1. Phases by request type
 | Request | Phases |

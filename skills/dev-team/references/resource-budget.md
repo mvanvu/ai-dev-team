@@ -17,6 +17,7 @@ Each check runs once, by the agent that owns it; later agents read that evidence
   - It starts a command at once while none runs on the machine, else while CPU and RAM (its last peak, else `build_gb`, else 1.5 GB) stay under 90 % (`AI_DEV_TEAM_MAX_LOAD`), in arrival order.
   - It sets the jobs inside the command from the idle CPU threads (`AI_DEV_TEAM_JOBS`, `CARGO_BUILD_JOBS`, `MAKEFLAGS`), low priority, a hard memory cap (free RAM or `heavy_max_gb`; exit 137: report it, never rerun unchanged), the user's CPU cap `heavy_cpu_pct` and a time limit `AI_DEV_TEAM_TIMEOUT` (default 30 min, exit 124), and stops what the command leaves running (`COST-39`).
   - `--status` shows what runs, the load against the gate, why the first waiter waits and the last hour's waits (`COST-34`).
+- Never hold a run back yourself, or ask anyone to, because the machine looks busy or someone measures: queue it (guard). Your own speed figures come from alternating old and new, with the load beside them.
 - **Light**, run directly: one test file, a related run of up to 5 test files, lint or format of the changed files, `curl`, `lightpanda fetch`. In a **compiled stack** (Rust, C/C++, Swift, Kotlin / Gradle, Scala, Java with a build tool, Haskell; not Dart/Flutter) every command that invokes the compiler (build, test, check, clippy, analyze) is heavy, one test file included (`COST-37`).
 
 ## 3. The UI sweep
@@ -34,7 +35,6 @@ Every changed web screen is checked at **every width tier and every theme** the 
 ## 4. Waiting for queued work
 `BASE-14` and `COST-3`, and:
 - `run-heavy.sh` waits for its own start and prints why; a holder from another project is normal: note the wait, never work around the wrapper. Past `AI_DEV_TEAM_LOCK_WAIT` (exit 75) or on a full disk (exit 76; the leader runs `disk --fix`), report to the leader, no retry loop.
-- Never hold a run back yourself, or ask anyone to, because the machine looks busy or someone measures: queue it (guard). Your own speed figures come from alternating old and new, with the load beside them.
 - **Shared limits on a shared stack** (rate limiters, quotas, one-time tokens): use the test stack's reset (a test-only route or command); without one, verifiers that hit the same limited endpoint run one after the other. A 429 seen during a check is the environment, not a defect.
 
 ## 5. Feature sign-off

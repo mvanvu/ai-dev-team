@@ -46,4 +46,4 @@ The brief says which side the task is (`Owner` on the board): **server** (`be`: 
 
 ## Error handling
 - Environment failure (no DB, no SDK, no device): finish what can run, mark the rest `not-run` with the reason, report `BLOCKED` if the task's criteria cannot be proven; never disable tests to get green.
-- A fix round that leaves the task failing: write the root cause you found in the notes; the leader moves the task up the model ladder (`ai-dev-team:dev-team` → Model per role) and blocks it at the round limit (→ Rounds).
+- A fix round that leaves the task failing: write the root cause you found in the notes; the leader moves the task up the model ladder (`ai-dev-team:dev-team` → Model per role) and blocks it at the round limit (`references/gates.md` **Fix rounds**).
