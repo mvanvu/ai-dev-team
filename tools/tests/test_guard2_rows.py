@@ -544,6 +544,19 @@ class CloseRowTests(GuardCase):
             with self.subTest(file=file):
                 self.assertEqual((file in old, file in left), (closes, not closes), "%s: %s" % (file, out))
 
+    @unittest.skipIf(os.name == "nt", "needs a Unix shell and file modes")
+    def test_the_file_of_a_verifier_group_goes_with_its_task(self):
+        boards = [("02_tasks.md", RUN.replace("\n\n##", "\n| F1-web | x | todo |\n\n##"), 5), ("02_tasks-fix.md", FIX, 600)]
+        files = ["05_verify_F1-api.md", "05_verify_F1-web.md", "05_verify_F10-api.md", "05_verify_R1-api.md",
+                 "05_sign-off.md", "05_review_F1-api.md"]
+        state, ws, _ = real_ws("test-verify-name", boards, ["F1", "R1"], files)
+        code, out = close_cmd(state, "02_tasks.md")
+        self.assertEqual(code, 0, out)
+        left, old = tree(ws), archived(state)
+        for file, closes in zip(files, [True, False, False, False, False, False]):
+            with self.subTest(file=file):
+                self.assertEqual((file in old, file in left), (closes, not closes), "%s: %s" % (file, out))
+
 
 if __name__ == "__main__":
     unittest.main()

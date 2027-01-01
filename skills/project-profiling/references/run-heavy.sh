@@ -834,7 +834,7 @@ if disk_low; then
   while disk_low; do
     if [ $(( $(date +%s) - disk_start )) -ge "$disk_wait_s" ]; then
       echo "run-heavy: disk still under ${disk_min} GB free, not started: $(cut_to 120 "$shown" " ...")" >&2
-      echo "run-heavy: report BLOCKED (qc: QC_BLOCKED) with reason \`disk\` and delete nothing yourself (COST-22)" >&2
+      echo "run-heavy: report BLOCKED with reason \`disk\` and delete nothing yourself (COST-22)" >&2
       exit 76
     fi
     sleep 10

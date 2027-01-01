@@ -464,9 +464,9 @@ def given_command(reason):
 
 
 def task_files(id_):
-    """The notes, review, qc report, test output and base a task leaves in a workspace."""
+    """The notes, verdicts, test output and base a task leaves in a workspace."""
     return [f.replace("ID", id_) for f in (
-        "04_dev_ID.md", "05_review_ID.md", "05_qc_ID-r2.md", "qa-artifacts/ID/test.log", "qa-artifacts/ID-qc/shot.txt",
+        "04_dev_ID.md", "05_verify_ID.md", "05_review_ID.md", "05_qc_ID-r2.md", "qa-artifacts/ID/test.log", "qa-artifacts/ID-qc/shot.txt",
         ".task-base/ID")]
 
 
@@ -776,11 +776,13 @@ def wait_near(random, run, turn, end):
 
 DEV = "ai-dev-team:developer"
 QC = "ai-dev-team:qc"
+VERIFIER = "ai-dev-team:verifier"
 BUILT = "| T1 | list | in progress | 0 |\n| T2 | form | todo | 0 |\n| T1-b | x | todo | 0 |\n"
 
 
 def turn_end(sid, rows, notes, agents, extra):
-    """`agents` are (kind, description, brief, running) and, for one that ended earlier, the minutes since then;
+    """`agents` are (kind, description, brief, running) and, when they are not now, the minutes since its
+    last sign of work and since its spawn;
     `began` in `extra` is how many minutes ago the session began."""
     root, tr, lead = batch_run(sid, "%s\n## Notes\n%s\n" % (rows, notes))
     write(os.path.join(root, ".ai-dev-team/local.md"), "max_agents: 5\nmax_verifiers: 4\n")
@@ -789,15 +791,16 @@ def turn_end(sid, rows, notes, agents, extra):
     size = extra.get("size")
     size = size if isinstance(size, int) else 40
     write(tr, first_prompt(extra.get("began", 360)) + skill_load() + armed + usage(size))
-    for i, (kind, description, brief, running, *ended) in enumerate(agents):
+    for i, (kind, description, brief, running, *ages) in enumerate(agents):
         file = os.path.join(os.path.dirname(tr), "lead/subagents/agent-a%d" % i)
         meta = {"agentType": kind, "description": description, "requestShape": "background"}
         if not running:
             meta["finished"] = True
         write(file + ".meta.json", jdump(meta))
-        write(file + ".jsonl", jline({"type": "user", "timestamp": iso(time.time()), "message": {"content": brief}}))
-        if ended:
-            os.utime(file + ".jsonl", (time.time() - ended[0] * 60,) * 2)
+        write(file + ".jsonl", jline({"type": "user", "timestamp": iso(
+            time.time() - (ages[-1] * 60 if ages else 0)), "message": {"content": brief}}))
+        if ages:
+            os.utime(file + ".jsonl", (time.time() - ages[0] * 60,) * 2)
     stop = {"hook_event_name": "Stop", "last_assistant_message": "T1 builds."}
     try:
         os.remove(os.path.join(tempfile.gettempdir(), "ai-dev-team-final-" + sid))
@@ -820,10 +823,10 @@ def notice_line(task, status):
 
 
 def starts(who):
-    """What the guard says of a reviewer spawn, a new Workflow run and a resumed one of `who`."""
+    """What the guard says of a verifier spawn, a new Workflow run and a resumed one of `who`."""
     def workflow(run):
         return {"tool_name": "Workflow", "tool_input": {"script": "x", "resumeFromRunId": run}}
 
     spawn = {"tool_name": "Agent", "tool_input": {
-        "subagent_type": "ai-dev-team:reviewer", "model": "sonnet", "description": "Review T9", "prompt": "x"}}
+        "subagent_type": "ai-dev-team:verifier", "model": "sonnet", "description": "Verify T9", "prompt": "x"}}
     return [hook_reason(with_(who, tool)) for tool in (spawn, workflow(""), workflow("wf_1"))]

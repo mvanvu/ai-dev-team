@@ -701,16 +701,15 @@ class Running:
         self.log = log
 
 
-def spawned_agents(transcript, kind):
-    """The description and the transcript of every agent of type `kind` this session spawned, finished ones
-    included."""
+def spawned_agents(transcript):
+    """The type, the description and the transcript of every agent this session spawned, finished ones included."""
     folder = join(transcript[:-6], "subagents")
     out = []
     for name in rt.listdir(folder):
         if name.endswith(".meta.json"):
             meta = rt.loads(rt.read_text(join(folder, name)))
-            if _field(meta, "agentType") == kind:
-                out.append((str_of_or_empty(meta.get("description")), join(folder, name[:-10] + ".jsonl")))
+            out.append((str_of_or_empty(_field(meta, "agentType")), str_of_or_empty(_field(meta, "description")),
+                        join(folder, name[:-10] + ".jsonl")))
     return out
 
 
@@ -1234,9 +1233,9 @@ def handoff_nudge(data, transcript, out):
 
 # what a leader that may start nothing new does first
 RESUME_AGENTS = (
-    "SendMessage is not refused, so resume the agent it already has: its developer for the fix round, its reviewer or "
-    "qc for the verdict, its prepared qc for `QC T<id>`. Not one that returned `HANDOVER` or is itself past its "
-    "hand-over point (COST-16; flagged by "
+    "SendMessage is not refused, so resume the agent it already has: its developer for the fix round, its verifier "
+    "for `Verify T<id>` or `Re-check T<id>`. Not one that returned `HANDOVER` or is itself past its hand-over point "
+    "(COST-16; flagged by "
     "`\"{bin}/rule-checks.sh\" agent-context \"{root}\" 1440`)."
 )
 DRAIN_REASON = (

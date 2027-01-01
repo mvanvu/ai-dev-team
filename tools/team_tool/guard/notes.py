@@ -87,8 +87,8 @@ def language_texts(roots):
     return out
 
 
-# developer, review and QC notes; never a board, spec, decision or memory file
-ROLE_NOTE = Re(r"(?:04_dev_|05_|(?:\d\d_)?(?:review|qc)[_.-])[^/]*\.md$")
+# developer and verifier notes; never a board, spec, decision or memory file
+ROLE_NOTE = Re(r"(?:04_dev_|05_|(?:\d\d_)?(?:verify|review|qc)[_.-])[^/]*\.md$")
 
 
 def is_role_note(path):

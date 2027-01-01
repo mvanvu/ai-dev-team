@@ -285,7 +285,7 @@ class ContextLimitTest(gs.GuardCase):
 
     def test_an_agent_is_refused_once_before_the_compact_limit(self):
         tmp, lead, refused = self.sized_refusal("test-limit")
-        for name, kind in (("d1", DEV), ("r1", "ai-dev-team:reviewer"), ("q1", QC), ("n1", None),
+        for name, kind in (("d1", DEV), ("r1", "ai-dev-team:reviewer"), ("v1", gs.VERIFIER), ("q1", QC), ("n1", None),
                            ("p1", "web-developer")):
             with self.subTest(kind=kind):
                 self.assertEqual(refused(name, kind, 320), "")
@@ -541,7 +541,7 @@ class QcBesideBuildTest(gs.GuardCase):
         def asked(label, notes, agents):
             got = gs.turn_end("test-prep", BUILT, notes, agents, {})
             self.assertTrue("COST-19" in got and "Phase 4 step 1" in got, f"{label}: {got}")
-            self.assertTrue("slot: <reason>" in got and "no checkpoint" not in got, f"{label}: {got}")
+            self.assertTrue("no prepare: <reason>" in got and "no checkpoint" not in got, f"{label}: {got}")
             return got
 
         self.assertIn("T1 is being built and has", asked("no qc", "", [build]))
@@ -561,7 +561,7 @@ class QcBesideBuildTest(gs.GuardCase):
         asked("a suffix after the ID", "", [(DEV, "T1-resume", "Implement T1", True)])
         both = asked("two tasks", "", [build, (DEV, "Implement T2", "x", True)])
         self.assertIn("T1, T2 are being built and have", both)
-        self.assertIn("Prepare QC T1", both)
+        self.assertIn("Prepare T1", both)
 
         def passes(label, rows, notes, agents, extra):
             with self.subTest(label):
@@ -674,6 +674,35 @@ class QcBesideBuildTest(gs.GuardCase):
         agent("agent-c.meta.json", gs.jdump({"agentType": QC, "description": 5}))
         agent("agent-d.meta.json", dev("T1-b"))
         self.assertIn("no checkpoint", stop(), "a doubtful qc never lifts the checkpoint rule")
+
+    def test_a_verifier_edits_no_project_file_while_another_agent_works(self):
+        root, tr, lead = gs.batch_run("test-verifier-write", BUILT)
+        folder = os.path.join(os.path.dirname(tr), "lead/subagents")
+
+        def running(**kinds):
+            for name in os.listdir(folder) if os.path.isdir(folder) else []:
+                os.remove(os.path.join(folder, name))
+            for name, kind in kinds.items():
+                meta = {"agentType": kind, "description": "x T1", "requestShape": "background"}
+                gs.write(os.path.join(folder, f"agent-{name}.meta.json"), gs.jdump(meta))
+
+        def refused(path, kind):
+            who = gs.with_(lead, {"agent_id": "v1", "agent_type": kind})
+            return gs.hook_reason(gs.with_(who, gs.write_call(os.path.join(root, path))))
+
+        spec, harness = "e2e/list.spec.ts", ".ai-dev-team/workspace/qa-artifacts/T1/x.ts"
+        for kind in (gs.VERIFIER, "verifier", QC):
+            for other in (DEV, "ai-dev-team:reviewer", gs.VERIFIER, "verifier"):
+                with self.subTest(kind=kind, other=other):
+                    running(v1=kind, o1=other)
+                    self.assertIn("BASE-50", refused(spec, kind))
+                    self.assertNotIn("BASE-50", refused(harness, kind))
+            running(v1=kind)
+            self.assertNotIn("BASE-50", refused(spec, kind), "itself is no other agent")
+        running(v1=gs.VERIFIER, o1=DEV)
+        self.assertNotIn("BASE-50", refused("src/a.ts", DEV))
+        message = {"tool_name": "SendMessage", "tool_input": {"to": "o1", "message": "Fix T1: the parts marked fix"}}
+        self.assertEqual(gs.hook_reason(gs.with_(lead, message)), "", "a developer goes on while the verifier tests")
 
 
 class WorkflowRunTest(gs.GuardCase):
