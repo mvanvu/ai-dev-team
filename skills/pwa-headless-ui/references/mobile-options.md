@@ -24,7 +24,7 @@ The leader asks one question (header `Mobile`; the options of the table above, F
 - Connectivity: `connectivity.md` §8.
 - Native feel: platform-adaptive widgets (Cupertino page transitions on iOS, predictive back on Android), `HapticFeedback`, `ListView.builder`/slivers for long lists, safe areas via `SafeArea`/`MediaQuery.padding`.
 - Compact layout: `compact-layout.md` §6.
-- Tests: `flutter test` for widget/unit tests, `integration_test` for flows. Verify with `flutter analyze`, `flutter test`, `flutter build apk --debug` (and `flutter build ios --no-codesign` on macOS).
+- Tests: `flutter test` for widget/unit tests, `integration_test` for flows. Verify with `flutter analyze`, `flutter test`, `flutter build apk --debug` (and `flutter build ios --no-codesign` on macOS), each through `$TEAM_BIN/run-heavy.sh` (`COST-1`).
 - API contracts come from the plan exactly as for the web client.
 
 ### 2. Capacitor

@@ -206,10 +206,9 @@ class RunHeavy(HeavyCase):
             return self.heavy(line.split(" "), PATH=path)
 
         for line in [
-            "flutter test test/a_test.dart",
-            "flutter test --no-pub -j 2 -r expanded test/a_test.dart test/b_test.dart test/c_test.dart"
-            " test/d_test.dart test/e_test.dart",
             "dart test test/a_test.dart",
+            "dart test -j 2 -r expanded test/a_test.dart test/b_test.dart test/c_test.dart"
+            " test/d_test.dart test/e_test.dart",
             "npx vitest run --maxWorkers=8 test/a.test.ts",
             "npx --no-install jest test/a.test.ts -t adds",
             "pnpm exec vitest run test/a.test.ts",
@@ -217,7 +216,7 @@ class RunHeavy(HeavyCase):
             "pytest -q test/test_a.py::test_one",
             "vendor/bin/phpunit --filter adds test/ATest.php",
             "node --test test/a.test.ts",
-            "flutter test --reporter expanded --name adds --plain-name adds --update-goldens -j4 --timeout=2x"
+            "dart test --reporter expanded --name adds --plain-name adds -n adds -j4 --timeout=2x"
             " test/a_test.dart",
             "npx jest --runInBand --ci --config jest.unit.js test/a.test.ts",
             "pytest -x -k one --tb=short -n 2 test/test_a.py",
@@ -229,13 +228,15 @@ class RunHeavy(HeavyCase):
                 self.assertIn("held=no", out_of(out), "a heavy command inside it still queues")
                 self.assertNotIn("nice=0", out_of(out), "low priority")
         for line in [
-            "flutter test",
-            "flutter test test",
-            "flutter test test/a_test.dart test",
-            "flutter test test/a_test.dart test/b_test.dart test/c_test.dart test/d_test.dart test/e_test.dart"
+            "flutter test test/a_test.dart",
+            "flutter test --no-pub test/a_test.dart test/b_test.dart",
+            "dart test",
+            "dart test test",
+            "dart test test/a_test.dart test",
+            "dart test test/a_test.dart test/b_test.dart test/c_test.dart test/d_test.dart test/e_test.dart"
             " test/f_test.dart",
-            "flutter test integration_test/app_test.dart",
-            "flutter test -d linux test/a_test.dart",
+            "dart test integration_test/app_test.dart",
+            "dart test -d linux test/a_test.dart",
             "flutter build apk",
             "npx vitest run login",
             "npx vitest run test/a.test.ts login",
@@ -264,7 +265,7 @@ class RunHeavy(HeavyCase):
             "pytest --count=500 test/test_a.py",
             "pytest test/test_page.py",
             "pytest test/ui/test_b.py",
-            "flutter test --platform=chrome test/a_test.dart",
+            "dart test --platform=chrome test/a_test.dart",
         ]:
             with self.subTest(line):
                 self.assertEqual(run(line).returncode, 75, "must queue: " + line)
@@ -285,9 +286,9 @@ class RunHeavy(HeavyCase):
                 self.assertEqual(run(line).returncode, 3, "a plain %s: %s" % (config, line))
                 os.remove(file)
         fake_proc(self.proc, total=10, used=6.5)
-        self.assertEqual(run("flutter test test/a_test.dart").returncode, 75, "6.5 + 1.5 the holder may take + 1.5 GB")
+        self.assertEqual(run("dart test test/a_test.dart").returncode, 75, "6.5 + 1.5 the holder may take + 1.5 GB")
         fake_proc(self.proc, total=10, used=5.5)
-        self.assertEqual(run("flutter test test/a_test.dart").returncode, 3, "fits under 9 GB")
+        self.assertEqual(run("dart test test/a_test.dart").returncode, 3, "fits under 9 GB")
 
     def test_run_heavy_logs_waits_and_status_raises_the_alarm(self):
         log = self.log
@@ -800,6 +801,27 @@ class RunHeavyLoad(HeavyCase):
         self.waits("CPU 9", AI_DEV_TEAM_MAX_LOAD="94", **gap)
         share[0] = 80
         self.started("second")
+
+    def test_run_heavy_queues_a_one_file_flutter_run_with_the_small_ram_need(self):
+        put(os.path.join(self.t, "test/a_test.dart"), "x\n")
+        bin_dir = os.path.join(self.t, "bin")
+        stub(bin_dir, "flutter", 'exec sh -c "$UNTIL_STOPPED" flutter "$STOP_DIR"')
+        stub(bin_dir, "dart", "exit 3")
+        env = {"PATH": "%s:%s" % (bin_dir, os.environ["PATH"]), "AI_DEV_TEAM_START_GAP": "1"}
+        share = self.cpu([95])
+        self.run_as("alone", AI_DEV_TEAM_START_GAP="1")
+        self.started("alone")
+        put(os.path.join(self.t, ".ai-dev-team/local.md"), "build_gb: 8\n")
+        test = ["test", "test/a_test.dart"]
+        flutter = self.spawn(["flutter"] + test, UNTIL_STOPPED=UNTIL_STOPPED, STOP_DIR=self.t, **env)
+        self.waits("CPU 9", **env)
+        dart = self.heavy(["dart"] + test, AI_DEV_TEAM_LOCK_WAIT="0", **env)
+        self.assertEqual(dart.returncode, 3, "dart stays in the fast lane: " + err_of(dart))
+        share[0] = 10
+        small = r"(?m)^slot \d+/\d+: flutter test test/a_test\.dart .* needs 1536 MB\]$"
+        wait_until("it starts with the small need, not build_gb", lambda: re.search(small, self.status(**env)))
+        put(os.path.join(self.t, "stop"), "")
+        self.assertEqual(flutter.wait(timeout=90), 0)
 
     def test_run_heavy_counts_iowait_as_idle(self):
         self.cpu([40])

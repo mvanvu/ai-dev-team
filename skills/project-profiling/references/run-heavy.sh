@@ -21,7 +21,8 @@
 # Fast lane: a known test runner naming 1-5 test files (fast_lane below) starts at once and takes no slot, under the
 # same limits and clean-up, unless the RAM rule above refuses it (at most 1.5 GB until a run is recorded) or CPU
 # threads / 2 such runs are live. Compiled stacks, e2e and browser runs, shell strings, scripts and any option not
-# listed there queue.
+# listed there queue. So does every `flutter test`; one naming 1-5 such files only keeps the smaller RAM need (at
+# most 1.5 GB until a run is recorded).
 # Queue: arrival order; a caller that got exit 75 keeps its place when the same command reruns within 5 minutes.
 #        A waiter held back only by its own RAM need or its own AI_DEV_TEAM_SLOTS is passed by later callers that fit
 #        until it has waited AI_DEV_TEAM_AGED s; from then on nobody passes it and the running commands drain for it.
@@ -295,6 +296,7 @@ fast_lane() {
       [ "$1" = test ] || return 1
       shift
       valued="-j --concurrency -r --reporter --file-reporter --name --plain-name -N -t --tags -x --exclude-tags --timeout --test-randomize-ordering-seed"
+      [ "$prog" = dart ] || queues=1
       [ "$prog" = dart ] && valued="$valued -n" || valued="$valued --dart-define --dart-define-from-file --coverage-path"
       flags="--no-pub --pub --update-goldens --coverage --branch-coverage --fail-fast --run-skipped --color --no-color -v --verbose --offline --test-assets --no-test-assets --track-widget-creation --no-track-widget-creation --ignore-timeouts --chain-stack-traces" ;;
     vitest)
@@ -973,6 +975,7 @@ conclude() {
 }
 
 small=0
+queues=0
 if fast_lane "$@"; then
   small=1
   # One small test run needs less than a build of the project.
@@ -981,7 +984,7 @@ fi
 proven_mb=$(recorded_need)
 need_mb=${proven_mb% *}
 proven_mb=${proven_mb#* }
-if [ "$small" -eq 1 ] && fast_room; then
+if [ "$small" -eq 1 ] && [ "$queues" -eq 0 ] && fast_room; then
   start=$(date +%s)
   got_at=$start
   lane=fast

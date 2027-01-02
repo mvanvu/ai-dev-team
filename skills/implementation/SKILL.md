@@ -41,7 +41,7 @@ Before the first line of code, write `## Failure cases` in the notes: every case
 Where a test is impractical (pure styling, config), state why in the notes and verify another way (build, screenshot, manual command).
 
 ## Running commands
-- Heavy commands run through the profile's wrapped commands (`$TEAM_BIN/run-heavy.sh <cmd>`); a single test file and small related runs directly (`COST-1`, `ai-dev-team:dev-team` → `references/resource-budget.md` §2). Related runs name test files, never whole test directories.
+- Heavy commands run through the profile's wrapped commands (`$TEAM_BIN/run-heavy.sh <cmd>`); a single test file and small related runs directly unless §2 names the runner heavy (`COST-1`, `ai-dev-team:dev-team` → `references/resource-budget.md` §2). Related runs name test files, never whole test directories.
 - Paste the trimmed output of the final test/lint/build runs into the notes; the verifier relies on it (`COST-16`).
 
 ## While coding

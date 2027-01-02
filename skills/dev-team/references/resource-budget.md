@@ -13,12 +13,12 @@ Each check runs once, by the agent that owns it; later agents read that evidence
 | verifier (sign-off) | full suite once | cross-task flows, plus one sweep over every screen the feature touched (§5) |
 
 ## 2. Heavy commands and browsers
-- **Heavy**: test suites, test runs over more than ~5 test files or with workers, whole-project type-check or static analysis, builds, e2e runs, agent-written harnesses, fuzzers and mutation loops, dependency audits, native builds and every Playwright / Chromium / WebKit launch go through `$TEAM_BIN/run-heavy.sh` (`COST-1`).
+- **Heavy**: test suites, every `flutter test`, test runs over ~5 test files or with workers, whole-project type-check or analysis, builds, e2e runs, agent-written harnesses, fuzzers and mutation loops, dependency audits, native builds and every Playwright / Chromium / WebKit launch go through `$TEAM_BIN/run-heavy.sh` (`COST-1`).
   - It starts a command at once while none runs on the machine, else while CPU and RAM (its last peak, else `build_gb`, else 1.5 GB) stay under 90 % (`AI_DEV_TEAM_MAX_LOAD`), in arrival order.
-  - It sets the jobs inside the command from the idle CPU threads (`AI_DEV_TEAM_JOBS`, `CARGO_BUILD_JOBS`, `MAKEFLAGS`), low priority, a hard memory cap (free RAM or `heavy_max_gb`; exit 137: report it, never rerun unchanged), the user's CPU cap `heavy_cpu_pct` and a time limit `AI_DEV_TEAM_TIMEOUT` (default 30 min, exit 124), and stops what the command leaves running (`COST-39`).
+  - It sets the command's jobs from idle CPU threads (`AI_DEV_TEAM_JOBS`, `CARGO_BUILD_JOBS`, `MAKEFLAGS`), low priority, a hard memory cap (free RAM or `heavy_max_gb`; exit 137: report it, never rerun unchanged), the user's CPU cap `heavy_cpu_pct` and a time limit `AI_DEV_TEAM_TIMEOUT` (default 30 min, exit 124), and stops what the command leaves running (`COST-39`).
   - `--status` shows what runs, the load against the gate, why the first waiter waits and the last hour's waits (`COST-34`).
 - Never hold a run back yourself, or ask anyone to, because the machine looks busy or someone measures: queue it (guard). Your own speed figures come from alternating old and new, with the load beside them.
-- **Light**, run directly: one test file, a related run of up to 5 test files without workers, lint or format of the changed files, `curl`, `lightpanda fetch`. In a **compiled stack** (Rust, C/C++, Swift, Kotlin / Gradle, Scala, Java with a build tool, Haskell; not Dart/Flutter) every command that invokes the compiler (build, test, check, clippy, analyze) is heavy, one test file included (`COST-37`).
+- **Light**, run directly: one test file or a related run of up to 5 without workers (never `flutter test`), lint or format of changed files, `curl`, `lightpanda fetch`. In a **compiled stack** (Rust, C/C++, Swift, Kotlin / Gradle, Scala, Java with a build tool, Haskell; not Dart/Flutter) every command that invokes the compiler (build, test, check, clippy, analyze) is heavy, one test file included (`COST-37`).
 
 ## 3. The UI sweep
 Every changed web screen is checked at **every width tier and every theme** the app ships.
