@@ -1,6 +1,6 @@
 # Finished batches
 
-- 2027-01-02 — Flutter test runs wait at the load gate, a light start names what to read (T50 d1265b4, T51 1e19404; no version bump before the push; workspace still in place)
+- 2027-01-02 — Flutter test runs wait at the load gate, a light start names what to read (T50 d1265b4, T51 1e19404, version 1.0.119; workspace still in place)
   Decisions in force: D39 amended, every `flutter test` queues at the CPU and RAM gate, `dart test` and the other runners keep the fast lane; light-start prints pointers only, never rule text, at most about 1,500 bytes. A hand-off by `/clear` in place of the restart was proposed and dropped by the user.
   Measured before, in one real run of 11 hours: about 79 % of the flutter test calls started directly, up to 8 at once; leaders stood at about 150k tokens when their first agents started; about 140 min of draining with slots emptying.
   To measure on the next run: the leader's tokens at its first brief, test calls running at once, the drain time. Held back until then: one or two spawns for a draining leader, built rows only.

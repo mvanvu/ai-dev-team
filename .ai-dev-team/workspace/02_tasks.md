@@ -151,3 +151,4 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 - 18:06 verdict gate T50: ✓ APPROVED round 1, committed as d1265b4; T50 done, whole suite runs with T51
 - 18:16 T51 round 1 DONE, DONE gate ok (26 tests, check_plugin ok); re-check by the same verifier; the whole suite runs beside it
 - 18:30 verdict gate T51: ✓ APPROVED round 1, 1 new minor left (a bare brief name shared by tasks takes the newest file); committed as 1e19404, done. Whole suite: 564 tests, one red under full CPU load (test_run_heavy_counts_iowait_as_idle), its file green alone, 37 of 37; 1 file of 41. Push not asked yet
+- 18:41 pushed by the user's order as 1.0.119; the other local session is told
