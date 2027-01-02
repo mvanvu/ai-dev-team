@@ -53,10 +53,12 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 | T49 | Take the skip of passed tests out | be | tools/tool.py, tools/team_tool/test_once.py, test_store.py, dart_inputs.py, test_report.py, tools/tests/test_scripts_once.py | T42 | BASE-20 | done | 0 | 0 |
 | T50 | Flutter test runs of any size wait at the load gate of run-heavy.sh: no fast lane for flutter, heavy in the rule text | be | skills/project-profiling/references/run-heavy.sh, skills/dev-team/references/resource-budget.md, tools/tests/test_scripts2_heavy.py, other texts that call such a run light | - | the repository CLAUDE.md | done | 1 | 0 |
 | T51 | light-start names what to read before the first brief: files with line ranges and the brief files of the open rows | be | tools/team_tool/snippets/start.py, tools/tests/test_scripts_start.py, skills/dev-team/references/hand-off.md | - | the repository CLAUDE.md | done | 1 | 0 |
+| T52 | An agent past its hand-over point lets its running commands end before HANDOVER: guard text, a refused TaskStop, rule text | be | tools/team_tool/guard/rules.py, hooks/hooks.json, tools/tests/test_guard3_context.py, skills/dev-team/references/resource-budget.md, agents/{developer,verifier}.md, .claude/CLAUDE.md, README.md | - | the repository CLAUDE.md | done | 1 | 0 |
+| T53 | The queue of run-heavy.sh shares starts between working directories; the joined check runs once, after the last open branch is in | be | skills/project-profiling/references/run-heavy.sh, tools/tests/test_scripts2_heavy.py; after T52: skills/dev-team/references/{resource-budget,worktrees}.md | - | the repository CLAUDE.md | done | 1 | 0 |
 | POLISH-guard | Leftovers of the run in the guard and the scripts | be | tools/team_tool/guard/**, tools/team_tool/snippets/**, tools/tests/test_guard*.py, tools/tests/test_scripts_{board,start}*.py, skills/project-profiling/references/rule-checks.sh, hooks/hooks.json (description) | T41, T47 | COST-31 | done | 0 | 1 |
 
 ## Notes
-- log: 395 earlier notes in 02_tasks-log.md (finished work, superseded resume and eta notes; read it only for the ETA basis or a question about past work)
+- log: 412 earlier notes in 02_tasks-log.md (finished work, superseded resume and eta notes; read it only for the ETA basis or a question about past work)
 - 22:50 held for user: the credential matter of D12 (D12)
 - 05:58 phase0: paths ✓ · upstream ✓ (fetched, 3 ahead, not pushed) · plugin ✓ (1.0.106 current) · stack n-a · caps 3 developers, 4 verifiers, 2 slots (8 threads, 11 GB available, 77 GB disk) · no profile (the plugin itself, commands in .claude/CLAUDE.md)
 - 05:58 held for user: the push of 1.0.107 (three local commits); one account needs /login
@@ -102,7 +104,6 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 - 15:18 T42 proof run started by the leader in two parts, logs in qa-artifacts/T42/r4
 - 15:19 T42 round 4 complete, first half of the proof run green (21 tests, no false skip), committed on task/t42b as 55bee9e; re-check by the same verifier, opus, verifiers 1/4
 - 15:23 verdict gate T42: ✓ — CHANGES_REQUESTED after round 4 with a major that can hide a red test: blocked (gates item 11), see D52
-- 15:23 T49 single-verifier: removal without new logic, one verifier on the diff
 - 15:23 (taken over, all done) handed over: hand-off on rainy-Lenovo-IdeaPad-S145-15IWL, leader past 250k. presence: here. No agent, no background run. All project files are committed on master (e82ab6f), nothing pushed; only team files are uncommitted.
   Run: T39, T40, T41, T43 to T47 and POLISH-guard done and merged (T45 built nothing, D51). T42 blocked (D52), its queue lines are in master. Open: T48 and T49, both planned, disjoint, both start in the first turn.
   T48: developer, opus, medium, brief-T48.md; worktree /tmp/claude-1000/s/232240066088/scratchpad/wt-t48, branch task/t48, at master; if it is gone: git worktree prune and a new one. T49: developer, sonnet, low, brief-T49.md, own new worktree from master. Keep their single-verifier notes as they stand.
@@ -113,22 +114,6 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
   Closed by the user, not to be raised again: the key of D50. Nothing waits on the user; that T42 is taken out was told at the hand-off.
   Rulings: wording checks judge one sentence by itself; checks decide by agents and states. Local commits approved, push not.
 - 15:24 phase0: light start · paths ✓ · upstream ✓ (30 ahead, not behind, not pushed) · plugin ✓ (1.0.117) · stack n-a · caps 3 developers, 4 verifiers (8 threads, 14 GB available, 92 GB disk) · TEAM_BIN /home/rainy/.local/state/ai-dev-team/accounts/mvanvu/plugins/cache/mvanvu/ai-dev-team/1.0.117/skills/project-profiling/references
-- 15:24 parallel: T48 ∥ T49 — files disjoint, each in its own worktree
-- 15:24 T48 spawn: developer, model opus (rule text and a pool runner that must lose no test), effort medium, dev 2/3, verifiers 0/4, disk 92G
-- 15:24 T49 spawn: developer, model sonnet, effort low, worktree /tmp/claude-1000/s/173387897433/scratchpad/wt-t49, branch task/t49
-- 15:45 checkpoint: T48 (20 min, nothing written) and T49 (16 min, edits done) stood idle with no command running; both pinged. No sign of life from T48 at the next look: stop it and brief a fresh one
-- 15:53 T48 and T49: no step after the ping either (28 and 24 min idle), both stopped; cause unknown, no command of theirs was running, machine idle. Fresh developers, same models: T48 from the start (nothing was written), T49 from its notes and its worktree edits
-- 15:55 T48 files widened: the test (parallel) line of skills/project-profiling/SKILL.md, which contradicts P2 (BASE-32); T49 does not touch it
-- 15:57 T49 DONE, DONE gate ok, committed on task/t49 as d4dcd58
-- 15:57 T49 spawn: verifier (general-purpose, D48), model sonnet, effort low, dev 1/3, verifiers 1/4, disk 92G
-- 15:59 T49 verifier: APPROVED, no finding. Merged into master (d4dcd58), check_plugin ok there; worktree, branch and the ~/.cache/ai-dev-team/tests folder of the removed command are gone. Verdict gate: only the Parts table was missing, sent back for that; the row is done when the gate is ok
-- 15:59 T48 brings master (d4dcd58) in before its DONE or the leader does it at the merge; files disjoint
-- 15:59 verdict gate T49: ✓ — done
-- 16:15 T48 hung inside a turn after its last command (16:06), no command running, messages not taken: a stalled model call, most likely the cause at 15:25 too. Cure: TaskStop, then SendMessage to the same agent, which keeps its context. Its suite run in the worktree: 572 tests, 173 s, ok
-- 16:17 T48 DONE, DONE gate ok, leader read the whole diff (the stopped turn was unreviewed by the safety check; nothing suspicious). Two one-line texts by the leader: README test command, BASE-14 "work on or end the turn" (conflict with COST-26). Committed on task/t48 with master merged in
-- 16:17 T48 spawn: verifier (general-purpose, D48), model opus (a runner that must lose no test, rule texts), effort medium, dev 0/3, verifiers 1/4, disk 92G; the whole suite runs beside it on the same commit
-- 16:20 whole suite on a1363c9 (T48 with master), three parts side by side: 344 + 120 + 81 = 545 tests, all green, 1 skipped (as before); collected count 545. test_accounts2_launcher.py leaves a python3 process behind, which the runner stops
-- 16:23 verdict gate T48: ✓ — CHANGES_REQUESTED, 1 major (a stopped run leaves test processes), 5 minors
 - 16:23 T48 round 1: fresh developer, model opus (process clean-up; the first one stands at 218k), effort medium, dev 1/3, verifiers 0/4, disk 92G; all six findings in one request
 - 16:36 T48 round 1 DONE, DONE gate ok, committed on task/t48 as 0ff3a30; re-check by the same verifier, opus, verifiers 1/4; the whole suite runs beside it in three parts
 - 16:39 whole suite on 0ff3a30, three parts side by side: 352 + 120 + 81 = 553 tests, all green, 1 skipped; longest part 2.6 min or less
@@ -152,3 +137,21 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 - 18:16 T51 round 1 DONE, DONE gate ok (26 tests, check_plugin ok); re-check by the same verifier; the whole suite runs beside it
 - 18:30 verdict gate T51: ✓ APPROVED round 1, 1 new minor left (a bare brief name shared by tasks takes the newest file); committed as 1e19404, done. Whole suite: 564 tests, one red under full CPU load (test_run_heavy_counts_iowait_as_idle), its file green alone, 37 of 37; 1 file of 41. Push not asked yet
 - 18:41 pushed by the user's order as 1.0.119; the other local session is told
+- 21:53 T52 own row: user
+- 21:53 T52 no prepare: one guard rule with its tests, small
+- 21:53 T52 spawn: developer, model opus (guard change, every team session), effort medium; due 22:12
+- 21:54 T53 own row: user
+- 21:54 T53 no prepare: one queue rule with its tests, small
+- 21:54 parallel: T52, T53, files disjoint but resource-budget.md, which T53 edits only after T52 is DONE
+- 21:54 T53 spawn: developer, model opus (queue order, concurrency), effort medium, dev 2/2; due 22:20
+- 21:56 T53 no longer waits for T52: both edit their own lines of resource-budget.md; each review starts at its DONE, the whole suite once beside the reviews
+- 21:57 approved by the user: once T52 and T53 are done, push them (one version bump, 1.0.120) and tell the other local sessions, without asking again
+- 22:09 T52 DONE, DONE gate ok (211 guard tests, one speed test red under load and green alone; check_plugin ok); verifier spawn: model opus (guard), effort medium, verifiers 1/3; due 22:24
+- 22:11 verdict gate T52: CHANGES_REQUESTED, findings taken, its `## Files read` list still missing (asked for with the re-check), 1 major (a running server would be waited for), 3 minors; round 1 (Rounds 1, QP 0) sent to its developer, due 22:22
+- 22:12 T53 code complete, last test run going; verifier spawn beside it: model opus (queue, concurrency), effort medium, verifiers 1/3; due 22:27
+- 22:15 T52 round 1 DONE, DONE gate ok (36 tests, check_plugin ok); re-check by the same verifier, due 22:23
+- 22:16 verdict gate T52: ✓ APPROVED round 1, committed as 40ff013, done; one known cost left (a stop of an already ended task is refused once). Whole suite runs beside the T53 review
+- 22:18 verdict gate T53: CHANGES_REQUESTED, 1 major (the age limit ends the fair share after 20 minutes), 1 minor; round 1 (Rounds 1, QP 0) sent to its developer, due 22:33
+- 22:24 T53 round 1 code complete, its final test run goes on; re-check by the same verifier beside it, due 22:34
+- 22:27 verdict gate T53: ✓ APPROVED round 1, committed as c74220f, done; left: one comment line over 120 characters in run-heavy.sh, bash 3.2 and macOS only read. Whole suite (577 tests, 41 files): one red file, test_scripts2_heavy.py, run while T53 was edited; the script tests run again on the final code
+- 22:31 script tests on the final code: 86 tests in 6 files ok; check_plugin and plugin validate ok; pushed by the user's order as 1.0.120

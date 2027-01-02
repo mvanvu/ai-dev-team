@@ -444,3 +444,20 @@
 - 15:20 POLISH-guard quick pass 1 DONE, committed on task/polish as 6ef79da; re-check on the diff by its verifier, verifiers 2/4
 - 15:21 verdict gate POLISH-guard: ✓ — quick pass 1 APPROVED; merged into master, check_plugin and plugin validate ok. Done. For the final report: V4, V5 (guard wordings) and V6 to V8 (verdict-gate, forms outside the prescribed format) in 05_verify_POLISH-guard.md
 - 15:23 T49 own row: blocker — master still holds the earlier skip, which can hide a red test
+- 15:23 T49 single-verifier: removal without new logic, one verifier on the diff
+- 15:24 parallel: T48 ∥ T49 — files disjoint, each in its own worktree
+- 15:24 T48 spawn: developer, model opus (rule text and a pool runner that must lose no test), effort medium, dev 2/3, verifiers 0/4, disk 92G
+- 15:24 T49 spawn: developer, model sonnet, effort low, worktree /tmp/claude-1000/s/173387897433/scratchpad/wt-t49, branch task/t49
+- 15:45 checkpoint: T48 (20 min, nothing written) and T49 (16 min, edits done) stood idle with no command running; both pinged. No sign of life from T48 at the next look: stop it and brief a fresh one
+- 15:53 T48 and T49: no step after the ping either (28 and 24 min idle), both stopped; cause unknown, no command of theirs was running, machine idle. Fresh developers, same models: T48 from the start (nothing was written), T49 from its notes and its worktree edits
+- 15:55 T48 files widened: the test (parallel) line of skills/project-profiling/SKILL.md, which contradicts P2 (BASE-32); T49 does not touch it
+- 15:57 T49 DONE, DONE gate ok, committed on task/t49 as d4dcd58
+- 15:57 T49 spawn: verifier (general-purpose, D48), model sonnet, effort low, dev 1/3, verifiers 1/4, disk 92G
+- 15:59 T49 verifier: APPROVED, no finding. Merged into master (d4dcd58), check_plugin ok there; worktree, branch and the ~/.cache/ai-dev-team/tests folder of the removed command are gone. Verdict gate: only the Parts table was missing, sent back for that; the row is done when the gate is ok
+- 15:59 T48 brings master (d4dcd58) in before its DONE or the leader does it at the merge; files disjoint
+- 15:59 verdict gate T49: ✓ — done
+- 16:15 T48 hung inside a turn after its last command (16:06), no command running, messages not taken: a stalled model call, most likely the cause at 15:25 too. Cure: TaskStop, then SendMessage to the same agent, which keeps its context. Its suite run in the worktree: 572 tests, 173 s, ok
+- 16:17 T48 DONE, DONE gate ok, leader read the whole diff (the stopped turn was unreviewed by the safety check; nothing suspicious). Two one-line texts by the leader: README test command, BASE-14 "work on or end the turn" (conflict with COST-26). Committed on task/t48 with master merged in
+- 16:17 T48 spawn: verifier (general-purpose, D48), model opus (a runner that must lose no test, rule texts), effort medium, dev 0/3, verifiers 1/4, disk 92G; the whole suite runs beside it on the same commit
+- 16:20 whole suite on a1363c9 (T48 with master), three parts side by side: 344 + 120 + 81 = 545 tests, all green, 1 skipped (as before); collected count 545. test_accounts2_launcher.py leaves a python3 process behind, which the runner stops
+- 16:23 verdict gate T48: ✓ — CHANGES_REQUESTED, 1 major (a stopped run leaves test processes), 5 minors
