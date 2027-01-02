@@ -303,6 +303,74 @@ class ContextLimitTest(gs.GuardCase):
         self.assertIn("notReviewed", in_run)
         self.assertEqual(refused("w1", DEV, 335, "subagents/workflows/wf_1"), "", "one refusal only")
 
+    def test_the_refusal_lets_running_commands_end(self):
+        _, _, refused = self.sized_refusal("test-let-end")
+        said = refused("v1", gs.VERIFIER, 330)
+        for part in ("no new command or step", "queued ones too", "do not stop them", "End the turn while they run",
+                     "summary lines", "When none of these is left, stop your servers, watchers and emulators (COST-5)",
+                     "`TaskStop` is refused once"):
+            self.assertIn(part, said)
+        self.assertLess(said.index("do not stop them"), said.index("HANDOVER T"))
+        in_run = refused("w1", gs.VERIFIER, 330, "subagents/workflows/wf_1")
+        self.assertIn("stop no test run or build", in_run)
+        self.assertIn("only servers, watchers and emulators (COST-5)", in_run)
+
+    def stop_case(self, sid):
+        """A run whose agents have started `b1run` and the server `b2srv` in the background and a monitor `b3mon`."""
+        tmp, lead = gs.sized_run(sid, 40)
+        started = "".join(
+            gs.jline({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_" + task, "name": tool, "input": {"command": command}}]}})
+            + gs.jline({"type": "user", "toolUseResult": {"backgroundTaskId": task}, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "toolu_" + task, "content": f"started {task}"}]}})
+            for task, tool, command in (("b1run", "Bash", "run-heavy.sh\nnpm test"), ("b2srv", "Bash", "npm run dev"),
+                                        ("b3mon", "Monitor", "tail -f x.log")))
+
+        def stop(size, given, name="v1", folder="subagents", **event):
+            log = os.path.join(tmp, "lead", folder, f"agent-{name}.jsonl")
+            gs.write(log, started + gs.usage(size))
+            who = gs.with_(lead, {"agent_id": name, "agent_type": gs.VERIFIER, **event})
+            return gs.hook_reason(gs.with_(who, {"tool_name": "TaskStop", "tool_input": given}))
+
+        return tmp, lead, stop
+
+    def test_a_stop_past_the_hand_over_point_is_refused_once_per_task(self):
+        tmp, lead, stop = self.stop_case("test-stop")
+        said = stop(330, {"task_id": "b1run"})
+        for part in ("COST-16", "`run-heavy.sh npm test`", "end the turn", "a server", "watcher", "emulator", "browser",
+                     "COST-5", "hangs", "code has changed", "told you to stop", "same call again"):
+            self.assertIn(part, said)
+        self.assertEqual(stop(330, {"task_id": "b1run"}), "", "the same call again passes")
+        self.assertIn("`npm run dev`", stop(330, {"shell_id": "b2srv"}), "each task is refused on its own")
+        self.assertEqual(stop(330, {"task_id": "b2srv"}), "")
+        self.assertIn("COST-16", stop(330, {"task_id": "b1run"}, "v2"), "another agent")
+        in_run = stop(330, {"task_id": "b1run"}, "w1", "subagents/workflows/wf_1")
+        self.assertIn("notReviewed", in_run)
+        self.assertNotIn("hand over", in_run)
+        who = gs.with_(lead, {"agent_id": "v1", "agent_type": gs.VERIFIER})
+        self.assertIn("HANDOVER T", gs.hook_reason(gs.bash(who, "ls")), "a stop uses up no hand-over reminder")
+
+    def test_other_stops_pass(self):
+        tmp, lead, stop = self.stop_case("test-stop-ok")
+        self.assertEqual(stop(320, {"task_id": "b1run"}), "", "before the point")
+        for given in ({"task_id": "b3mon"}, {"task_id": "b9none"}, {"task_id": 3}, {"task_id": ""}, {}, None):
+            with self.subTest(given=given):
+                self.assertEqual(stop(330, given), "")
+        self.assertEqual(stop(330, {"task_id": "b1run"}, session_id="plain"), "", "no team session")
+        gs.write(os.path.join(tmp, "lead.jsonl"), gs.skill_load() + gs.usage(340))
+        self.assertEqual(gs.hook_reason(gs.with_(
+            lead, {"tool_name": "TaskStop", "tool_input": {"task_id": "b1run"}})), "", "the leader")
+        with mock.patch.object(guard.rules.rt, "gettempdir", return_value=os.path.join(tmp, "none")):
+            self.assertEqual(gs.in_process(gs.with_(lead, {
+                "agent_id": "v1", "tool_name": "TaskStop", "tool_input": {"task_id": "b1run"}})), "",
+                "a refusal it cannot record would block for good")
+        self.assertIn("COST-16", stop(330, {"task_id": "b1run"}))
+        gs.write(os.path.join(tmp, "repo/.ai-dev-team/local.md"), "leader_guard: off\n")
+        self.assertEqual(stop(330, {"task_id": "b2srv"}), "", "the guard is off")
+
+    def test_the_hook_sees_a_stop(self):
+        self.assertIn("TaskStop", hooks_matchers()[0]["matcher"].split("|"))
+
     def test_the_limit_is_that_of_the_agents_own_model(self):
         _, _, refused = self.sized_refusal("test-model")
         large = "claude-sonnet-4-6[1m]"

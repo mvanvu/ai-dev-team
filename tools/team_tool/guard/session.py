@@ -570,7 +570,7 @@ def past_limit(data, log):
 _WORKFLOW_LOGS = "/subagents/workflows/"
 
 
-def _agent_log(data):
+def agent_log(data):
     """The calling agent's transcript. The hook input names only the leader's one; an agent of a Workflow run writes
     `subagents/workflows/<run>/agent-<id>.jsonl`, any other `subagents/agent-<id>.jsonl`."""
     path = str_of_or_empty(data.get("transcript_path"))
@@ -592,12 +592,12 @@ def _agent_log(data):
 
 
 def in_workflow_run(data):
-    return _WORKFLOW_LOGS in _agent_log(data)
+    return _WORKFLOW_LOGS in agent_log(data)
 
 
 def agent_past_limit(data):
     """`past_limit` of the calling agent."""
-    return past_limit(data, _agent_log(data))
+    return past_limit(data, agent_log(data))
 
 
 def last_assistant_text(transcript):
@@ -1291,8 +1291,9 @@ def drain_denied(data):
 
 HANDOFF_WAIT = (
     "ai-dev-team leader guard (dev-team Phase 0 step 7): the 🔄 hand-off did not start a fresh session, because "
-    "these agents still run: {names}. Wait for them (spawn nothing new) and record their results on the board, or "
-    "stop one that no longer matters with TaskStop; then end with the 🔄 message again."
+    "these agents still run: {names}. Let them end (spawn nothing new) and record their results on the board; "
+    "TaskStop is only for one whose result no longer counts, never to hand off sooner. Then end with the 🔄 "
+    "message again."
 )
 
 

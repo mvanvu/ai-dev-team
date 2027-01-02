@@ -15,7 +15,7 @@ from .rt import Fail, Re, str_or
 from .session import (
     ARCHIVE_STAMP, CONTEXT_PREFIX, DEVELOPER, LOAD_SKILLS,
     DRAIN_REASON, HANGUP_PREFIX, HOTFIX_PREFIX, RECENT, RESUME_AGENTS, TEAM_NOTE_OFF, TEAM_PREFIX,
-    agent_past_limit, agent_start, archive_settle, checkpoint_armed, dev_team_prompt,
+    agent_log, agent_past_limit, agent_start, archive_settle, checkpoint_armed, dev_team_prompt,
     drain_denied, end_clean_ran, final_text, handoff_nudge, hangup_carry, hangup_prompt, hangup_state,
     hotfix_active, in_workflow_run, join_names, last_turn, launcher_handoff, launcher_prompt, leader_transcript,
     leading_run, past_limit, prompt_check, read_optional, report_events, running_agents, running_work, session,
@@ -492,22 +492,26 @@ def hangup_marker_touched(data):
 
 CONTEXT_REASON = (
     "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~{limit}k, and the session soon is compacted into "
-    "a summary, or stops where automatic compaction is off. Start no new step: finish only an edit you are "
-    "in the middle of, write your notes or report file in full now (done, left with the next step first, failing; "
-    "in task notes as the `## Hand-over` section, replaced, its "
-    "time and round first; and `unverified: tree not compiled since <step>` when it applies), then end with "
+    "a summary, or stops where automatic compaction is off. Start no new command or step: finish only an edit "
+    "you are in the middle of and write your notes or report file in full now (done, left with the next step first, "
+    "failing; in task notes as the `## Hand-over` section, replaced, its "
+    "time and round first; and `unverified: tree not compiled since <step>` when it applies). Background commands that "
+    "end by themselves (tests, builds, queued ones too) run to their end: do not stop them. End the turn "
+    "while they run (each end is announced), read each result once from its summary lines and add it to the notes. "
+    "When none of these is left, stop your servers, watchers and emulators (COST-5) and end with "
     "`HANDOVER T<id>` and the notes path as your final message; the leader briefs a fresh agent from the notes. A "
     "developer outside a fix round whose finished part is proven and leaves the tree green returns `SPLIT T<id>` "
     "instead, with each part left and its files. Only this call was refused; the next ones go through, also after a "
-    "compaction.")
+    "compaction; a `TaskStop` is refused once per task, then passes.")
 CONTEXT_WORKFLOW_REASON = (
     "ai-dev-team guard (COST-16): your context is {k}k tokens, past ~{limit}k, and the session soon is compacted into "
-    "a summary, or stops where automatic compaction is off. Read nothing more: return your structured answer now, with "
-    "what you verified so far. Name what you were asked to review and did not get to (files, or a part of the "
-    "dimension) in its `notReviewed` field, or in the "
-    "answer's text when it has none; a verdict you could not reach is `uncertain`. Another agent takes the rest from "
-    "that answer, so write no notes file and no hand-over message. Only this call was refused; the next ones go "
-    "through.")
+    "a summary, or stops where automatic compaction is off. Read nothing more and stop no test run or build of "
+    "yours that still runs, only servers, watchers and emulators (COST-5): return your structured answer now, with "
+    "what you verified so far. Name what you were asked to review and did not get to (files, a part of the dimension, "
+    "a result that is still missing) in its "
+    "`notReviewed` field, or in the answer's text when it has none; a verdict you could not reach is `uncertain`. "
+    "Another agent takes the rest from that answer, so write no notes file and no hand-over message. "
+    "Only this call was refused; the next ones go through; a `TaskStop` is refused once per task, then passes.")
 
 
 def context_nudge(data):
@@ -533,6 +537,53 @@ def context_nudge(data):
         return None
     reason = CONTEXT_WORKFLOW_REASON if in_workflow_run(data) else CONTEXT_REASON
     return reason.format(k=past[0] // 1000, limit=past[1] // 1000)
+
+
+STOP_REASON = (
+    "ai-dev-team guard (COST-16): this stops a background command of yours that may still run or wait in the queue: "
+    "`{command}`. Past the hand-over point you start nothing new, but what you started runs to its end: stopped, its "
+    "work is lost and the next agent runs it again. {then} Stop it only when it does not end "
+    "by itself (a server, watcher, emulator or browser: COST-5), hangs, its result no longer counts because the code "
+    "has changed, or the leader or user told you to stop: make the same call again then, it passes. "
+    "Refused once per task.")
+STOP_THEN = (
+    "Write your notes, end the turn (its end is announced), read its result once, then hand over.",
+    "Return your answer now and name the missing result in `notReviewed`.")
+
+
+def background_command(log, task):
+    """The Bash command an agent started as the background task `task`, or None."""
+    call, key = None, task.encode("utf-8")
+    for raw in reversed(rt.read_bytes(log).splitlines()):
+        if call is None:
+            if b'"backgroundTaskId"' not in raw or key not in raw:
+                continue
+            entry = rt.loads_bytes(raw)
+            if rt.or_dict(entry.get("toolUseResult")).get("backgroundTaskId") == task:
+                call = entry["message"]["content"][0]["tool_use_id"]
+        elif b'"tool_use"' in raw and call.encode("utf-8") in raw:
+            for block in rt.loads_bytes(raw)["message"]["content"]:
+                if block.get("id") == call:
+                    return block["input"]["command"] if block.get("name") == "Bash" else None
+    return None
+
+
+def stop_denial(data):
+    """COST-16: past its hand-over point an agent's stop of a background command is refused once per task."""
+    given = tool_input(data)
+    task = given.get("task_id") or given.get("shell_id")
+    if not task or agent_past_limit(data) is None:
+        return None
+    command = background_command(agent_log(data), task)
+    if not command:
+        return None
+    name = "".join(c for c in task if c.isalnum())
+    marker = rt.join(rt.gettempdir(), "%s%s-%s-stop-%s" % (CONTEXT_PREFIX, session(data), data.get("agent_id"), name))
+    if os.path.exists(marker):
+        return None
+    rt.write_text(marker, "")  # raises where it cannot: a refusal without a record would come back for good
+    command = " ".join(command.split()).replace("`", "'")[:160]
+    return STOP_REASON.format(command=command, then=STOP_THEN[in_workflow_run(data)])
 
 
 START_REASON = (
@@ -3308,6 +3359,8 @@ def agent_denial(data, root):
     tool = data.get("tool_name")
     if tool in ("Agent", "Workflow"):
         return SUBAGENT_REASON
+    if tool == "TaskStop":
+        return checked(stop_denial, data)
     denied = context_nudge(data) or common_denial(data, root, True, True)
     if denied:
         return denied

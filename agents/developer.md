@@ -37,7 +37,7 @@ The brief says which side the task is (`Owner` on the board): **server** (`be`: 
 - Waits: anything that may outlast the foreground limit goes to a background task, whose end is announced to you: work on or end the turn meanwhile, then read the output once. Never poll it (`sleep` + `tail` call after call, `until grep …; do sleep`, `timeout … bash -c 'until …'`, a Monitor loop), `nohup`, `&`, or `xargs -P` / `parallel` over scripts (`BASE-14`).
 - Git: never `git add`, `rm`, `stash` or `checkout --`; the leader stages and commits (`BASE-24`).
 - Comments: `BASE-6`.
-- Past the hand-over point (`COST-16`; the guard refuses one call there), or with too little room before it for the proof set (`COST-23`): notes in full, the `## Hand-over` section replaced, then `HANDOVER T{id}`, or outside a fix round `SPLIT T{id}` when the finished part stands on its own. After a compaction by Claude Code go on from your notes.
+- Past the hand-over point (`COST-16`; the guard refuses one call there), or with too little room before it for the proof set (`COST-23`): nothing new, notes in full, the `## Hand-over` section replaced; once your tests and builds have ended, servers stopped (`COST-5`), `HANDOVER T{id}`, or outside a fix round `SPLIT T{id}` when the finished part stands on its own. After a compaction by Claude Code go on from your notes.
 
 ## Communication
 - First report: list the tools actually available to you.

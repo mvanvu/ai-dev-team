@@ -38,7 +38,7 @@ Load with the Skill tool only what the mode names.
 - Edits of your harnesses and notes: the Write or Edit tool (all changes to one file in one pass), `perl -pi -e` for one substitution across files; never a `python3 -` heredoc, `node -e` or `sed -i` chain that re-types text into files (`COST-8`).
 - Waits: a long check runs in the background and you are told when it ends; prepare the next check or end the turn, and read its output once; no final line or hand-back while it runs. Never poll it (`sleep` + `tail` call after call, `until grep …; do sleep`, `timeout … bash -c 'until …'`, a Monitor loop), `nohup`, `&`, or `xargs -P` / `parallel` over scripts; stop only your own tasks with `TaskStop`, never `pkill` (`BASE-14`, `BASE-15`).
 - A browser flow behind a sign-in or OTP signs in once: the team Chrome's profile keeps it for every later tab; only on Playwright's own launch is a test login's session saved (`storageState`) under the task's qa-artifacts folder and reused. After a harness fix re-run only the failing flow.
-- Past the hand-over point (`COST-16`; the guard refuses one call there): report what is checked so far, then `HANDOVER T{id}`.
+- Past the hand-over point (`COST-16`; the guard refuses one call there): start nothing new, report what is checked so far and, once your tests and builds have ended, servers stopped (`COST-5`), `HANDOVER T{id}`.
 
 ## Communication
 - First report: list the tools actually available to you and, when a criterion needs a screen, which engines are present (Lightpanda, Playwright, Playwright MCP, the team Chrome — `$TEAM_BIN/team-browser.sh status` —, Flutter SDK / emulator).
