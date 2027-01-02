@@ -12,6 +12,8 @@ sys.path.insert(0, str(TESTS.parent))
 from team_tool.snippets import start  # noqa: E402
 
 HOST = socket.gethostname()
+PART = "read before the first brief:"
+REFERENCES = TESTS.parent.parent / "skills/dev-team/references"
 RESUME = f"- 10:00 resume: hand-off on {HOST}, leader past its limit.\n  Run: next T1, its brief is written.\n"
 
 
@@ -121,6 +123,136 @@ class LightStartTests(unittest.TestCase):
         out = self.start(self.project(TWO_TASKS + RESUME.replace("T1", "OLD") + RESUME)[1])
         assert_shows(out, ["next T1"], ["OLD"])
 
+    def part(self, out):
+        return out.partition(PART)[2].partition("\n\n")[0]
+
+    def test_the_printed_commands_give_the_sections_to_read(self):
+        out = self.start(self.project()[1])
+        export, commands = out.splitlines()[0], [x for x in self.part(out).splitlines() if x.startswith("sed -n ")]
+        self.assertEqual(len(commands), 4)
+        self.assertIn("the run's route", self.part(out))
+        printed = {}
+        for command in commands:
+            run = cmd("bash").args(["-c", f"{export}\n{command}"]).output()
+            self.assertEqual(run.returncode, 0, err(run))
+            printed[command.rsplit("/", 1)[1].rstrip('"')] = text(run).splitlines()
+        gates = printed["gates.md"]
+        self.assertTrue(gates[0].startswith("- **Brief**"), gates[0][:60])
+        for head in ("24. **Caps", "25. **Counters", "- **Ledger**", "- **Recurring defect classes**"):
+            self.assertTrue(any(x.lstrip().startswith(head) for x in gates), head)
+        self.assertFalse(any(x.startswith("- **DONE gate**") or x.lstrip().startswith("26. ") for x in gates))
+        budget = printed["leader-budget.md"]
+        self.assertEqual(budget[0], "## 1. Leader rules")
+        self.assertTrue(any(x.startswith("35. **") for x in budget))
+        self.assertFalse(any(x.startswith(("## 2.", "34. ", "36. ")) for x in budget))
+        packs = printed["rule-packs.md"]
+        self.assertEqual(packs[0], "## 2. Rule packs")
+        self.assertFalse(any(x.startswith("## 3.") for x in packs))
+        self.assertTrue(packs[-1].startswith("- A check that needs"), packs[-1][:60])
+        routing = printed["routing.md"]
+        self.assertEqual(len(routing), 1)
+        self.assertTrue(routing[0].startswith("| Continue / resume"), routing[0][:60])
+
+    def test_a_missing_heading_is_named_and_gives_no_range(self):
+        t = Tmp()
+        bin_ = t.path() / "a/project-profiling/references"
+        bin_.mkdir(parents=True)
+        refs = t.path() / "a/dev-team/references"
+        refs.mkdir(parents=True)
+        write(refs / "gates.md", "# g\n- **Brief**: x\n  more\n- **Other**\n")
+        write(refs / "leader-budget.md", "## 1. Leader rules\nx\n")
+        said = start.commands(str(bin_))
+        assert_shows("\n".join(said), [
+            "sed -n '2,3p' ", "gates.md: not found, read by heading: 24. **, 25. **, - **Ledger**",
+            "sed -n '1,2p' ", "leader-budget.md: not found, read by heading: 35. **",
+            "rule-packs.md: not found, read by heading: ## 2. Rule packs",
+            "routing.md: not found, read by heading: | Continue / resume"], ["rule-packs.md\""])
+
+    def test_brief_files_of_the_note_and_the_open_rows(self):
+        note = RESUME + ("  Brief: $TEAM_WS/qa-artifacts/notes dir/brief-a.md, `brief-root.md` "
+                         "and qa-artifacts/gone/brief.md\n")
+        _, repo = self.project(TWO_TASKS + note)
+        ws = repo / ".ai-dev-team/workspace"
+        wanted = ["brief-root.md", "qa-artifacts/T1/brief-developer.md", "qa-artifacts/T1/briefs/x.md",
+                  "qa-artifacts/x/brief-T1-round1.md"]
+        unwanted = ["qa-artifacts/T2/brief-developer.md", "qa-artifacts/T10/brief.md", "qa-artifacts/T1/notes.md",
+                    "qa-artifacts/T1/wt/brief.md", "qa-artifacts/T1/build/brief.md",
+                    "qa-artifacts/T1/node_modules/brief.md", "qa-artifacts/T1/a/b/c/brief.md"]
+        for name in wanted + unwanted:
+            (ws / name).parent.mkdir(parents=True, exist_ok=True)
+            write(ws / name, name)
+        write(ws / "qa-artifacts/T1/wt/.git", "gitdir: x")
+        for age, name in enumerate(wanted[1:]):
+            os.utime(ws / name, (1000 + age, 1000 + age))
+        part = self.part(self.start(repo))
+        listed = [x.strip() for x in part.splitlines() if x.startswith("  ")]
+        self.assertEqual(listed, ["brief-root.md"] + wanted[:0:-1])
+        self.assertIn("brief files, under $TEAM_WS:", part)
+
+    def briefs(self, repo, names):
+        """Writes each file under qa-artifacts, a later name a newer one."""
+        for age, name in enumerate(names):
+            path = repo / ".ai-dev-team/workspace/qa-artifacts" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write(path, name)
+            os.utime(path, (1000 + age, 1000 + age))
+
+    def listed(self, out):
+        return [x.strip() for x in self.part(out).splitlines() if x.startswith("  ")]
+
+    def test_a_brief_the_note_names_by_a_short_path_is_listed_first(self):
+        note = RESUME + "  Next: briefs/T1-close.md, then `T9/brief-b.md` and briefs/gone.md\n"
+        _, repo = self.project(TWO_TASKS + note)
+        self.briefs(repo, ["T1/briefs/T1-close.md", "T9/brief-b.md"] + [f"T1/brief-{n}.md" for n in range(6)])
+        out = self.start(repo)
+        self.assertEqual(self.listed(out)[:3], [
+            "qa-artifacts/T1/briefs/T1-close.md", "qa-artifacts/T9/brief-b.md", "qa-artifacts/T1/brief-5.md"])
+        self.assertIn("named in the note, not found: briefs/gone.md\n", out)
+
+    def test_only_briefs_of_an_open_row_are_listed(self):
+        board = TWO_TASKS.replace("| T2 |", "| T1-B | other | done |\n| T2 |")
+        _, repo = self.project(board + RESUME)
+        self.briefs(repo, ["T1-B/brief-developer.md", "T1/briefs/run.log", "T1/brief.txt", "T1/brief-a.md"])
+        self.assertEqual(self.listed(self.start(repo)), ["qa-artifacts/T1/brief-a.md"])
+
+    def test_a_note_of_permitted_size_is_whole_beside_long_parts(self):
+        note = RESUME + "".join(f"  {n} {'x' * 190}\n" for n in range(30))
+        self.assertGreater(len(note), 5_800)
+        rows = "".join(f"| T{n} | {'z' * 500} | todo |\n" for n in range(1, 40))
+        rules = "".join(f"- USER-{n} {'r' * 180}\n" for n in range(40))
+        table = "| ID | Task | Status |\n|---|---|---|\n" + rows + "\n## Notes\n"
+        _, repo = self.project(table + note, rules)
+        self.briefs(repo, [f"T1/brief-{'y' * 150}{n}.md" for n in range(6)])
+        assert_shows(self.start(repo), [note.rstrip("\n"), "- USER-0 ", "| T1 | "], [])
+
+    def test_a_note_path_with_a_blank_is_quoted(self):
+        _, repo = self.project()
+        ws = repo / ".ai-dev-team/workspace"
+        (ws / "qa-artifacts/T1/briefs").mkdir(parents=True)
+        write(ws / "qa-artifacts/T1/briefs/for dev.md", "x")
+        self.assertIn("\n  'qa-artifacts/T1/briefs/for dev.md'", self.start(repo))
+
+    def test_many_briefs_are_capped_and_the_part_is_bounded(self):
+        _, repo = self.project()
+        folder = repo / ".ai-dev-team/workspace/qa-artifacts/T1"
+        folder.mkdir(parents=True)
+        for n in range(20):
+            write(folder / f"brief-{n}.md", "x")
+        part = self.part(self.start(repo))
+        self.assertEqual(len([x for x in part.splitlines() if x.startswith("  ")]), start.BRIEFS_MOST)
+        self.assertIn(f"({20 - start.BRIEFS_MOST} more brief files not listed)", part)
+        for n in range(20):
+            write(folder / f"brief-{'y' * 200}{n}.md", "x")
+        part = self.part(self.start(repo))
+        self.assertLessEqual(len(part.encode("utf-8")), start.BEFORE_MOST)
+        self.assertIn("more brief files not listed", part)
+
+    def test_the_part_is_for_a_light_start_only(self):
+        for board in (TWO_TASKS, TWO_TASKS + RESUME.replace("hand-off", "pause"),
+                      TWO_TASKS + RESUME + "- 10:05 T1 briefed again\n", None):
+            with self.subTest(board and board[-30:]):
+                self.assertNotIn(PART, self.start(self.project(board)[1]))
+
     def test_no_board_no_git_and_wrong_calls(self):
         _, repo = self.project(board=None)
         assert_shows(self.start(repo), ["no board here", "user rules:\nnone"], [])
@@ -153,13 +285,20 @@ class LightStartTests(unittest.TestCase):
             with self.subTest(lines=resume_lines):
                 out = self.start(self.project(board, rules)[1])
                 assert_shows(out, ["| T1 | ", "next T1, its brief", "fact 0 ", "- USER-1 ", "$TEAM_STATE/user-rules.md",
-                                   "02_tasks.md from line 84 on"], [])
+                                   "02_tasks.md from line 84 on", PART], [])
                 self.assertGreater(len(out.encode("utf-8")), 9000, "the room is used")
 
     def test_a_full_resume_note_is_whole_beside_short_parts(self):
-        note = RESUME + "".join(f"  {n} {'x' * 190}\n" for n in range(30))
+        note = RESUME + "".join(f"  {n} {'x' * 190}\n" for n in range(40))
         out = self.start(self.project(TWO_TASKS + note, "- USER-1 short\n")[1])
         self.assertIn(note.rstrip("\n"), out)
+
+    def test_the_note_gives_way_last(self):
+        wants = {name: 9_000 for name, _ in start.SHARES}
+        gets = start.shared(wants, 8_800)
+        self.assertEqual(gets, {"resume": start.NOTE_MOST, "rows": start.ROWS_LEAST, "rules": 1_300})
+        self.assertEqual(
+            start.shared(wants, 6_000), {"resume": 3_600, "rows": start.ROWS_LEAST, "rules": start.RULES_LEAST})
 
     def test_caps(self):
         for given, wanted in (

@@ -16,6 +16,9 @@ from . import arg
 from .board import SPACE, TIMED, board_rows, holds_of, notes_read, places, print_rows, text_lines, unsure_lines
 
 MOST = 12_000
+# a `resume:` note of the size hand-off.md allows is cut only after the rows and the rules are down to their floors
+NOTE_MOST = 6_100
+RULES_LEAST = 1_000
 # what each part gets when all are long; a part that needs less leaves the rest to the others
 SHARES = (("resume", 5_600), ("rows", 2_600), ("rules", 2_000))
 # the least the rows keep when the holds for the user need room
@@ -25,6 +28,21 @@ FETCH_SECONDS = 20
 VERSION_SECONDS = 10
 END_SECONDS = 2
 GB = 1 << 30
+
+# the most the part `read before the first brief` takes, the brief files in it at most
+BEFORE_MOST = 1_500
+BRIEFS_MOST = 6
+# what a start reads before its first brief (hand-off.md §2 item 3): per file, the headings and items of its sections
+BEFORE = (
+    ("gates.md", (r"- \*\*Brief\*\*", r" *24\. \*\*", r" *25\. \*\*", r"- \*\*Ledger\*\*",
+                  r"- \*\*Recurring defect classes\*\*")),
+    ("leader-budget.md", (r"## 1\. Leader rules", r"35\. \*\*")),
+    ("rule-packs.md", (r"## 2\. Rule packs",)),
+    ("routing.md", (r"\| Continue / resume",)),
+)
+# how deep under qa-artifacts a brief file is looked for, and the folders never walked into
+BRIEF_DEPTH = 3
+SKIPPED = ("node_modules", "build", ".dart_tool")
 
 HAND_OFF = re.compile(r"\bresume:\s*(hand-off|pause)\s+on\s+([\w.-]+)", re.IGNORECASE)
 FLOOR = re.compile(r"^disk_floor_gb:\s*(\d+)", re.MULTILINE)
@@ -178,9 +196,148 @@ def fit(lines, most, rest):
     return kept + [f"({len(lines) - len(kept)} more lines left out: {rest})"]
 
 
+def section_of(lines, pattern):
+    """(first, last) line number of the heading or item `pattern` opens, up to the next one of its level, or None."""
+    for at, line in enumerate(lines):
+        if re.match(pattern, line):
+            break
+    else:
+        return None
+    heading = len(line) - len(line.lstrip("#"))
+    indent = len(line) - len(line.lstrip(" "))
+    end = at + 1
+    while end < len(lines):
+        other = lines[end]
+        if heading:
+            if re.match(r"#{1,%d} " % heading, other):
+                break
+        elif other.strip() and len(other) - len(other.lstrip(" ")) <= indent:
+            break
+        end += 1
+    while end > at + 1 and not lines[end - 1].strip():
+        end -= 1
+    return at + 1, end
+
+
+def commands(team_bin):
+    """One `sed` line per reference file for the sections of `BEFORE`, and a line per heading it does not have."""
+    out = []
+    for name, patterns in BEFORE:
+        lines = read_text(f"{team_bin}/../../dev-team/references/{name}").split("\n")
+        ranges, missing = [], []
+        for pattern in patterns:
+            found = section_of(lines, pattern)
+            if found is None:
+                missing.append(pattern.lstrip(" *").replace("\\", ""))
+            elif ranges and found[0] <= ranges[-1][1] + 1:
+                ranges[-1][1] = found[1]
+            else:
+                ranges.append(list(found))
+        if ranges:
+            said = ";".join(f"{a}p" if a == b else f"{a},{b}p" for a, b in ranges)
+            out.append(f"sed -n '{said}' \"$TEAM_BIN/../../dev-team/references/{name}\"")
+        if missing:
+            out.append(f"{name}: not found, read by heading: {', '.join(missing)}")
+    return out
+
+
+def walk_briefs(ws):
+    """Every `.md` file under qa-artifacts with `brief` in its path there, as (path, path there), newest first."""
+    top = f"{ws}/qa-artifacts"
+    found, folders = [], [(top, 0)]
+    while folders:
+        folder, depth = folders.pop()
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        # a folder with a .git entry is a worktree or a clone
+                        if (depth < BRIEF_DEPTH and entry.name not in SKIPPED
+                                and not os.path.lexists(f"{entry.path}/.git")):
+                            folders.append((entry.path, depth + 1))
+                    elif entry.name.endswith(".md"):
+                        inside = os.path.relpath(entry.path, top)
+                        if "brief" in inside:
+                            with contextlib.suppress(OSError):
+                                found.append((entry.stat().st_mtime, os.path.normpath(entry.path), inside))
+        except OSError:
+            continue
+    return [(path, inside) for _, path, inside in sorted(found, reverse=True)]
+
+
+def named_briefs(ws, resume, walked):
+    """(the brief files the resume note names, in its order, the names that fit no file). A short path is one a file
+    under qa-artifacts ends with."""
+    found, lost = [], []
+    for said in re.findall(r"[^\s`'\"()<>,;]*brief[^\s`'\"()<>,;]*\.md", "\n".join(resume)):
+        said = re.sub(r"^\$\{?TEAM_WS\}?/", "", said)
+        path = os.path.normpath(os.path.join(ws, said))
+        if not os.path.isfile(path):
+            path = next((file for file, _ in walked if file.endswith(os.sep + os.path.normpath(said))), None)
+        if path is None:
+            if said not in lost:
+                lost.append(said)
+        elif path not in found:
+            found.append(path)
+    return found, lost
+
+
+def row_briefs(walked, open_ids, done_ids):
+    """The walked brief files of an open row: of the row IDs in a file's path the longest count."""
+    ids = [*open_ids, *done_ids]
+    if not open_ids:
+        return []
+    patterns = [(id_, re.compile(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(id_))) for id_ in ids]
+    out = []
+    for path, inside in walked:
+        if not (os.path.basename(path).startswith("brief") or os.path.basename(os.path.dirname(path)) == "briefs"):
+            continue
+        carried = [id_ for id_, pattern in patterns if pattern.search(inside)]
+        longest = max(map(len, carried), default=0)
+        if any(id_ in open_ids for id_ in carried if len(id_) == longest):
+            out.append(path)
+    return out
+
+
+def before_brief(team_bin, ws, found):
+    """The part `read before the first brief`: pointers only."""
+    out = ["read before the first brief:", *commands(team_bin),
+           "then the check lines of the brief's rule IDs and routing.md's row of the run's route; "
+           "the Brief skeleton is in the dev-team skill already loaded"]
+    walked = walk_briefs(ws)
+    named, lost = named_briefs(ws, found.resume, walked)
+    briefs = named + [path for path in row_briefs(walked, found.ids, found.done) if path not in named]
+    unfound = []
+    if lost:
+        said = ", ".join(name if len(name) <= 60 else "\u2026" + name[-60:] for name in lost[:3])
+        unfound = [f"named in the note, not found: {said}" + (f" (+{len(lost) - 3} more)" if len(lost) > 3 else "")]
+    room = BEFORE_MOST - sum(size_of(line) + 1 for line in (*out, *unfound)) - 70
+    listed = []
+    for path in briefs[:BRIEFS_MOST]:
+        inside = os.path.relpath(path, ws)
+        line = "  " + shlex.quote(path if inside.startswith("..") else inside)
+        room -= size_of(line) + 1
+        if room < 0:
+            break
+        listed.append(line)
+    more = len(briefs) - len(listed)
+    if listed:
+        out += ["brief files, under $TEAM_WS:", *listed]
+    if more:
+        out.append(f"({more} more brief files not listed)")
+    return out + unfound
+
+
 def shared(wants, room):
     """The bytes each part gets: its share, and of what the others leave as much as it needs, in the order given."""
     gets = {name: min(wants[name], share) for name, share in SHARES}
+    gets["resume"] = min(wants["resume"], NOTE_MOST)
+    over = sum(gets.values()) - room
+    # the rows and the rules give way before the note
+    for name, least in (("rows", ROWS_LEAST), ("rules", RULES_LEAST), ("resume", 0)):
+        cut = min(max(0, over), max(0, gets[name] - least))
+        gets[name] -= cut
+        over -= cut
     spare = room - sum(gets.values())
     for name, _ in SHARES:
         more = min(spare, wants[name] - gets[name])
@@ -190,8 +347,8 @@ def shared(wants, room):
 
 
 # the lines of the open rows, those of the newest `resume:` note with its additions and the line numbers of these notes,
-# those of timeline notes written after it, and the two results of `holds_of`
-Found = namedtuple("Found", "rows resume at newer held settled")
+# those of timeline notes written after it, the two results of `holds_of` and the IDs of the open and finished rows
+Found = namedtuple("Found", "rows resume at newer held settled ids done")
 
 
 def read_board(path):
@@ -205,7 +362,10 @@ def read_board(path):
     unsure = unsure_lines(board)
     printed = io.StringIO()
     with contextlib.redirect_stdout(printed):
-        print_rows(lines, [r for r in board.rows if r.status is not None and not r.finished()])
+        unfinished = [r for r in board.rows if r.status is not None and not r.finished()]
+        print_rows(lines, unfinished)
+    ids = [r.id for r in unfinished]
+    done = [r.id for r in board.rows if r.status is not None and r.finished()]
     rows = printed.getvalue().splitlines() if board.has_status else ["no task table with the columns ID and Status"]
     if unsure:
         rows.append(f"may be tasks and are no row: board {places(sorted(unsure)[-12:])}")
@@ -213,10 +373,10 @@ def read_board(path):
     held, settled = holds_of(lines, blocks, board, unsure)
     newest = max((n for n, b in enumerate(blocks) if b.key == "resume"), default=None)
     if newest is None:
-        return Found(rows, [], [], [], held, settled)
+        return Found(rows, [], [], [], held, settled, ids, done)
     notes = [blocks[newest]] + [b for b in blocks[newest + 1:] if b.key == "resume add"]
     return Found(rows, [line for b in notes for line in b.body], [b.at for b in notes],
-                 [b.at for b in blocks[newest + 1:] if b.kind == TIMED], held, settled)
+                 [b.at for b in blocks[newest + 1:] if b.kind == TIMED], held, settled, ids, done)
 
 
 def same_host(name):
@@ -224,8 +384,9 @@ def same_host(name):
 
 
 def next_step(found, pull):
+    """(line, whether it is a light start, going on with what the `resume:` note names)."""
     if found is None:
-        return "no board here, so no run to go on with: Phase 0 as written, then the user's request"
+        return "no board here, so no run to go on with: Phase 0 as written, then the user's request", False
     resume, newer = found.resume, found.newer
     first = "what the upstream line says, then " if pull else ""
     told = HAND_OFF.search(resume[0]) if resume else None
@@ -241,8 +402,8 @@ def next_step(found, pull):
         why = f"newer notes follow the `resume:` note: board {places(newer)}"
     else:
         return first + ("the one the `resume:` note names, its first brief within about 30k tokens of here; before it "
-                        "only the sections it needs (references/hand-off.md \u00a72)")
-    return f"{first}Phase 0 as written ({why}), then the one the `resume:` note names"
+                        "only the sections it needs (references/hand-off.md \u00a72)"), True
+    return f"{first}Phase 0 as written ({why}), then the one the `resume:` note names", False
 
 
 def left_out(found):
@@ -268,12 +429,14 @@ def light_start(args):
     version = Started([f"{team_bin}/plugin-update.sh", "version"], VERSION_SECONDS)
     upstream, pull = upstream_line(root)
     found = read_board(f"{state}/workspace/02_tasks.md")
+    step, light = next_step(found, pull)
     head = [
         "export " + " ".join(f"{name}={shlex.quote(value)}" for name, value in paths),
         caps_line(root, state), upstream, version.text() or "plugin: version not read (plugin-update.sh version failed)",
-        "next step: " + next_step(found, pull),
+        "next step: " + step,
     ]
-    rows, resume, at, _, held, _ = found or Found([], [], [], [], [], [])
+    rows, resume, at, _, held, *_ = found or Found([], [], [], [], [], [], [], [])
+    before = before_brief(team_bin, f"{state}/workspace", found) if light else []
     rules = [line.rstrip(SPACE) for line in read_text(f"{state}/user-rules.md").splitlines()]
     parts = {"rows": rows or ["none"], "resume": resume or ["none"], "rules": rules if any(rules) else ["none"]}
     # the newest first, as the last lines are the ones left out
@@ -288,7 +451,8 @@ def light_start(args):
     # the holds take what the note and the rules leave, then room of the rows; their line numbers always fit
     wanted = sum(size_of(line) + 1 for line in holds)
     least = min(wanted, size_of(rest["held"]) + 40)
-    room = MOST - least - sum(size_of(line) + 2 for line in (*head, tail, *titles.values()))
+    fixed = (*head, *before, tail, *titles.values())
+    room = MOST - least - sum(size_of(line) + 2 for line in fixed)
     gets = shared(wants, room)
     spare = room - sum(gets.values())
     taken = min(max(0, wanted - least - spare), max(0, gets["rows"] - ROWS_LEAST))
@@ -296,6 +460,8 @@ def light_start(args):
     gets["held"] = least + spare + taken
     parts["held"] = holds
     print("\n".join(head))
+    if before:
+        print("\n" + "\n".join(before))
     for name in titles:
         print(f"\n{titles[name]}")
         print("\n".join(fit(parts[name], gets[name], rest[name])))
