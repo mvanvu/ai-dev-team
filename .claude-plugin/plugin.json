@@ -1,6 +1,6 @@
 {
   "name": "ai-dev-team",
-  "version": "1.0.118",
+  "version": "1.0.119",
   "description": "AI software development team for Claude Code: a leader skill that profiles and plans (with superpowers when installed) and two agents — developer and verifier (code, security and design review, then tests with evidence) — through build, verification and a verified final review.",
   "author": {
     "name": "mvanvu"
