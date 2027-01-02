@@ -23,9 +23,14 @@
 # threads / 2 such runs are live. Compiled stacks, e2e and browser runs, shell strings, scripts and any option not
 # listed there queue. So does every `flutter test`; one naming 1-5 such files only keeps the smaller RAM need (at
 # most 1.5 GB until a run is recorded).
-# Queue: arrival order; a caller that got exit 75 keeps its place when the same command reruns within 5 minutes.
-#        A waiter held back only by its own RAM need or its own AI_DEV_TEAM_SLOTS is passed by later callers that fit
-#        until it has waited AI_DEV_TEAM_AGED s; from then on nobody passes it and the running commands drain for it.
+# Queue: the next start goes to the working directory with the fewest heavy commands running or ahead in the queue;
+#        between equal ones to the one that got nothing for longest, counted from its waiter's arrival or the last
+#        start or end of a run there, so one command does not wait behind eight of another caller. Inside a directory:
+#        arrival order. A directory that got nothing for 20 minutes while it waits goes before all others: less would
+#        end the sharing on a busy machine, where waits take minutes, and it leaves 10 of the 30 minutes of LOCK_WAIT.
+#        A caller that got exit 75 keeps its arrival time when the same command reruns within 5 minutes.
+#        A waiter held back only by its own RAM need or its own AI_DEV_TEAM_SLOTS is passed by callers behind it that
+#        fit until it has waited AI_DEV_TEAM_AGED s; then none behind it starts and the running commands drain for it.
 # Log:   <lock>.log, one tab-separated line per run: end time, seconds waited, seconds run, exit code, lane, directory,
 #        command (first 80 bytes), peak RAM in MB (- when not measured), checksum of directory and whole command.
 # Env:   AI_DEV_TEAM_LOCK       lock path (default: $TMPDIR or /tmp + ai-dev-team-heavy.lock; machine-wide; slot N > 1
@@ -38,7 +43,7 @@
 #                               where /proc cannot be read, as on macOS). The host's load counts: set it in a container
 #                               limited by a cpuset or a memory limit.
 #        AI_DEV_TEAM_LOCK_WAIT  max seconds to wait for a start (default 1800)
-#        AI_DEV_TEAM_AGED       seconds after which no later caller may start before a waiter (default 120; see Queue)
+#        AI_DEV_TEAM_AGED       seconds for which a waiter that does not fit is passed (default 120; see Queue)
 #        AI_DEV_TEAM_TIMEOUT    max seconds the command may run once it has a slot (default 1800; 0 = no limit).
 #                               A hung test runner or build is killed instead of holding the slot and its
 #                               caller forever; needs `timeout` (coreutils), else the command runs unlimited.
@@ -410,9 +415,16 @@ scope_used_mb() {
     return
   done
 }
-# The RAM need in MB that self_line wrote on line $2 of file $1; a version without it, or no file, counts the default.
-# LC_ALL=C: in a UTF-8 locale `.` does not match a byte of a cut character.
-need_in() { whole "$(LC_ALL=C sed -n "$2s/.*, needs \([0-9]*\) MB\]\$/\1/p" "$1" 2>/dev/null)" "$default_need_mb"; }
+# The RAM need in MB at the end of $1, a line of self_line; one of a version without it counts the default.
+need_of() {
+  local n=${1##*, needs }
+  whole "${n% MB]}" "$default_need_mb"
+}
+# Sets `place` to the directory in $1, a line of self_line; empty when it names none.
+place_of() {
+  place=""
+  case "$1" in *"  ["*", since "*) place=${1%, since *} place=${place##*  [} ;; esac
+}
 # The need of this command (see Need above) from the runs in the log, $need_mb while none ended with 0, and the need
 # without the runs that were killed: a kill at the cap must not raise the cap of the rerun.
 recorded_need() {
@@ -435,14 +447,15 @@ busy=0
 reserved=0
 last_start=0
 held=" "
+running_in=""
 # Adds to `reserved` what a running command that needs $1 MB may take beyond the $2 MB it uses (empty: unknown).
 reserve() { [ "${2:-0}" -ge "$1" ] || reserved=$(( reserved + $1 - ${2:-0} )); }
 # Counts the slots held right now, by any project on the machine: `busy`, their numbers in `held`, `reserved` MB that
-# the holders and the other fast-lane runs may still take, and `last_start`. A holder that died holds no lock and a
-# fast run that died has no process, so nothing of them is counted.
+# the holders and the other fast-lane runs may still take, `last_start`, and in `running_in` a line with the directory
+# and start of each holder. A holder that died holds no lock and a fast run that died has no process, so nothing of them counts.
 survey() {
-  local i f p n u t
-  busy=0 reserved=0 last_start=0 held=" "
+  local i f p n u t own place
+  busy=0 reserved=0 last_start=0 held=" " running_in=""
   for f in "$fast_dir"/*; do
     p=${f##*/}
     case $p in "$$"|*[!0-9]*) continue ;; esac
@@ -458,12 +471,15 @@ survey() {
     f="$(slot_lock "$i").owner"
     n=$default_need_mb
     u=0
-    if [ "$(owner_line "$i")" != unknown ]; then
+    own=$(owner_line "$i")
+    if [ "$own" != unknown ]; then
       p=$(sed -n 2p "$f" 2>/dev/null)
-      n=$(need_in "$f" 1)
+      n=$(need_of "$own")
       u=$(scope_used_mb "$p")
       t=$(mtime "$f")
       [ "$t" -le "$last_start" ] || last_start=$t
+      place_of "$own"
+      running_in+="running"$'\t'"$place"$'\t'"$t"$'\n'
     fi
     reserve "$n" "$u"
   done
@@ -601,13 +617,14 @@ fast_file=""
 holding=0
 on_exit() {
   local code=$?
-  # The owner file goes while the slot is still held, or it would name this run for the next holder.
-  if [ "$holding" -eq 1 ]; then rm -f "$(slot_lock "${got:-1}").owner"; release; fi
   [ -n "$ticket" ] && rm -f "$ticket"
   [ -n "$fast_file" ] && rm -f "$fast_file"
   # A caller stopped by a signal while it waits leaves with no code of its own.
   [ -z "$got_at" ] && [ "$code" -ne 75 ] && code=143
+  # Both while the slot is still held: the log decides who starts next, and the owner file would name this run for the
+  # next holder.
   log_run "$code"
+  if [ "$holding" -eq 1 ]; then rm -f "$(slot_lock "${got:-1}").owner"; release; fi
 }
 # Claims a place in the fast lane; refused when CPU threads / 2 of its runs are live or its RAM need does not fit (two
 # claiming the last place at once may both be refused, and then queue).
@@ -648,17 +665,26 @@ claim_arrival() {
     return
   done
 }
+write_ticket() {
+  mkdir -p "$queue" 2>/dev/null
+  ticket="$queue/$$"
+  # Arrival, pid, ceiling (0: none; the third field must stay a number, older versions read it as a slot count); the
+  # start of this attempt; the command with its directory and RAM need; `fair`: its caller follows live_waiters, where
+  # older versions, which write no such line, follow arrival alone.
+  ( umask 077; rm -f "$ticket"
+    { echo "$arrived $$ ${slots:-0}"; echo "$start"; self_line "$(short "$shown")"; echo fair; } > "$ticket" ) 2>/dev/null \
+    || ticket=""
+}
+# Called at every poll. A clean-up of the temp folder may have taken the ticket, and a caller without one has no turn.
+keep_ticket() {
+  [ -n "$ticket" ] || return 0
+  if [ -s "$ticket" ]; then touch "$ticket" 2>/dev/null; else write_ticket; fi
+}
 join_queue() {
   start=$(date +%s)
   arrived=$(claim_arrival)
   [ -n "$arrived" ] || arrived=$start
-  mkdir -p "$queue" 2>/dev/null
-  ticket="$queue/$$"
-  # Arrival, pid, ceiling (0: none; the third field must stay a number, older versions read it as a slot count); the
-  # start of this attempt; the command with its RAM need.
-  ( umask 077; rm -f "$ticket"
-    { echo "$arrived $$ ${slots:-0}"; echo "$start"; self_line "$(short "$shown")"; } > "$ticket" ) 2>/dev/null \
-    || ticket=""
+  write_ticket
   trap on_exit EXIT
 }
 give_up() {
@@ -668,21 +694,49 @@ give_up() {
   exit 75
 }
 aged_s=$(whole "${AI_DEV_TEAM_AGED:-}" 120)
-# "arrival pid ceiling need" of every live waiter, first in line first. A ticket not refreshed for 10 s or of a gone
-# process does not count.
+# A directory that waits and got nothing for this long goes first; see Queue above.
+starved_s=1200
+# "arrival pid ceiling need turn since" of every live waiter, the next to start first (see Queue), after a `survey`. A
+# ticket not refreshed for 10 s or of a gone process does not count. A caller of an older version starts only after all
+# that arrived before it: it is never put before them, or it would wait for them while they wait for it.
 live_waiters() {
-  local f t p w now
+  local f t p w line knows now place
   now=$(date +%s)
-  for f in "$queue"/*; do
-    [ -f "$f" ] && read -r t p w 2>/dev/null < "$f" || continue
-    case "$t$p" in *[!0-9]*|'') continue ;; esac
-    case "$w" in ''|*[!0-9]*) w=1 ;; esac
-    if ! kill -0 "$p" 2>/dev/null; then rm -f "$f"; continue; fi
-    ticket_live "$f" "$p" "$now" && echo "$t $p $w $(need_in "$f" 3)"
-  done | sort -n -k1,1 -k2,2
+  {
+    printf '%s' "$running_in"
+    tail -n 200 "$wait_log" 2>/dev/null
+    for f in "$queue"/*; do
+      t="" p="" w="" line="" knows=""
+      [ -f "$f" ] && { read -r t p w; read -r line; line=""; read -r line; read -r knows; } 2>/dev/null < "$f"
+      case "$t$p" in *[!0-9]*|'') continue ;; esac
+      case "$w" in ''|*[!0-9]*) w=1 ;; esac
+      if ! kill -0 "$p" 2>/dev/null; then rm -f "$f"; continue; fi
+      ticket_live "$f" "$p" "$now" || continue
+      [ "$knows" = fair ] || knows=old
+      place_of "$line"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$t" "$p" "$w" "$(need_of "$line")" "$knows" "${place:-pid $p}"
+    done | sort -n -k1,1 -k2,2
+  } | LC_ALL=C awk -F'\t' -v old=$(( now - starved_s )) '
+    function served(place, at) { if (at > last[place] + 0) last[place] = at + 0 }
+    $1 == "running" { n[$2]++; served($2, $3); next }
+    NF > 6 {
+      sub(/.*  \[/, "", $6)
+      if ($5 == "slot" && $3 > 0) served($6, $1)
+      next
+    }
+    # Not a torn line of the log.
+    $5 == "fair" || $5 == "old" {
+      turn = n[$6]++
+      since = last[$6] > $1 + 0 ? last[$6] : $1
+      if ($5 == "fair" && since <= old) turn = -1
+      later = turn > top || (turn == top && since > top_since)
+      if ($5 == "old" && !later) { turn = top; since = top_since }
+      if (later) { top = turn; top_since = since }
+      print $1, $2, $3, $4, turn, since
+    }' | sort -n -k5,5 -k6,6 -k1,1 -k2,2
 }
-# Callers that queued before this one and go first: all but those that their own ceiling or RAM need keeps from
-# starting now and that have waited less than $aged_s s.
+# The callers that go before this one: all but those that their own ceiling or RAM need keeps from starting now and that
+# have waited less than $aged_s s.
 waiters_ahead() {
   local free_mb=-1
   [ -n "$ticket" ] || { echo 0; return; }
@@ -690,8 +744,9 @@ waiters_ahead() {
     free_mb=$(( mem_limit - mem_used - reserved ))
     [ "$free_mb" -ge 0 ] || free_mb=0
   fi
-  live_waiters | awk -v me=$$ -v since="$arrived" -v busy="$busy" -v free="$free_mb" -v old=$(( $(date +%s) - aged_s )) '
-    $1 < since || ($1 == since && $2 < me) {
+  live_waiters | awk -v me=$$ -v busy="$busy" -v free="$free_mb" -v old=$(( $(date +%s) - aged_s )) '
+    $2 == me { found = 1 }
+    !found {
       kept = busy > 0 && (($3 > 0 && busy >= $3) || (free >= 0 && $4 > free))
       if (!kept || $1 <= old) n++
     }
@@ -730,7 +785,7 @@ my_turn() {
   read_mem
   ahead=$(waiters_ahead)
   if [ "$ahead" -gt 0 ]; then
-    kind=queue why="queued behind $ahead earlier caller(s)"
+    kind=queue why="queued behind $ahead caller(s) that go first"
     return 1
   fi
   gates_open "$need_mb" "${slots:-0}" "$start"
@@ -745,7 +800,7 @@ queue_line() {
   case "$began" in ''|*[!0-9]*) began=$1 ;; esac
   name=$(sed -n 3p "$queue/$2" 2>/dev/null)
   gates_open "$4" "$3" "$began" && why="it starts within seconds"
-  echo "queue: ${name:-pid $2} waits first: $why; $(( $# / 4 - 1 )) later caller(s)"
+  echo "queue: ${name:-pid $2} waits first: $why; $(( $# / 6 - 1 )) caller(s) behind it"
 }
 told=" "
 # Each reason once; the pause after another start and the first CPU reading last seconds and are not worth a line.
@@ -1014,7 +1069,7 @@ if [ "$flocks" -eq 1 ]; then
   join_queue
   got=0
   while :; do
-    [ -n "$ticket" ] && touch "$ticket" 2>/dev/null
+    keep_ticket
     cpu_poll
     if my_turn; then
       # Asked again under the start lock, so no two waiters count the same free capacity. The kernel frees that lock
@@ -1055,7 +1110,7 @@ release() {
 join_queue
 nopid_since=""
 while :; do
-  [ -n "$ticket" ] && touch "$ticket" 2>/dev/null
+  keep_ticket
   if my_turn && mkdir "$dir" 2>/dev/null; then
     # Ours only if the pid lands in it (a breaker may have renamed the directory meanwhile).
     if echo $$ > "$dir/pid.tmp" 2>/dev/null && mv -f "$dir/pid.tmp" "$dir/pid" 2>/dev/null \

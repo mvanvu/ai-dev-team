@@ -49,7 +49,7 @@ def lines_of(path):
 
 def queued(ticket):
     try:
-        return len(lines_of(ticket)) == 3
+        return len(lines_of(ticket)) == 4
     except ValueError:
         return False
 
@@ -168,7 +168,7 @@ class RunHeavy(HeavyCase):
         )
         aged = behind_one_slot_waiter_of_age(300)
         self.assertEqual(aged.returncode, 75, "an aged waiter is not overtaken")
-        self.assertIn("queued behind 1 earlier", err_of(aged))
+        self.assertIn("queued behind 1 caller(s)", err_of(aged))
 
     def test_run_heavy_fast_lane_takes_only_small_test_file_runs(self):
         t = self.t
@@ -705,6 +705,202 @@ class RunHeavy(HeavyCase):
                 self.assertEqual("COST-23" in err_of(out), warns, err_of(out))
 
 
+class RunHeavyFairQueue(HeavyCase):
+    """Whose turn it is. Tickets are written by hand with arrivals far apart, so no result hangs on the clock."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(self.queue)
+        os.makedirs(os.path.join(self.t, "heavy.lock.rejoin"))
+        self.waiting, self.held = {}, {}
+
+    def folder(self, name):
+        path = os.path.join(self.t, name)
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def holder(self, number, folder, age=0):
+        """A heavy command that runs in `folder` and started `age` s ago."""
+        path = os.path.join(self.t, "heavy.lock" + (".%d" % number if number > 1 else ""))
+        if path not in self.held:
+            self.held[path] = open(path, "w")
+            self.addCleanup(self.held[path].close)
+            fcntl.flock(self.held[path], fcntl.LOCK_EX)
+        put(path + ".owner", "build  [%s, since 01:00:00, needs 256 MB]\n%d\n" % (folder, os.getpid()))
+        os.utime(path + ".owner", (epoch() - age,) * 2)
+
+    def ticket(self, name, age, folder, old=False, need=256, lines=4):
+        self.leave(name)
+        child = self.sleeper(300)
+        text = "%d %d 0\n%d\n%s  [%s, since 01:00:00, needs %d MB]\n%s" % (
+            epoch() - age, child.pid, epoch(), name, folder, need, "" if old else "fair\n")
+        self.waiting[name] = (os.path.join(self.queue, str(child.pid)), "".join(text.splitlines(True)[:lines]))
+
+    def leave(self, name):
+        """Takes a waiter out of the queue; returns its ticket."""
+        path, text = self.waiting.pop(name, ("", ""))
+        if os.path.exists(path):
+            os.remove(path)
+        return path, text
+
+    def refresh(self):
+        for path, text in self.waiting.values():
+            put(path, text)
+
+    def order(self, served=""):
+        """The waiters in the order they start when one runs at a time: each goes to the log once it was first. A run in
+        the directory `served` ended just before."""
+        got, kept = [], dict(self.waiting)
+        put(self.log, "torn line\n%d\t0\t9\t0\tslot\t%s\tx\t-\t1-1\n" % (epoch() - 15, served))
+        while self.waiting:
+            self.refresh()
+            out = out_of(self.heavy(["--status"]))
+            line = next(x for x in out.split("\n") if x.startswith("queue: "))
+            self.assertIn("; %d caller(s) behind it" % (len(self.waiting) - 1), line)
+            got.append(next(n for n in self.waiting if line.startswith(("queue: %s  [" % n, "queue: pid %s waits" % (
+                os.path.basename(self.waiting[n][0]))))))
+            place = self.leave(got[-1])[1].split("  [")[-1].split(", since ")[0]
+            with open(self.log, "a", encoding="utf-8") as f:
+                f.write("%d\t0\t9\t0\tslot\t%s\tx\t-\t1-1\n" % (epoch() - 15 + len(got), place))
+        self.waiting = kept
+        return got
+
+    def caller(self, age, folder, **env):
+        """A real caller that arrived `age` s ago and looks once."""
+        text = subprocess.run(
+            ["cksum"], input=("%s\ntrue" % folder).encode(), stdout=subprocess.PIPE, check=True).stdout.decode()
+        put(os.path.join(self.t, "heavy.lock.rejoin", "-".join(text.split()) + ".1"), "%d\n" % (epoch() - age))
+        self.refresh()
+        return self.heavy(["true"], cwd=folder, **env)
+
+    def test_run_heavy_one_directory_keeps_the_arrival_order(self):
+        self.holder(1, "/p/a")
+        for n in range(4):
+            self.ticket("a%d" % n, 90 - n * 10, "/p/a", old=n == 2)
+        self.assertEqual(self.order(), ["a0", "a1", "a2", "a3"])
+
+    def test_run_heavy_shares_the_queue_between_directories(self):
+        for n in range(4):
+            self.ticket("a%d" % n, 100 - n, "/p/a")
+        self.ticket("b0", 50, "/p/a b")
+        self.ticket("b1", 49, "/p/a b")
+        self.assertEqual(self.order(), ["a0", "b0", "a1", "b1", "a2", "a3"])
+        self.ticket("c0", 20, "/p/c")
+        self.assertEqual(self.order(), ["a0", "b0", "c0", "a1", "b1", "a2", "a3"])
+
+    def test_run_heavy_counts_running_commands_of_a_directory(self):
+        self.holder(1, "/p/a")
+        self.holder(2, "/p/a")
+        self.holder(3, "/p/b")
+        self.ticket("a0", 90, "/p/a")
+        self.ticket("b0", 80, "/p/b")
+        self.ticket("b1", 70, "/p/b")
+        self.ticket("c0", 60, "/p/c")
+        self.ticket("c1", 50, "/p/c")
+        self.ticket("c2", 40, "/p/c")
+        self.assertEqual(self.order(), ["c0", "c1", "c2", "b0", "b1", "a0"])
+
+    def test_run_heavy_directory_that_got_nothing_for_20_minutes_goes_first(self):
+        self.holder(1, "/p/a", age=1450)
+        self.ticket("a0", 1400, "/p/a")
+        self.ticket("a1", 1300, "/p/a")
+        self.ticket("b0", 1000, "/p/b")
+        self.ticket("c0", 20, "/p/c")
+        self.assertEqual(self.order(), ["a0", "b0", "c0", "a1"])
+
+    def test_run_heavy_old_waiters_of_a_directory_just_served_keep_sharing(self):
+        for n in range(4):
+            self.ticket("a%d" % n, 1300 - n, "/p/a")
+        self.ticket("b0", 20, "/p/b")
+        self.assertEqual(self.order(served="/p/a"), ["b0", "a0", "a1", "a2", "a3"])
+        self.holder(1, "/p/a")
+        self.assertEqual(self.order(), ["b0", "a0", "a1", "a2", "a3"], "a start counts as an end does")
+
+    def test_run_heavy_never_moves_an_older_version_before_an_earlier_arrival(self):
+        self.holder(1, "/p/a")
+        self.ticket("a0", 1400, "/p/a")
+        self.ticket("old", 1300, "/p/b", old=True)
+        self.ticket("c0", 20, "/p/c")
+        self.assertEqual(self.order(), ["c0", "a0", "old"])
+
+    def test_run_heavy_every_waiter_sees_the_same_order(self):
+        odd = self.folder("b  [c, since \t\u1ea1] $(x) 'q")
+        plain = self.folder("plain")
+        self.holder(1, odd.replace("\t", " "))
+        entries = [
+            ("a0", 90, plain, False), ("a1", 80, plain, False), ("o0", 70, plain, True), ("b0", 60, odd, False),
+            ("o1", 50, odd, True), ("a2", 40, plain, False), ("c0", 30, self.t, False),
+        ]
+        for name, age, folder, old in entries:
+            self.ticket(name, age, folder.replace("\t", " "), old)
+        order = ["a0", "c0", "a1", "b0", "o0", "o1", "a2"]
+        for name, age, folder, old in entries:
+            if old:
+                continue
+            with self.subTest(name):
+                mine = self.leave(name)
+                out = self.caller(age, folder)
+                self.waiting[name] = mine
+                self.assertEqual(out.returncode, 75)
+                place = order.index(name)
+                self.assertIn("queued behind %d caller(s)" % place if place else "at most 1 allowed", err_of(out))
+
+    def test_run_heavy_never_goes_behind_an_older_version_that_waits_for_it(self):
+        ages = {"n0": 90, "n1": 80, "old": 70, "n2": 60}
+        self.ticket("n0", 90, "/p/a")
+        self.ticket("n1", 80, "/p/a")
+        self.ticket("n2", 60, "/p/b")
+        for lines in (3, 1):
+            with self.subTest("%d lines" % lines):
+                self.ticket("old", 70, "/p/c", old=True, lines=lines)
+                order = self.order()
+                self.assertEqual(order, ["n0", "n2", "n1", "old"])
+                before = order[:order.index("old")]
+                self.assertEqual([n for n in ages if ages[n] > ages["old"] and n not in before], [])
+
+    def test_run_heavy_ram_held_waiter_is_passed_only_while_young_and_only_from_behind(self):
+        fake_proc(self.proc, total=10, used=5)
+        mine, other = self.folder("mine"), self.folder("other")
+        room = {"AI_DEV_TEAM_SLOTS": "9"}
+        self.holder(1, other)
+        self.ticket("big", 50, "/p/big", need=8000)
+        self.assertEqual(self.caller(20, mine, **room).returncode, 0, "a young one that does not fit is passed")
+        self.ticket("big", 300, "/p/big", need=8000)
+        held = self.caller(20, mine, **room)
+        self.assertEqual(held.returncode, 75)
+        self.assertIn("queued behind 1 caller(s)", err_of(held))
+        self.ticket("big", 300, other, need=8000)
+        self.assertEqual(self.caller(20, mine, **room).returncode, 0, "one of a directory that runs less goes first")
+        self.holder(1, other, age=1300)
+        self.ticket("big", 1300, other, need=8000)
+        self.assertEqual(self.caller(20, mine, **room).returncode, 75, "until that one got nothing for 20 minutes")
+
+    def test_run_heavy_waiters_start_one_by_one_in_the_shared_order(self):
+        busy = self.hold_slot()
+        line = 'mkdir alone || echo overlap >> order; echo "$0" >> order; sleep 1.2; rmdir alone'
+        callers = []
+        for name, folder in [("a0", "a"), ("a1", "a"), ("a2", "a"), ("b0", "b"), ("c0", "c")]:
+            before = epoch()
+            callers.append(self.spawn(
+                ["sh", "-c", 'cd "$1" && ' + line, name, self.t], cwd=self.folder(folder), AI_DEV_TEAM_LOCK_WAIT="90"))
+            wait_until(name + " queues", lambda: queued(os.path.join(self.queue, str(callers[-1].pid))))
+            wait_until("the next second", lambda: epoch() > before)
+        busy.close()
+        for c in callers:
+            self.assertEqual(c.wait(timeout=120), 0)
+        self.assertEqual(lines_of(os.path.join(self.t, "order")), ["a0", "b0", "c0", "a1", "a2"])
+
+    def test_run_heavy_writes_a_lost_ticket_again(self):
+        self.hold_slot()
+        waiter = self.spawn(["true"], AI_DEV_TEAM_LOCK_WAIT="90")
+        ticket = os.path.join(self.queue, str(waiter.pid))
+        wait_until("it queues", lambda: queued(ticket))
+        first = read(ticket).split("\n")[0]
+        os.remove(ticket)
+        wait_until("it queues again", lambda: queued(ticket))
+        self.assertEqual(read(ticket).split("\n")[0], first)
+
+
 # Names itself in the file `order` and runs until the file `stop` or `stop.<name>` is there, or the folder is gone.
 UNTIL_STOPPED = (
     'echo "$0" >> "$1/order"; n=0; '
@@ -790,7 +986,7 @@ class RunHeavyLoad(HeavyCase):
         self.run_as("alone", **gap)
         self.started("alone")
         self.run_as("second", **gap)
-        self.assertRegex(self.waits("CPU 9", **gap), r"waits first: CPU 9\d% busy \(start gate 90%\); 0 later caller")
+        self.assertRegex(self.waits("CPU 9", **gap), r"waits first: CPU 9\d% busy \(start gate 90%\); 0 caller")
         put(os.path.join(self.t, "test_a.py"), "x\n")
         bin_dir = os.path.join(self.t, "bin")
         stub(bin_dir, "pytest", "exit 3")
@@ -905,7 +1101,7 @@ class RunHeavyLoad(HeavyCase):
         arrived = int(read(os.path.join(self.queue, str(big.pid))).split(" ")[0])
         wait_until("the big one ages", lambda: epoch() > arrived + 8)
         self.run_as("late", cwd=self.project(1), **aged)
-        self.assertIn("1 later caller(s)", self.waits("1 later caller"))
+        self.assertIn("1 caller(s) behind it", self.waits("1 caller(s) behind"))
         self.stop("small")
         time.sleep(3)
         self.assertEqual(self.order(), ["runs", "small"], "nobody passes it any more")
@@ -1086,7 +1282,7 @@ class RunHeavyLoad(HeavyCase):
             with self.subTest(pad):
                 waiter = self.spawn(["sh", "-c", "sleep 0", pad + "\u1ea1" * 60], cwd=folder, **utf8)
                 ticket = os.path.join(self.queue, str(waiter.pid))
-                wait_until("it queues", lambda: os.path.exists(ticket) and read_bytes(ticket).count(b"\n") == 3)
+                wait_until("it queues", lambda: os.path.exists(ticket) and read_bytes(ticket).count(b"\n") == 4)
                 self.assertLessEqual(len(read(ticket).split("\n")[2].split("  [")[0].encode()), 80)
                 out = self.heavy(["--status"], **utf8)
                 self.assertEqual(out.returncode, 0, err_of(out))
