@@ -51,6 +51,8 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 | T45 | Bundled test entries: one load for many test files, results per file | be | tools/team_tool/test_once.py and its helpers, tools/tests/test_scripts_once.py | T42 (relaxed: measures in its own files first, edits no file of T42 until it is committed), T41 | COST-10 | done | 0 | 0 |
 | T48 | Test and probe time of a round spent once: rule texts, and a parallel runner for this repository's own tests | be | skills/dev-team/references/resource-budget.md, skills/dev-team/references/gates.md, skills/implementation/**, skills/project-profiling/SKILL.md (the test (parallel) line), agents/developer.md, tools/run_tests.py, tools/tests/test_run_tests.py, .claude/CLAUDE.md (the test command) | T41 | COST-23, COST-26 | done | 1 | 0 |
 | T49 | Take the skip of passed tests out | be | tools/tool.py, tools/team_tool/test_once.py, test_store.py, dart_inputs.py, test_report.py, tools/tests/test_scripts_once.py | T42 | BASE-20 | done | 0 | 0 |
+| T50 | Flutter test runs of any size wait at the load gate of run-heavy.sh: no fast lane for flutter, heavy in the rule text | be | skills/project-profiling/references/run-heavy.sh, skills/dev-team/references/resource-budget.md, tools/tests/test_scripts2_heavy.py, other texts that call such a run light | - | the repository CLAUDE.md | done | 1 | 0 |
+| T51 | light-start names what to read before the first brief: files with line ranges and the brief files of the open rows | be | tools/team_tool/snippets/start.py, tools/tests/test_scripts_start.py, skills/dev-team/references/hand-off.md | - | the repository CLAUDE.md | done | 1 | 0 |
 | POLISH-guard | Leftovers of the run in the guard and the scripts | be | tools/team_tool/guard/**, tools/team_tool/snippets/**, tools/tests/test_guard*.py, tools/tests/test_scripts_{board,start}*.py, skills/project-profiling/references/rule-checks.sh, hooks/hooks.json (description) | T41, T47 | COST-31 | done | 0 | 1 |
 
 ## Notes
@@ -140,4 +142,21 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 - 16:36 T48 round 1 DONE, DONE gate ok, committed on task/t48 as 0ff3a30; re-check by the same verifier, opus, verifiers 1/4; the whole suite runs beside it in three parts
 - 16:39 whole suite on 0ff3a30, three parts side by side: 352 + 120 + 81 = 553 tests, all green, 1 skipped; longest part 2.6 min or less
 - 16:39 verdict gate T48: ✓ — re-check APPROVED, 2 new minors (7: an atexit os._exit(0) shows a red file as ok; 8: the header understates Windows), for the report. Merged into master (0ff3a30), worktree and branch gone. T48 done
-- 16:39 version 1.0.118, digest written; the push waits for the user
+- 16:39 version 1.0.118, digest written
+- 16:41 pushed by the user's order: master 81058f5 (1.0.118) is on origin; the other sessions are told
+- 17:41 route: light tier
+- 17:41 T50 own row: user
+- 17:41 T51 own row: user
+- 17:41 T50 changes D39 for flutter only, as the user approved: its small runs look at the CPU gate too
+- 17:41 parallel: T50, T51, files disjoint, shared tree; local.md caps 2 developers, 3 verifiers
+- 17:41 T50 no prepare: light tier
+- 17:41 T51 no prepare: light tier
+- 17:41 T50 spawn: developer, model sonnet (one rule and its tests), effort medium; T51 spawn: developer, model sonnet (one output part), effort medium
+- 17:51 T51 DONE, DONE gate: notes and rule table read, tests 23 ok; verifier spawn: model opus (repository rule for tools/), effort medium, verifiers 1/3, disk 87G
+- 17:55 verdict gate T51: ✓ CHANGES_REQUESTED, 1 major, 4 minors; round 1 (Rounds 1, QP 0) sent to its developer
+- 18:02 T50 DONE, DONE gate: diff, notes and rule table read, 37 tests ok, check_plugin ok; verifier spawn: model opus (script under references/), effort medium, verifiers 1/3
+- 18:04 verdict gate T50: ✓ CHANGES_REQUESTED, 2 majors (rule texts), 1 minor; round 1 (Rounds 1, QP 0) sent to its developer
+- 18:06 T50 round 1 DONE, DONE gate ok (three texts, check_plugin ok); re-check by the same verifier
+- 18:06 verdict gate T50: ✓ APPROVED round 1, committed as d1265b4; T50 done, whole suite runs with T51
+- 18:16 T51 round 1 DONE, DONE gate ok (26 tests, check_plugin ok); re-check by the same verifier; the whole suite runs beside it
+- 18:30 verdict gate T51: ✓ APPROVED round 1, 1 new minor left (a bare brief name shared by tasks takes the newest file); committed as 1e19404, done. Whole suite: 564 tests, one red under full CPU load (test_run_heavy_counts_iowait_as_idle), its file green alone, 37 of 37; 1 file of 41. Push not asked yet

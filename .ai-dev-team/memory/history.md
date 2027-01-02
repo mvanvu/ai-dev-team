@@ -1,5 +1,11 @@
 # Finished batches
 
+- 2027-01-02 — Flutter test runs wait at the load gate, a light start names what to read (T50 d1265b4, T51 1e19404; no version bump before the push; workspace still in place)
+  Decisions in force: D39 amended, every `flutter test` queues at the CPU and RAM gate, `dart test` and the other runners keep the fast lane; light-start prints pointers only, never rule text, at most about 1,500 bytes. A hand-off by `/clear` in place of the restart was proposed and dropped by the user.
+  Measured before, in one real run of 11 hours: about 79 % of the flutter test calls started directly, up to 8 at once; leaders stood at about 150k tokens when their first agents started; about 140 min of draining with slots emptying.
+  To measure on the next run: the leader's tokens at its first brief, test calls running at once, the drain time. Held back until then: one or two spawns for a draining leader, built rows only.
+  Open for a later update: a bare brief name shared by several tasks resolves to the newest file, also one of a finished row; `fvm flutter test` is not known as small and needs `build_gb`; test_run_heavy_counts_iowait_as_idle can go red beside other work.
+  Durations: 17:41 to 18:30, first ETA 18:25; one fix round each. The suite took 10 min at 98 % CPU.
 - 2027-01-01 — One verifier in place of reviewer and qc, shorter starts, a round's tests and probes run once (T39 to T49 and POLISH-guard, version 1.0.118; workspace still in place)
   Decisions in force: D48 only developer and verifier; D49 own probes run on a sample of a minute first and in full once, related tests in one call once per round on the final code, a red file again alone, no check dropped; D51 tests are not bundled into one entry (31 of 32 tests red alone passed in the bundle); D52 passed tests are never skipped: after four rounds the skip could still hide a red test, it is out, the last form stays on the local branch task/t42b (55bee9e); hand-over limits follow Claude Code's compact limit.
   Open for a later update: wordings of V4 to V8 in 05_verify_POLISH-guard.md; two excuse words in the hold check (guard/holds.py); test_accounts2_launcher.py leaves a python3 process, which run_tests.py stops. Never run on Windows or macOS. To measure on the next run: context at the first edit and the tokens of a leader's start.

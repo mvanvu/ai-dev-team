@@ -31,3 +31,4 @@
 - D50 (15:05): the user keeps the key that an agent of T42 printed in part. Not to be raised again in this run.
 - D51 (15:18, T45): tests are not bundled into one entry, nor run with the SDK's hidden faster-testing flag: both let a red test pass through what a neighbour file set up (fonts, HTTP mock, language). Speed comes from a pool of separate processes.
 - D52 (15:23, T42): after its fourth and last round the skip of passed tests can still hide a red test (a shared test package whose inner file reaches a server or the clock), so it does not ship: it is taken out of master, the short queue lines of run-heavy.sh stay. The rewrite stays on the local branch task/t42b (55bee9e). Told to the user before the round and after it; confirm-on-return if the user prefers a fifth round.
+- D39 amended 2027-01-02 (T50, user): the fast lane no longer covers flutter; small flutter test runs wait at the CPU and RAM gate too, dart test and the other runners stay in the lane.
