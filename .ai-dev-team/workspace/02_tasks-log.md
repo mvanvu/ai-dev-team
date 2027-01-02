@@ -435,3 +435,12 @@
 - 14:57 T45: first pair measured, separate 611 s for 1,869 tests, bundled 471 s but one of two entries did not load (498 tests missing); time per test alike, loading about a tenth. The long series is stopped, a short check decides; due 15:20
 - 14:59 user: the plugin itself is very slow (REQ-9): measured, draft in qa-artifacts/SPEED/draft-process.md, critique running; a proposal follows, nothing is built before the user decides
 - 15:01 REQ-9 proposal P1 to P3 (draft-process.md, second version) sent to the user; decided, see D49
+- 15:05 T48 own row: user — the three approved rules on test and probe time
+- 15:05 T48 single-verifier: rule text and a small script without a screen, one verifier after DONE
+- 15:12 POLISH-guard DONE, DONE gate ok, committed on task/polish as 1eb325a; it also changed team-browser.sh and four test files (P6), accepted. The known-red line goes: the speed case takes 0.4 to 0.5 s
+- 15:12 POLISH-guard spawn: verifier (general-purpose, D48), model opus because guard code, effort medium, dev 2/3, verifiers 1/4, disk 92G
+- 15:17 verdict gate POLISH-guard: ✓ (05_verify_POLISH-guard.md) APPROVED, 5 minors. Quick pass 1 for V1 to V3 (V1 and V2 came with this change), same developer; V4 and V5 go to the final report
+- 15:18 T45 done, nothing built and no code changed, so nothing to verify: bundling hides real failures (31 of 32 tests red alone passed in the bundle), short files a third slower, long files 39 % faster (04_dev_T45.md)
+- 15:20 POLISH-guard quick pass 1 DONE, committed on task/polish as 6ef79da; re-check on the diff by its verifier, verifiers 2/4
+- 15:21 verdict gate POLISH-guard: ✓ — quick pass 1 APPROVED; merged into master, check_plugin and plugin validate ok. Done. For the final report: V4, V5 (guard wordings) and V6 to V8 (verdict-gate, forms outside the prescribed format) in 05_verify_POLISH-guard.md
+- 15:23 T49 own row: blocker — master still holds the earlier skip, which can hide a red test

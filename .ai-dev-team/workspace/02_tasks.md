@@ -56,7 +56,7 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 | POLISH-guard | Leftovers of the run in the guard and the scripts | be | tools/team_tool/guard/**, tools/team_tool/snippets/**, tools/tests/test_guard*.py, tools/tests/test_scripts_{board,start}*.py, skills/project-profiling/references/rule-checks.sh, hooks/hooks.json (description) | T41, T47 | COST-31 | done | 0 | 1 |
 
 ## Notes
-- log: 386 earlier notes in 02_tasks-log.md (finished work, superseded resume and eta notes; read it only for the ETA basis or a question about past work)
+- log: 395 earlier notes in 02_tasks-log.md (finished work, superseded resume and eta notes; read it only for the ETA basis or a question about past work)
 - 22:50 held for user: the credential matter of D12 (D12)
 - 05:58 phase0: paths ✓ · upstream ✓ (fetched, 3 ahead, not pushed) · plugin ✓ (1.0.106 current) · stack n-a · caps 3 developers, 4 verifiers, 2 slots (8 threads, 11 GB available, 77 GB disk) · no profile (the plugin itself, commands in .claude/CLAUDE.md)
 - 05:58 held for user: the push of 1.0.107 (three local commits); one account needs /login
@@ -96,21 +96,12 @@ Planned: T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T
 - 15:03 T42 round 3 DONE, DONE gate ok (BASE-21 row fail, already in the ledger, nothing left to undo), committed on task/t42b as 10564f7; 674 lines, 313 of 700 files can be skipped, a pass counts for its own day
 - 15:03 T42 spawn: verifier (general-purpose, D48), model opus because a wrong skip hides a red test, effort high, dev 2/3, verifiers 1/4, disk 92G
 - 15:05 user decided: P1 to P3 of REQ-9 become rules now (D49); the key printed by an agent of T42 stays as it is (D50), closed
-- 15:05 T48 own row: user — the three approved rules on test and probe time
-- 15:05 T48 single-verifier: rule text and a small script without a screen, one verifier after DONE
 - 15:11 verdict gate T42: ✓ (05_verify_T42.md) — CHANGES_REQUESTED, 3 major (two let a red test be skipped), 6 minor
 - 15:11 T42 round 4, the last one: new serious defects of the rewrite (gates item 11); resumed with its round 3 developer (232k, limit 290k), dev 2/3. A red result after it means blocked: the skip is then left out and only the short queue lines stay, told to the user
-- 15:12 POLISH-guard DONE, DONE gate ok, committed on task/polish as 1eb325a; it also changed team-browser.sh and four test files (P6), accepted. The known-red line goes: the speed case takes 0.4 to 0.5 s
-- 15:12 POLISH-guard spawn: verifier (general-purpose, D48), model opus because guard code, effort medium, dev 2/3, verifiers 1/4, disk 92G
 - 15:17 T42 round 4 edits done, HANDOVER at 301k; only the proof run is left, the leader runs it in two parts side by side (final-a.sh, final-b.sh)
-- 15:17 verdict gate POLISH-guard: ✓ (05_verify_POLISH-guard.md) APPROVED, 5 minors. Quick pass 1 for V1 to V3 (V1 and V2 came with this change), same developer; V4 and V5 go to the final report
-- 15:18 T45 done, nothing built and no code changed, so nothing to verify: bundling hides real failures (31 of 32 tests red alone passed in the bundle), short files a third slower, long files 39 % faster (04_dev_T45.md)
 - 15:18 T42 proof run started by the leader in two parts, logs in qa-artifacts/T42/r4
 - 15:19 T42 round 4 complete, first half of the proof run green (21 tests, no false skip), committed on task/t42b as 55bee9e; re-check by the same verifier, opus, verifiers 1/4
-- 15:20 POLISH-guard quick pass 1 DONE, committed on task/polish as 6ef79da; re-check on the diff by its verifier, verifiers 2/4
-- 15:21 verdict gate POLISH-guard: ✓ — quick pass 1 APPROVED; merged into master, check_plugin and plugin validate ok. Done. For the final report: V4, V5 (guard wordings) and V6 to V8 (verdict-gate, forms outside the prescribed format) in 05_verify_POLISH-guard.md
 - 15:23 verdict gate T42: ✓ — CHANGES_REQUESTED after round 4 with a major that can hide a red test: blocked (gates item 11), see D52
-- 15:23 T49 own row: blocker — master still holds the earlier skip, which can hide a red test
 - 15:23 T49 single-verifier: removal without new logic, one verifier on the diff
 - 15:23 (taken over, all done) handed over: hand-off on rainy-Lenovo-IdeaPad-S145-15IWL, leader past 250k. presence: here. No agent, no background run. All project files are committed on master (e82ab6f), nothing pushed; only team files are uncommitted.
   Run: T39, T40, T41, T43 to T47 and POLISH-guard done and merged (T45 built nothing, D51). T42 blocked (D52), its queue lines are in master. Open: T48 and T49, both planned, disjoint, both start in the first turn.
